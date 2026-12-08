@@ -17,8 +17,10 @@ struct Schema {
     locations: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct BcsRow {
+    #[serde(default)]
+    source_unit: String,
     kind: String,
     is_temporary: bool,
     is_external: bool,
@@ -65,7 +67,7 @@ impl BcsRow {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct ParsedBcs {
     id: String,
     path: PathBuf,
@@ -106,6 +108,24 @@ pub struct ExportRequest {
     paths: Vec<String>,
     unit_order: Vec<String>,
     output_path: String,
+    #[serde(default)]
+    continuous: bool,
+    #[serde(default)]
+    battalion_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BcsComparisonSnapshot {
+    version: u32,
+    units: Vec<ParsedBcs>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonSnapshotInfo {
+    pub date: String,
+    pub unit_count: usize,
+    pub personnel_count: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -509,7 +529,26 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         .iter()
         .find(|row| row.number == 6)
         .ok_or_else(|| format!("«{file_name}»: не вдалося визначити назву підрозділу."))?;
-    let unit_cell = cell(unit_row, 0);
+    let header = sheet_rows
+        .iter()
+        .find(|row| row.number == 4)
+        .ok_or_else(|| format!("«{file_name}»: відсутній рядок заголовків."))?;
+    let has_unit_metadata = is_summary && cell(header, 20).value == "__BCS_SOURCE_UNIT_V1";
+    let has_display_heading = has_unit_metadata && cell(unit_row, 19).value == "summaryHeader";
+    if has_display_heading
+        && (cell(unit_row, 0).value.trim().is_empty()
+            || (1..16).any(|index| !cell(unit_row, index).value.trim().is_empty()))
+    {
+        return Err(format!(
+            "«{file_name}»: пошкоджений заголовок суцільного БЧС."
+        ));
+    }
+    let unit_cell = cell(unit_row, if has_unit_metadata { 20 } else { 0 });
+    if has_unit_metadata && unit_cell.has_formula {
+        return Err(format!(
+            "«{file_name}»: назва вихідного підрозділу не може бути формулою."
+        ));
+    }
     let unit_name = if unit_cell.has_formula {
         let top_input = sheet_rows
             .iter()
@@ -530,10 +569,6 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         .ok_or_else(|| format!("«{file_name}»: не вдалося визначити назву підрозділу."))?;
 
     let schema = schema()?;
-    let header = sheet_rows
-        .iter()
-        .find(|row| row.number == 4)
-        .ok_or_else(|| format!("«{file_name}»: відсутній рядок заголовків."))?;
     for (index, expected) in schema.headers.iter().enumerate() {
         let actual = cell(header, index).value.trim();
         if normalize(actual) != normalize(expected) {
@@ -551,6 +586,17 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
     let mut group_number = 0usize;
     let mut last_body_row_number = 6usize;
     let has_kind_metadata = cell(header, 19).value == "__BCS_KIND_V1";
+    let preserve_empty_rows = is_summary && has_kind_metadata;
+    if has_unit_metadata && !has_kind_metadata {
+        return Err(format!(
+            "«{file_name}»: відсутні службові типи підрозділів суцільного БЧС."
+        ));
+    }
+    let body_start = if has_unit_metadata && !has_display_heading {
+        6
+    } else {
+        7
+    };
     let footer_start = sheet_rows
         .iter()
         .find(|row| {
@@ -573,12 +619,13 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
             .rev()
             .find(|row| {
                 row.number < footer
-                    && (0..16).any(|index| !cell(row, index).value.trim().is_empty())
+                    && ((0..16).any(|index| !cell(row, index).value.trim().is_empty())
+                        || (preserve_empty_rows && !cell(row, 19).value.trim().is_empty()))
             })
             .map(|row| row.number)
     });
     for (expected_row_number, source) in
-        (7usize..).zip(sheet_rows.iter().filter(|row| row.number >= 7))
+        (body_start..).zip(sheet_rows.iter().filter(|row| row.number >= body_start))
     {
         if body_end.is_some_and(|end| source.number > end) {
             break;
@@ -589,7 +636,9 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         let raw_values = (0..16)
             .map(|index| cell(source, index).value.trim().to_string())
             .collect::<Vec<_>>();
-        if raw_values.iter().all(String::is_empty) {
+        if raw_values.iter().all(String::is_empty)
+            && !(preserve_empty_rows && !cell(source, 19).value.trim().is_empty())
+        {
             if body_end.is_some() {
                 continue;
             }
@@ -629,8 +678,24 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         } else {
             None
         };
+        let source_unit = if has_unit_metadata {
+            let source_name = cell(source, 20);
+            if source_name.has_formula || source_name.value.trim().is_empty() {
+                return Err(format!(
+                    "«{file_name}»: у рядку {} відсутній коректний вихідний підрозділ.",
+                    source.number
+                ));
+            }
+            source_name.value.trim().to_string()
+        } else {
+            String::new()
+        };
         let starts_group = rows.is_empty()
             || metadata_kind == Some("unitHeader")
+            || (has_unit_metadata
+                && rows
+                    .last()
+                    .is_some_and(|row: &BcsRow| row.source_unit != source_unit))
             || raw_values[1..10].iter().any(|value| !value.is_empty())
             || (!raw_values[0].is_empty() && normalize(&raw_values[0]) != normalize(&carry[0]));
         if starts_group {
@@ -656,6 +721,7 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         let crew_status = values[7].clone();
         let full_name = person_key(&values[12]);
         rows.push(BcsRow {
+            source_unit,
             kind: kind.to_string(),
             is_temporary: matches!(kind, "temporary" | "temporaryActing"),
             is_external: kind_is_external(kind),
@@ -700,13 +766,11 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
 
     let mut unit_names = BTreeSet::from([normalize(&unit_name)]);
     for row in &rows {
-        if row.kind == "unitHeader"
-            || (is_summary
-                && row.values()[1..]
-                    .iter()
-                    .all(|value| value.trim().is_empty()))
-        {
+        if is_summary && is_unit_heading(row) {
             unit_names.insert(normalize(&row.section));
+        }
+        if !row.source_unit.is_empty() {
+            unit_names.insert(normalize(&row.source_unit));
         }
     }
     let unit_authorized = if is_summary {
@@ -821,6 +885,13 @@ pub fn export_request(request: ExportRequest) -> Result<String, String> {
     {
         return Err("Файл зведення повинен мати розширення .xlsx.".into());
     }
+    let battalion_name = request.battalion_name.trim();
+    if request.continuous {
+        if battalion_name.is_empty() {
+            return Err("Вкажіть коротку назву батальйону для суцільного БЧС.".into());
+        }
+        crate::crew_register::validate_text(battalion_name, "Назва батальйону", 250)?;
+    }
     let paths = request.paths.iter().map(PathBuf::from).collect::<Vec<_>>();
     let parsed = parse_collection(&paths)?;
     if parsed.len() != request.unit_order.len() {
@@ -841,10 +912,25 @@ pub fn export_request(request: ExportRequest) -> Result<String, String> {
         return Err("Порядок підрозділів не містить усіх файлів.".into());
     }
 
-    if paths.iter().any(|input| input == &output) {
+    if let Ok(metadata) = fs::symlink_metadata(&output) {
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err("Оберіть звичайний XLSX-файл, не посилання чи папку.".into());
+        }
+    }
+    let canonical_output = fs::canonicalize(&output).ok();
+    if paths.iter().any(|input| {
+        input == &output
+            || canonical_output
+                .as_ref()
+                .is_some_and(|output| fs::canonicalize(input).is_ok_and(|input| &input == output))
+    }) {
         return Err("Не можна перезаписати один із вхідних файлів.".into());
     }
-    export_workbook(&output, &ordered)?;
+    if request.continuous {
+        export_workbook_with_heading(&output, &ordered, true, Some(battalion_name))?;
+    } else {
+        export_workbook(&output, &ordered)?;
+    }
     Ok(output.to_string_lossy().into_owned())
 }
 
@@ -918,6 +1004,9 @@ fn metric(label: impl Into<String>, before: i64, after: i64) -> ComparisonMetric
 }
 
 fn is_unit_heading(row: &BcsRow) -> bool {
+    if !row.kind.is_empty() {
+        return row.kind == "unitHeader";
+    }
     !row.section.trim().is_empty()
         && row.values()[1..]
             .iter()
@@ -963,6 +1052,11 @@ fn snapshot(units: &[ParsedBcs], locations: &[String]) -> Result<ComparisonSnaps
                 grouped.entry(current_unit_name.clone()).or_default();
                 previous_group = None;
                 continue;
+            }
+            if !row.source_unit.is_empty() && row.source_unit != current_unit_name {
+                current_unit_name = row.source_unit.clone();
+                grouped.entry(current_unit_name.clone()).or_default();
+                previous_group = None;
             }
             grouped
                 .entry(current_unit_name.clone())
@@ -1689,6 +1783,104 @@ pub fn compare_request(request: ComparisonRequest) -> Result<ComparisonResult, S
     compare_parsed(&before, &after)
 }
 
+fn validate_comparison_snapshot(value: &BcsComparisonSnapshot) -> Result<(), String> {
+    let invalid = || {
+        "Збережений БЧС пошкоджений або має непідтримувану версію. Завантажте файли повторно."
+            .to_string()
+    };
+    if value.version != 1 || value.units.is_empty() {
+        return Err(invalid());
+    }
+    let date = &value.units[0].date;
+    if !valid_date(date) {
+        return Err(invalid());
+    }
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    for unit in &value.units {
+        if unit.date != *date
+            || unit.id.is_empty()
+            || !ids.insert(&unit.id)
+            || normalize(&unit.unit_name).is_empty()
+            || !names.insert(normalize(&unit.unit_name))
+            || unit.authorized_strength < 0
+            || unit.rows.is_empty()
+        {
+            return Err(invalid());
+        }
+        for row in &unit.rows {
+            let kind = effective_kind(row);
+            if !(validated_kind(kind).is_some() || (unit.is_summary && kind == "unitHeader"))
+                || row.group_key.is_empty()
+                || row.is_external != kind_is_external(kind)
+                || row.is_temporary != matches!(kind, "temporary" | "temporaryActing")
+                || (!row.source_unit.is_empty() && !unit.is_summary)
+                || nonnegative_count(&row.crew_actual, "Кількість в/с").is_err()
+                || nonnegative_count(&row.crew_official, "Кількість в/с").is_err()
+            {
+                return Err(invalid());
+            }
+        }
+        let mut source_names = BTreeSet::from([normalize(&unit.unit_name)]);
+        for row in &unit.rows {
+            if is_unit_heading(row) {
+                source_names.insert(normalize(&row.section));
+            }
+            if !row.source_unit.is_empty() {
+                source_names.insert(normalize(&row.source_unit));
+            }
+        }
+        if !unit.unit_authorized.is_empty()
+            && (unit.unit_authorized.values().any(|value| *value < 0)
+                || unit
+                    .unit_authorized
+                    .keys()
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    != source_names
+                || unit
+                    .unit_authorized
+                    .values()
+                    .try_fold(0i64, |sum, count| sum.checked_add(*count))
+                    != Some(unit.authorized_strength))
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+pub fn snapshot_comparison_paths(paths: Vec<String>) -> Result<BcsComparisonSnapshot, String> {
+    let paths = paths.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+    let value = BcsComparisonSnapshot {
+        version: 1,
+        units: parse_date_group(&paths, 1, "Додайте один або кілька файлів БЧС.")?,
+    };
+    validate_comparison_snapshot(&value)?;
+    Ok(value)
+}
+
+pub fn comparison_snapshot_info(
+    value: &BcsComparisonSnapshot,
+) -> Result<ComparisonSnapshotInfo, String> {
+    validate_comparison_snapshot(value)?;
+    let totals = snapshot(&value.units, &schema()?.locations)?;
+    Ok(ComparisonSnapshotInfo {
+        date: value.units[0].date.clone(),
+        unit_count: totals.units.len(),
+        personnel_count: totals.total_personnel as usize,
+    })
+}
+
+pub fn compare_comparison_snapshots(
+    before: &BcsComparisonSnapshot,
+    after: &BcsComparisonSnapshot,
+) -> Result<ComparisonResult, String> {
+    validate_comparison_snapshot(before)?;
+    validate_comparison_snapshot(after)?;
+    compare_parsed(&before.units, &after.units)
+}
+
 fn esc(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -1941,15 +2133,18 @@ fn write_unit_rows(
     unit: &ParsedBcs,
     cursor: &mut usize,
     widths: &[f64],
+    continuous: bool,
 ) -> Result<(), String> {
-    sheet.push_str(&format!(
-        "<row r=\"{}\" ht=\"20\" customHeight=\"1\">{}{}</row>",
-        *cursor,
-        text_cell(0, *cursor, &unit.unit_name, 6),
-        text_cell(19, *cursor, "unitHeader", 0)
-    ));
-    merges.push(format!("A{}:P{}", *cursor, *cursor));
-    *cursor += 1;
+    if !continuous {
+        sheet.push_str(&format!(
+            "<row r=\"{}\" ht=\"20\" customHeight=\"1\">{}{}</row>",
+            *cursor,
+            text_cell(0, *cursor, &unit.unit_name, 6),
+            text_cell(19, *cursor, "unitHeader", 0)
+        ));
+        merges.push(format!("A{}:P{}", *cursor, *cursor));
+        *cursor += 1;
+    }
 
     let mut start = 0usize;
     while start < unit.rows.len() {
@@ -1986,6 +2181,9 @@ fn write_unit_rows(
                 }
             }
             sheet.push_str(&text_cell(19, current, effective_kind(row), 0));
+            if continuous {
+                sheet.push_str(&text_cell(20, current, &unit.unit_name, 0));
+            }
             sheet.push_str("</row>");
         }
         *cursor += end - start;
@@ -2536,10 +2734,39 @@ fn write_summary_package(
 }
 
 fn export_workbook(path: &Path, units: &[ParsedBcs]) -> Result<(), String> {
+    export_workbook_with_layout(path, units, false)
+}
+
+fn export_workbook_with_layout(
+    path: &Path,
+    units: &[ParsedBcs],
+    continuous: bool,
+) -> Result<(), String> {
+    export_workbook_with_heading(path, units, continuous, None)
+}
+
+fn export_workbook_with_heading(
+    path: &Path,
+    units: &[ParsedBcs],
+    continuous: bool,
+    battalion_name: Option<&str>,
+) -> Result<(), String> {
+    if units.is_empty() {
+        return Err("Додайте БЧС для експорту.".into());
+    }
     let schema = schema()?;
     let date = &units[0].date;
+    let battalion_name = battalion_name.filter(|name| continuous && !name.trim().is_empty());
     let mut merges = vec!["A1:O2".to_string()];
-    let mut sheet = String::from("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"6\" topLeftCell=\"A7\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols>");
+    // Only a shared battalion heading belongs to the frozen area. In the
+    // divided layout row 6 names the first company and must scroll with it.
+    let frozen_rows = if continuous && battalion_name.is_some() {
+        6
+    } else {
+        5
+    };
+    let first_scrolling_row = frozen_rows + 1;
+    let mut sheet = format!("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"{frozen_rows}\" topLeftCell=\"A{first_scrolling_row}\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols>");
     for (index, width) in schema.widths.iter().enumerate() {
         sheet.push_str(&format!(
             "<col min=\"{}\" max=\"{}\" width=\"{width}\" customWidth=\"1\"/>",
@@ -2547,11 +2774,20 @@ fn export_workbook(path: &Path, units: &[ParsedBcs]) -> Result<(), String> {
             index + 1
         ));
     }
-    sheet.push_str("<col min=\"20\" max=\"20\" width=\"0\" hidden=\"1\" customWidth=\"1\"/></cols><sheetData><row r=\"1\" ht=\"18\" customHeight=\"1\">");
+    sheet.push_str("<col min=\"20\" max=\"20\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
+    if continuous {
+        sheet.push_str("<col min=\"21\" max=\"21\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
+    }
+    sheet.push_str("</cols><sheetData><row r=\"1\" ht=\"18\" customHeight=\"1\">");
     sheet.push_str(&text_cell(
         0,
         1,
-        &format!("ЗВЕДЕНИЙ БЧС\nстаном на 08:00 год {date} року"),
+        &format!(
+            "ЗВЕДЕНИЙ БЧС{}\nстаном на 08:00 год {date} року",
+            battalion_name
+                .map(|name| format!(" {name}"))
+                .unwrap_or_default()
+        ),
         2,
     ));
     sheet.push_str("</row><row r=\"2\" ht=\"44.25\" customHeight=\"1\"/><row r=\"4\" ht=\"30\" customHeight=\"1\">");
@@ -2560,6 +2796,9 @@ fn export_workbook(path: &Path, units: &[ParsedBcs]) -> Result<(), String> {
         merges.push(format!("{}4:{}5", column(index), column(index)));
     }
     sheet.push_str(&text_cell(19, 4, "__BCS_KIND_V1", 0));
+    if continuous {
+        sheet.push_str(&text_cell(20, 4, "__BCS_SOURCE_UNIT_V1", 0));
+    }
     sheet.push_str("</row><row r=\"5\" ht=\"30\" customHeight=\"1\">");
     for index in 0..schema.headers.len() {
         sheet.push_str(&text_cell(index, 5, "", 3));
@@ -2567,12 +2806,41 @@ fn export_workbook(path: &Path, units: &[ParsedBcs]) -> Result<(), String> {
     sheet.push_str("</row>");
 
     let mut cursor = 6usize;
+    if let Some(name) = battalion_name {
+        sheet.push_str(&format!(
+            "<row r=\"6\" ht=\"20\" customHeight=\"1\">{}{}{}</row>",
+            text_cell(0, 6, name, 6),
+            text_cell(19, 6, "summaryHeader", 0),
+            // Keep source identity outside the visible battalion heading. History and
+            // per-unit staffing continue to use the original companies, not a fake extra unit.
+            text_cell(20, 6, &units[0].unit_name, 0)
+        ));
+        merges.push("A6:P6".into());
+        cursor = 7;
+    }
     for unit in units {
-        write_unit_rows(&mut sheet, &mut merges, unit, &mut cursor, &schema.widths)?;
+        write_unit_rows(
+            &mut sheet,
+            &mut merges,
+            unit,
+            &mut cursor,
+            &schema.widths,
+            continuous,
+        )?;
     }
     let data_end = cursor.saturating_sub(1);
     let summary = cursor + 2;
-    write_summary(&mut sheet, summary, units, &schema.locations)?;
+    if let Some(name) = battalion_name {
+        write_summary_with_title(
+            &mut sheet,
+            summary,
+            units,
+            &schema.locations,
+            &format!("БЧС {name}:"),
+        )?;
+    } else {
+        write_summary(&mut sheet, summary, units, &schema.locations)?;
+    }
     sheet.push_str(&format!(
         "</sheetData><autoFilter ref=\"A4:P{data_end}\"/><mergeCells count=\"{}\">{}</mergeCells><pageMargins left=\"0.25\" right=\"0.25\" top=\"0.3\" bottom=\"0.3\" header=\"0\" footer=\"0\"/><pageSetup paperSize=\"8\" orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/></worksheet>",
         merges.len(),
@@ -2598,6 +2866,16 @@ fn write_summary(
     summary: usize,
     units: &[ParsedBcs],
     locations: &[String],
+) -> Result<(), String> {
+    write_summary_with_title(sheet, summary, units, locations, "ЗВЕДЕНИЙ БЧС:")
+}
+
+fn write_summary_with_title(
+    sheet: &mut String,
+    summary: usize,
+    units: &[ParsedBcs],
+    locations: &[String],
+    title: &str,
 ) -> Result<(), String> {
     let rows = units.iter().flat_map(|unit| &unit.rows).collect::<Vec<_>>();
     let personnel = rows
@@ -2738,7 +3016,7 @@ fn write_summary(
 
     sheet.push_str(&format!(
         "<row r=\"{summary}\">{}{}{}</row>",
-        text_cell(5, summary, "ЗВЕДЕНИЙ БЧС:", 5),
+        text_cell(5, summary, title, 5),
         text_cell(8, summary, "БЧС по функціоналу:", 5),
         text_cell(11, summary, "Де знаходиться", 5)
     ));
@@ -2789,6 +3067,10 @@ mod comparison_regression_tests;
 #[cfg(test)]
 #[path = "bcs_calculation_tests.rs"]
 mod calculation_regression_tests;
+
+#[cfg(test)]
+#[path = "bcs_layout_history_tests.rs"]
+mod layout_history_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3485,6 +3767,8 @@ mod tests {
             ],
             unit_order: vec![first.id, second.id],
             output_path: output_path.to_string_lossy().into_owned(),
+            continuous: false,
+            battalion_name: String::new(),
         })
         .unwrap_err();
 

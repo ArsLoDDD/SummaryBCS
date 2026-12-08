@@ -60,6 +60,8 @@ function normalizedPosition(position: BcsPosition): BcsPosition {
 
 function normalizedPerson(person: Partial<PersonInput> | undefined, blockId: string): PersonInput {
   return {
+    ...(typeof person?.callsign === "string" ? { callsign: person.callsign } : {}),
+    ...(typeof person?.phone === "string" ? { phone: person.phone } : {}),
     blockId,
     position: text(person?.position),
     rank: text(person?.rank),

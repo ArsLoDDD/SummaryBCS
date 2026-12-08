@@ -20,6 +20,8 @@ export interface ExportRequest {
   paths: string[];
   unitOrder: string[];
   outputPath: string;
+  continuous?: boolean;
+  battalionName?: string;
 }
 
 export interface ComparisonMetric {

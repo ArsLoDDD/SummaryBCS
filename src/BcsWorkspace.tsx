@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -13,7 +13,10 @@ import {
 } from "./bcsEditorData";
 import { restoreWorkspaceDraft, type RestoredWorkspace, type WorkspaceDraft } from "./bcsWorkspaceDraft";
 import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
+import { flushWorkspaceSaves } from "./workspaceClose";
 import { buildBcsSheetSummary } from "./bcsSummary";
+import { reconcileCrewCommanders, type SharedEditorBridge } from "./editorShared";
+import { crewFlightData, type CrewFlightData, type FlightPlanByBlock } from "./flightPlan";
 import { clampNumberStepperValue, parseNumberStepperInput } from "./numberStepper";
 import {
   BCS_HEADERS,
@@ -51,6 +54,8 @@ import {
 
 interface Props {
   variant: "template" | "editor";
+  view?: "bcs" | "data";
+  onSharedState?: (bridge: SharedEditorBridge) => void;
 }
 
 function tomorrow(): string {
@@ -195,16 +200,39 @@ function BcsColGroup() {
   );
 }
 
-export default function BcsWorkspace({ variant }: Props) {
+export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
   const isEditor = variant === "editor";
   const [unitName, setUnitName] = useState("");
   const [reportDate, setReportDate] = useState(tomorrow);
   const [structureType, setStructureType] = useState<StructureType>("company");
   const [authorizedStrength, setAuthorizedStrength] = useState(10);
-  const [editorData, setEditorData] = useState<BcsEditorData>(() => normalizeEditorData(createDefaultCompanyBlocks(), {}));
+  const [core, setCore] = useState<{ data: BcsEditorData; commanderByBlock: Record<string, string> }>(() => ({
+    data: normalizeEditorData(createDefaultCompanyBlocks(), {}),
+    commanderByBlock: {},
+  }));
+  const { data: editorData, commanderByBlock } = core;
+  const [flightPlanByBlock, setFlightPlanByBlock] = useState<FlightPlanByBlock>({});
+  const setCrewFlightData = useCallback((id: string, patch: Partial<CrewFlightData>) => {
+    setFlightPlanByBlock((current) => ({ ...current, [id]: { ...crewFlightData(current[id]), ...patch } }));
+  }, []);
+  const setEditorData = useCallback((update: SetStateAction<BcsEditorData>) => {
+    setCore((current) => {
+      const data = typeof update === "function" ? update(current.data) : update;
+      return { data, commanderByBlock: reconcileCrewCommanders(current.data, data, current.commanderByBlock) };
+    });
+  }, []);
+  const changeCommander = useCallback((blockId: string, key: string) => {
+    setCore((current) => {
+      const selected = { ...current.commanderByBlock };
+      if (key) selected[blockId] = key;
+      else delete selected[blockId];
+      return { ...current, commanderByBlock: reconcileCrewCommanders(current.data, current.data, selected) };
+    });
+  }, []);
   const { blocks, peopleBySlot, positions, positionByBlock } = editorData;
   const [openBlocks, setOpenBlocks] = useState<Set<string>>(() => new Set());
   const [editorTab, setEditorTab] = useState<"bcs" | "data">("bcs");
+  const currentView = view ?? editorTab;
   const [blockToDelete, setBlockToDelete] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -256,9 +284,17 @@ export default function BcsWorkspace({ variant }: Props) {
   const tauriAvailable = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const draftPayload = useMemo(() => JSON.stringify({
     version: 1, unitName, reportDate, structureType, authorizedStrength,
-    blocks, peopleBySlot, positions, positionByBlock, importWarnings,
-  } satisfies WorkspaceDraft), [unitName, reportDate, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, importWarnings]);
+    blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock,
+  } satisfies WorkspaceDraft), [unitName, reportDate, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock]);
   latestDraftPayload.current = draftPayload;
+  const sharedState = useMemo<SharedEditorBridge>(() => ({
+    unitName, reportDate, data: editorData, commanderByBlock, flightPlanByBlock, setCrewFlightData,
+    ready: draftReady, blocked: draftLoadBlocked, busy,
+    setUnitName, setReportDate,
+  }), [unitName, reportDate, editorData, commanderByBlock, draftReady, draftLoadBlocked, busy, flightPlanByBlock, setCrewFlightData]);
+  useEffect(() => {
+    onSharedState?.(sharedState);
+  }, [onSharedState, sharedState]);
   const notification = error
     ? { kind: "error", text: error }
     : donePath
@@ -291,8 +327,9 @@ export default function BcsWorkspace({ variant }: Props) {
     setReportDate(draft.reportDate);
     setStructureType(draft.structureType);
     setAuthorizedStrength(draft.authorizedStrength);
-    setEditorData(data);
+    setCore({ data, commanderByBlock: reconcileCrewCommanders(data, data, draft.commanderByBlock ?? {}) });
     setImportWarnings(draft.importWarnings ?? []);
+    setFlightPlanByBlock(draft.flightPlanByBlock ?? {});
   }, []);
 
   function changeTableZoom(direction: -1 | 1) {
@@ -348,14 +385,14 @@ export default function BcsWorkspace({ variant }: Props) {
     let unlisten: (() => void) | undefined;
     const appWindow = getCurrentWindow();
     void appWindow.onCloseRequested((event) => {
-      if (!draftReady || draftLoadBlocked) return;
       event.preventDefault();
       if (busyRef.current) return;
       if (closeInProgress.current) return;
       closeInProgress.current = true;
       setBusy(true);
-      void saveQueue.enqueue(latestDraftPayload.current)
+      void (draftReady && !draftLoadBlocked ? saveQueue.enqueue(latestDraftPayload.current) : Promise.resolve())
         .then(() => saveQueue.flush())
+        .then(() => flushWorkspaceSaves())
         .then(() => appWindow.destroy())
         .catch((cause) => {
           closeInProgress.current = false;
@@ -599,8 +636,10 @@ export default function BcsWorkspace({ variant }: Props) {
 
         <section className="workspace-panel bcs-document-panel">
           <nav className="bcs-editor-tabs" aria-label="Розділи редактора">
-            <button type="button" className={editorTab === "bcs" ? "active" : ""} aria-pressed={editorTab === "bcs"} onClick={() => setEditorTab("bcs")}>БЧС</button>
-            <button type="button" className={editorTab === "data" ? "active" : ""} aria-pressed={editorTab === "data"} onClick={() => setEditorTab("data")}>Дані</button>
+            {view === undefined && <>
+              <button type="button" className={editorTab === "bcs" ? "active" : ""} aria-pressed={editorTab === "bcs"} onClick={() => setEditorTab("bcs")}>БЧС</button>
+              <button type="button" className={editorTab === "data" ? "active" : ""} aria-pressed={editorTab === "data"} onClick={() => setEditorTab("data")}>Дані</button>
+            </>}
             <button type="button" className="bcs-import-button" disabled={busy || !draftReady || !tauriAvailable} title={!tauriAvailable ? "Для імпорту запустіть програму командою npm run app:editor" : "Заповнити редактор із готового Excel-файла БЧС"} onClick={() => void importWorkbook()}><Upload size={16} /> Імпортувати БЧС</button>
           </nav>
           {draftLoadBlocked && <div className="bcs-storage-warning" role="alert">Не вдалося відкрити чернетку. Автозбереження зупинено, щоб зберегти початковий файл. Імпорт іншого БЧС створить його резервну копію.</div>}
@@ -639,7 +678,7 @@ export default function BcsWorkspace({ variant }: Props) {
             </label>
           </div>
 
-          {editorTab === "data" ? (
+          {currentView === "data" ? (
             <BcsDataPanel
               data={editorData}
               structureType={structureType}
@@ -647,6 +686,10 @@ export default function BcsWorkspace({ variant }: Props) {
               onChange={setEditorData}
               onError={setError}
               onAddBlock={addBlock}
+              commanderByBlock={commanderByBlock}
+              flightPlanByBlock={flightPlanByBlock}
+              onFlightPlanChange={setCrewFlightData}
+              onCommanderChange={changeCommander}
             />
           ) : <>
           <div className="bcs-toolbar">
@@ -971,7 +1014,7 @@ export default function BcsWorkspace({ variant }: Props) {
     <main className="app-shell workspace-shell">
       <header className="app-header workspace-header">
         <div>
-          <h1>{isEditor ? "Редактор БЧС" : "Шаблон БЧС"}</h1>
+          <h1>{isEditor ? "Редактор" : "Шаблон БЧС"}</h1>
           <p>{isEditor ? "Створіть структуру, заповніть людей і збережіть XLSX" : "Створіть чистий XLSX під потрібну структуру"}</p>
         </div>
       </header>

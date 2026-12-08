@@ -22,7 +22,13 @@ static DRAFT_ACCESS: Mutex<()> = Mutex::new(());
 
 fn safe_variant(variant: &str) -> Result<&str, String> {
     match variant {
-        "template" | "editor" | "strips" | "strips-registry" => Ok(variant),
+        "template"
+        | "editor"
+        | "strips"
+        | "strips-registry"
+        | "crew-register-editor"
+        | "history-bcs"
+        | "history-crew-register" => Ok(variant),
         _ => Err("Невідомий тип чернетки.".into()),
     }
 }
@@ -361,11 +367,20 @@ mod tests {
     #[test]
     fn variants_keep_independent_encrypted_workspaces() {
         let directory = tempfile::tempdir().unwrap();
-        for variant in ["editor", "template", "strips", "strips-registry"] {
+        let variants = [
+            "editor",
+            "template",
+            "strips",
+            "strips-registry",
+            "crew-register-editor",
+            "history-bcs",
+            "history-crew-register",
+        ];
+        for variant in variants {
             let payload = json!({"variant": variant}).to_string();
             save_to_directory(directory.path(), variant, &payload).unwrap();
         }
-        for variant in ["editor", "template", "strips", "strips-registry"] {
+        for variant in variants {
             let payload = load_from_directory(directory.path(), variant)
                 .unwrap()
                 .unwrap();
@@ -374,6 +389,51 @@ mod tests {
                 json!({"variant": variant})
             );
         }
+    }
+
+    #[test]
+    fn adding_crew_documents_and_history_keeps_existing_editor_bytes_and_key() {
+        let directory = tempfile::tempdir().unwrap();
+        save_to_directory(
+            directory.path(),
+            "editor",
+            r#"{"version":1,"unitName":"Тестова рота"}"#,
+        )
+        .unwrap();
+        let original = fs::read(draft_path(directory.path(), "editor")).unwrap();
+        let key = fs::read(directory.path().join(".bcs-draft.key")).unwrap();
+        let payload = serde_json::json!({"version":1,"reportDate":"2026-12-08","unitName":"Тестовий підрозділ","rows":[{"id":"a","unit":"Тестовий підрозділ","aircraft":"Борт 001","crew":"Тестовий екіпаж","commander":"ПРИКЛАД Іван","members":"ПРИКЛАД Іван\nТЕСТОВИЙ Петро"}]}).to_string();
+        for variant in [
+            "crew-register-editor",
+            "history-bcs",
+            "history-crew-register",
+        ] {
+            save_to_directory(directory.path(), variant, &payload).unwrap();
+            assert_eq!(
+                load_from_directory(directory.path(), variant)
+                    .unwrap()
+                    .unwrap(),
+                payload
+            );
+            assert!(!fs::read(draft_path(directory.path(), variant))
+                .unwrap()
+                .windows("ПРИКЛАД".len())
+                .any(|bytes| bytes == "ПРИКЛАД".as_bytes()));
+        }
+        assert_eq!(
+            fs::read(draft_path(directory.path(), "editor")).unwrap(),
+            original
+        );
+        assert_eq!(
+            fs::read(directory.path().join(".bcs-draft.key")).unwrap(),
+            key
+        );
+        fs::copy(
+            draft_path(directory.path(), "history-bcs"),
+            draft_path(directory.path(), "history-crew-register"),
+        )
+        .unwrap();
+        assert!(load_from_directory(directory.path(), "history-crew-register").is_err());
     }
 
     #[test]

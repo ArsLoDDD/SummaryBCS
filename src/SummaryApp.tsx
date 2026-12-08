@@ -1,14 +1,20 @@
 import { type ReactNode, type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { flushWorkspaceSaves, registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 import { type DragDropEvent, getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import CrewRegisterWorkspace from "./CrewRegisterWorkspace";
+import FlightPlanSummary from "./FlightPlanSummary";
 import {
   ArrowDown,
   ArrowUp,
+  FilePlus2,
   FileSpreadsheet,
   GitCompareArrows,
   GripVertical,
   LoaderCircle,
+  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -26,6 +32,7 @@ import {
 } from "./summaryFiles";
 
 type AppTab = "summary" | "comparison";
+type BaselineInfo = { date: string; label: string };
 
 function useNativeFileDrop(active: boolean, onEvent: (event: DragDropEvent) => void) {
   const handler = useRef(onEvent);
@@ -71,9 +78,13 @@ function SummaryWorkflow({ active }: { active: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [donePath, setDonePath] = useState("");
+  const [continuous, setContinuous] = useState(true);
+  const [battalionName, setBattalionName] = useState("");
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const draggedIndex = useRef<number | null>(null);
   const busyRef = useRef(false);
+  const pendingWrite = useRef<Promise<void> | null>(null);
+  useEffect(() => registerWorkspaceFlush(async () => { await pendingWrite.current; }), []);
 
   const order = useMemo(() => preview?.units.map((unit) => unit.id) ?? [], [preview]);
 
@@ -147,20 +158,24 @@ function SummaryWorkflow({ active }: { active: boolean }) {
     setError("");
     setDonePath("");
     try {
-      const outputPath = await save({
-        title: "Зберегти зведений БЧС",
-        defaultPath: `Зведення_БЧС_${preview.date.replaceAll(".", "-")}.xlsx`,
-        filters: [{ name: "Excel", extensions: ["xlsx"] }],
+      await trackWorkspaceOperation(pendingWrite, async () => {
+        const outputPath = await save({
+          title: "Зберегти зведений БЧС",
+          defaultPath: `Зведення_БЧС_${preview.date.replaceAll(".", "-")}.xlsx`,
+          filters: [{ name: "Excel", extensions: ["xlsx"] }],
+        });
+        if (!outputPath) return;
+        const saved = await invoke<string>("export_summary", {
+          request: {
+            paths: preview.units.map((unit) => unit.path),
+            unitOrder: order,
+            outputPath,
+            continuous,
+            battalionName: battalionName.trim(),
+          },
+        });
+        setDonePath(saved);
       });
-      if (!outputPath) return;
-      const saved = await invoke<string>("export_summary", {
-        request: {
-          paths: preview.units.map((unit) => unit.path),
-          unitOrder: order,
-          outputPath,
-        },
-      });
-      setDonePath(saved);
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -191,15 +206,17 @@ function SummaryWorkflow({ active }: { active: boolean }) {
               <h2>Підрозділи</h2>
               <p>{isDraggingFiles ? "Відпустіть файли, щоб додати їх до зведення." : "Перетягніть рядки, щоб змінити порядок у файлі."}</p>
             </div>
-            <div className="reorder-buttons">
-              <button className="text-button" onClick={chooseFiles} disabled={busy}>Додати файли</button>
-              <button className="text-button" disabled={busy} onClick={() => {
+            <div className="summary-file-actions">
+              <button type="button" className="icon-button" title="Додати файли" aria-label="Додати файли" onClick={chooseFiles} disabled={busy}>
+                <FilePlus2 size={18} aria-hidden="true" />
+              </button>
+              <button type="button" className="icon-button danger-button" title="Очистити список файлів" aria-label="Очистити список файлів" disabled={busy} onClick={() => {
                 setPreview(null);
                 setError("");
                 setDonePath("");
                 setIsDraggingFiles(false);
                 draggedIndex.current = null;
-              }}>Очистити</button>
+              }}><Trash2 size={18} aria-hidden="true" /></button>
             </div>
           </div>
 
@@ -237,8 +254,9 @@ function SummaryWorkflow({ active }: { active: boolean }) {
           </ol>
 
           <footer className="action-row">
-            <span>Рядків у таблиці: {preview.totalRows}</span>
-            <button className="primary-button" onClick={exportFile} disabled={busy}>
+            <label className="report-option"><input type="checkbox" checked={!continuous} disabled={busy} onChange={(event) => setContinuous(!event.target.checked)} />По підрозділах</label>
+            {continuous && <label className="summary-battalion-name"><span>Коротка назва батальйону</span><input aria-label="Коротка назва батальйону для БЧС" value={battalionName} disabled={busy} onChange={(event) => setBattalionName(event.target.value)} placeholder="Назва для зведеного БЧС" /></label>}
+            <button className="primary-button" onClick={exportFile} disabled={busy || (continuous && !battalionName.trim())}>
               {busy && <LoaderCircle className="spin" size={18} />}
               Сформувати XLSX
             </button>
@@ -410,9 +428,35 @@ function ComparisonWorkflow({ active }: { active: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<ComparisonResult | null>(null);
+  const [useSavedBaseline, setUseSavedBaseline] = useState(false);
+  const [baseline, setBaseline] = useState<BaselineInfo | null>(null);
   const beforeCard = useRef<HTMLElement>(null);
   const afterCard = useRef<HTMLElement>(null);
   const busyRef = useRef(false);
+  const pendingWrite = useRef<Promise<void> | null>(null);
+  useEffect(() => registerWorkspaceFlush(async () => { await pendingWrite.current; }), []);
+
+  useEffect(() => {
+    if (!active || !("__TAURI_INTERNALS__" in window)) return;
+    let disposed = false;
+    void invoke<BaselineInfo | null>("report_baseline_info", { kind: "bcs" })
+      .then((value) => { if (!disposed) setBaseline(value); })
+      .catch((cause) => { if (!disposed) setError(messageFrom(cause)); });
+    return () => { disposed = true; };
+  }, [active]);
+
+  async function rememberBaseline() {
+    if (busyRef.current || afterPaths.length === 0) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await trackWorkspaceOperation(pendingWrite, async () => {
+        setBaseline(await invoke<BaselineInfo>("set_report_baseline", { kind: "bcs", paths: afterPaths }));
+      });
+    } catch (cause) { setError(messageFrom(cause)); }
+    finally { busyRef.current = false; setBusy(false); }
+  }
 
   function addPaths(side: ComparisonSide, paths: string[]) {
     if (busyRef.current || paths.length === 0) return;
@@ -453,7 +497,7 @@ function ComparisonWorkflow({ active }: { active: boolean }) {
     const action = nativeFileDropAction(event, busyRef.current);
     setIsDraggingFiles(action.dragging);
     if (busyRef.current || event.type === "leave") return;
-    const target = comparisonDropSide(event.position, {
+    const target = useSavedBaseline ? "after" : comparisonDropSide(event.position, {
       before: beforeCard.current?.getBoundingClientRect(),
       after: afterCard.current?.getBoundingClientRect(),
     }, activeSide, window.devicePixelRatio);
@@ -468,15 +512,18 @@ function ComparisonWorkflow({ active }: { active: boolean }) {
   }, [error]);
 
   async function compare() {
-    if (beforePaths.length === 0 || afterPaths.length === 0 || busyRef.current) return;
+    if ((!useSavedBaseline && beforePaths.length === 0) || afterPaths.length === 0 || busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
     try {
-      const comparison = await invoke<ComparisonResult>("compare_bcs_files", {
-        request: { beforePaths, afterPaths },
+      await trackWorkspaceOperation(pendingWrite, async () => {
+        const comparison = await invoke<{ result: ComparisonResult; baseline: BaselineInfo }>("compare_saved_report", {
+          request: { kind: "bcs", beforePaths: useSavedBaseline ? [] : beforePaths, afterPaths },
+        });
+        setResult(comparison.result);
+        setBaseline(comparison.baseline);
       });
-      setResult(comparison);
     } catch (cause) {
       setResult(null);
       setError(messageFrom(cause));
@@ -498,8 +545,13 @@ function ComparisonWorkflow({ active }: { active: boolean }) {
           </div>
         </div>
 
-        <div className="comparison-file-grid">
-          <ComparisonFileGroup
+        <label className="report-option"><input type="checkbox" checked={useSavedBaseline} disabled={busy} onChange={(event) => {
+          setUseSavedBaseline(event.target.checked); setResult(null); setActiveSide("after");
+        }} />Порівняти з останнім збереженим звітом</label>
+        {useSavedBaseline && <p className="baseline-description">{baseline ? `Попередній звіт: ${baseline.date} · ${baseline.label}` : "Попереднього звіту ще немає. Завантажте перший файл і збережіть його як попередній."}</p>}
+
+        <div className={`comparison-file-grid${useSavedBaseline ? " single-file-group" : ""}`}>
+          {!useSavedBaseline && <ComparisonFileGroup
             side="before"
             elementRef={beforeCard}
             busy={busy}
@@ -508,7 +560,7 @@ function ComparisonWorkflow({ active }: { active: boolean }) {
             onActivate={() => setActiveSide("before")}
             onChoose={() => void chooseFiles("before")}
             onClear={() => clearPaths("before")}
-          />
+          />}
           <ComparisonFileGroup
             side="after"
             elementRef={afterCard}
@@ -525,7 +577,8 @@ function ComparisonWorkflow({ active }: { active: boolean }) {
 
         <div className="comparison-actions">
           <span>Файли в кожному блоці мають бути за одну дату.</span>
-          <button className="primary-button" disabled={busy || beforePaths.length === 0 || afterPaths.length === 0} onClick={() => void compare()}>
+          {useSavedBaseline && <button className="secondary-button" disabled={busy || afterPaths.length === 0} onClick={() => void rememberBaseline()}>Зберегти як попередній</button>}
+          <button className="primary-button" disabled={busy || (!useSavedBaseline && beforePaths.length === 0) || (useSavedBaseline && !baseline) || afterPaths.length === 0} onClick={() => void compare()}>
             {busy && <LoaderCircle className="spin" size={18} />}
             Порівняти
           </button>
@@ -539,9 +592,35 @@ function ComparisonWorkflow({ active }: { active: boolean }) {
 
 export default function SummaryApp() {
   const [tab, setTab] = useState<AppTab>("summary");
+  const [documentType, setDocumentType] = useState<"bcs" | "flight-plan">("bcs");
+  const [planView, setPlanView] = useState<"full" | "previous">("full");
+  const [closeError, setCloseError] = useState("");
+  const closing = useRef(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    const appWindow = getCurrentWindow();
+    void appWindow.onCloseRequested((event) => {
+      event.preventDefault();
+      if (closing.current) return;
+      closing.current = true;
+      void flushWorkspaceSaves().then(() => appWindow.destroy()).catch((cause: unknown) => {
+        closing.current = false;
+        setCloseError(`Не всі дії завершено. Вікно залишено відкритим: ${messageFrom(cause)}`);
+      });
+    }).then((unlisten) => { if (disposed) unlisten(); else stop = unlisten; }).catch((cause: unknown) => setCloseError(messageFrom(cause)));
+    return () => { disposed = true; stop?.(); };
+  }, []);
 
   return (
-    <main className="app-shell summary-shell">
+    <main className={`app-shell summary-shell${documentType === "flight-plan" ? " summary-flight-active" : ""}`}>
+      {closeError && <Notification kind="error">{closeError}</Notification>}
+      <nav className="document-tabs" role="tablist" aria-label="Тип таблиці">
+        <button role="tab" aria-selected={documentType === "bcs"} onClick={() => setDocumentType("bcs")}>БЧС</button>
+        <button role="tab" aria-selected={documentType === "flight-plan"} onClick={() => setDocumentType("flight-plan")}>План польотів</button>
+      </nav>
+      <div hidden={documentType !== "bcs"}>
       <nav className="summary-tabs" role="tablist" aria-label="Режим роботи">
         <button
           role="tab"
@@ -562,10 +641,19 @@ export default function SummaryApp() {
       </nav>
 
       <div role="tabpanel" hidden={tab !== "summary"}>
-        <SummaryWorkflow active={tab === "summary"} />
+        <SummaryWorkflow active={documentType === "bcs" && tab === "summary"} />
       </div>
       <div role="tabpanel" hidden={tab !== "comparison"}>
-        <ComparisonWorkflow active={tab === "comparison"} />
+        <ComparisonWorkflow active={documentType === "bcs" && tab === "comparison"} />
+      </div>
+      </div>
+      <div className="summary-flight-panel" hidden={documentType !== "flight-plan"}>
+        <nav className="summary-flight-subtabs" role="tablist" aria-label="Обробка планів польотів">
+          <button role="tab" aria-selected={planView === "full"} onClick={() => setPlanView("full")}>Зведення планів</button>
+          <button role="tab" aria-selected={planView === "previous"} onClick={() => setPlanView("previous")}>Попередній облік</button>
+        </nav>
+        <div className="summary-flight-body" role="tabpanel" hidden={planView !== "full"}><FlightPlanSummary active={documentType === "flight-plan" && planView === "full"} /></div>
+        <div className="summary-flight-body" role="tabpanel" hidden={planView !== "previous"}><CrewRegisterWorkspace mode="summary" active={documentType === "flight-plan" && planView === "previous"} /></div>
       </div>
     </main>
   );

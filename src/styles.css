@@ -178,6 +178,35 @@ button:disabled {
 .panel-header h2 { color: #111827; font-size: 18px; }
 .panel-header p { margin-top: 4px; color: #667085; font-size: 13px; }
 
+.summary-file-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.document-tabs { display: flex; flex-wrap: wrap; flex: 0 0 auto; gap: 8px; padding: 8px 14px; border-bottom: 1px solid #d0d5dd; background: #fff; }
+.document-tabs button { padding: 8px 16px; border: 1px solid #d0d5dd; border-radius: 6px; background: #fff; cursor: pointer; }
+.document-tabs button[aria-selected="true"] { color: #fff; background: #1d4ed8; border-color: #1d4ed8; }
+.editor-document-shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+.editor-document-body { flex: 1; min-height: 0; overflow: hidden; }
+.editor-document-body[hidden] { display: none; }
+.editor-document-body .editor-sheet-shell { height: 100%; }
+.report-option { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
+.report-option input { width: 16px; height: 16px; accent-color: #1d4ed8; }
+.baseline-description { color: #667085; font-size: 13px; }
+.comparison-workflow > .report-option { margin: 12px 22px 0; }
+.comparison-workflow > .baseline-description { margin: 10px 22px; }
+.comparison-file-grid.single-file-group { grid-template-columns: 1fr; }
+.summary-register-panel { height: calc(100vh - 150px); min-height: 360px; }
+
+.summary-file-actions .icon-button {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+}
+
 .text-button {
   padding: 7px 9px;
   color: #2563eb;

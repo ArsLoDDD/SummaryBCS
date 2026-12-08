@@ -1,6 +1,6 @@
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     path::Path,
 };
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
@@ -30,7 +30,7 @@ pub struct SheetRow {
     pub cells: Vec<Cell>,
 }
 
-pub fn validate_archive(archive: &mut ZipArchive<File>) -> Result<(), String> {
+pub fn validate_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), String> {
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err("XLSX містить забагато внутрішніх файлів.".into());
     }
@@ -55,7 +55,7 @@ pub fn validate_archive(archive: &mut ZipArchive<File>) -> Result<(), String> {
     Ok(())
 }
 
-fn read_text(archive: &mut ZipArchive<File>, name: &str) -> Result<String, String> {
+fn read_text<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<String, String> {
     let mut entry = archive
         .by_name(name)
         .map_err(|_| format!("XLSX не містить «{name}»."))?;
@@ -69,7 +69,10 @@ fn read_text(archive: &mut ZipArchive<File>, name: &str) -> Result<String, Strin
     Ok(xml)
 }
 
-fn optional_text(archive: &mut ZipArchive<File>, name: &str) -> Result<Option<String>, String> {
+fn optional_text<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+) -> Result<Option<String>, String> {
     match archive.by_name(name) {
         Ok(mut entry) => {
             if entry.size() > MAX_XML_BYTES {
@@ -115,7 +118,7 @@ fn text_nodes(fragment: &str) -> String {
         .collect()
 }
 
-fn shared_strings(archive: &mut ZipArchive<File>) -> Result<Vec<String>, String> {
+fn shared_strings<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Vec<String>, String> {
     let Some(xml) = optional_text(archive, "xl/sharedStrings.xml")? else {
         return Ok(Vec::new());
     };
@@ -199,7 +202,10 @@ fn worksheet_rows(xml: &str, shared: &[String]) -> Vec<SheetRow> {
         .collect()
 }
 
-fn worksheet_path(archive: &mut ZipArchive<File>, expected_name: &str) -> Result<String, String> {
+fn worksheet_path<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    expected_name: &str,
+) -> Result<String, String> {
     let workbook = read_text(archive, "xl/workbook.xml")?;
     let workbook = workbook.replace("<x:", "<").replace("</x:", "</");
     let relationship_id = workbook
@@ -234,8 +240,8 @@ fn worksheet_path(archive: &mut ZipArchive<File>, expected_name: &str) -> Result
     Ok(path)
 }
 
-pub fn read_sheet(
-    archive: &mut ZipArchive<File>,
+pub fn read_sheet<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     expected_name: &str,
 ) -> Result<Vec<SheetRow>, String> {
     let shared = shared_strings(archive)?;
@@ -244,8 +250,43 @@ pub fn read_sheet(
     Ok(worksheet_rows(&xml, &shared))
 }
 
-pub fn read_bcs_sheet(archive: &mut ZipArchive<File>) -> Result<Vec<SheetRow>, String> {
+pub fn read_bcs_sheet<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+) -> Result<Vec<SheetRow>, String> {
     read_sheet(archive, "БЧС")
+}
+
+/// Bounded reader for rigid report schemas. Validate coordinates before allocating cell vectors.
+pub fn read_sheet_bounded<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    expected_name: &str,
+    max_rows: usize,
+    max_columns: usize,
+) -> Result<Vec<SheetRow>, String> {
+    let shared = shared_strings(archive)?;
+    let path = worksheet_path(archive, expected_name)?;
+    let xml = read_text(archive, &path)?
+        .replace("<x:", "<")
+        .replace("</x:", "</");
+    if xml.split("<row ").skip(1).take(max_rows + 1).count() > max_rows {
+        return Err("Аркуш містить забагато рядків.".into());
+    }
+    for raw in xml.split("<c ").skip(1) {
+        let opening = raw
+            .split_once('>')
+            .map(|(opening, _)| opening)
+            .unwrap_or(raw);
+        let reference =
+            attribute(opening, "r").ok_or_else(|| "Комірка XLSX не має адреси.".to_string())?;
+        let index = column_index(&reference)
+            .ok_or_else(|| "Некоректна адреса комірки XLSX.".to_string())?;
+        if index >= max_columns {
+            return Err(format!(
+                "План польотів має містити не більше {max_columns} колонок."
+            ));
+        }
+    }
+    Ok(worksheet_rows(&xml, &shared))
 }
 
 fn esc(value: &str) -> String {

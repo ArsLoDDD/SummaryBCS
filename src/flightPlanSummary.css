@@ -1,0 +1,37 @@
+.summary-shell.summary-flight-active { width: calc(100% - 24px); height: 100vh; padding: 8px 0 12px; display: flex; flex-direction: column; min-width: 0; }
+.summary-flight-panel:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.summary-flight-subtabs { flex: 0 0 auto; padding: 8px 14px; display: flex; gap: 6px; border-bottom: 1px solid #d9dde3; background: #fff; }
+.summary-flight-subtabs button { border: 1px solid #cbd2dc; border-radius: 5px; padding: 7px 12px; background: #fff; color: #344054; cursor: pointer; }
+.summary-flight-subtabs button[aria-selected="true"] { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
+.summary-flight-body:not([hidden]) { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.flight-plan-summary { flex: 1; overflow: hidden; min-width: 0; }
+.flight-summary-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; flex-shrink: 0; }
+.flight-summary-options { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; margin-bottom: 12px; flex-shrink: 0; }
+.flight-summary-battalion > span { display: block; margin-bottom: 5px; color: #475467; font-size: 12px; font-weight: 600; }
+.flight-summary-battalion { flex: 0 1 340px; min-width: 200px; }
+.flight-summary-battalion input { display: block; width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid #cbd2dc; border-radius: 6px; background: white; color: #172033; font-size: 14px; }
+.flight-summary-grouping { align-self: center; white-space: nowrap; }
+.summary-battalion-name { display: grid; gap: 5px; flex: 1 1 250px; max-width: 360px; color: #475467; font-size: 12px; }
+.summary-battalion-name input { min-height: 38px; width: 100%; border: 1px solid #cbd2dc; border-radius: 6px; background: #fff; color: #172033; padding: 8px 10px; font-size: 14px; }
+.flight-summary-options > p { flex: 1 1 240px; margin: 0; align-self: center; color: #667085; font-size: 12px; line-height: 1.5; }
+.flight-summary-files { flex: 0 0 auto; margin-bottom: 12px; border: 1px solid #d9dde3; border-radius: 6px; overflow: hidden; background: #fff; }
+.flight-summary-files summary { padding: 10px 12px; cursor: pointer; color: #344054; font-size: 13px; font-weight: 600; }
+.flight-summary-files ol { max-height: 165px; margin: 0; padding: 0 12px 8px; overflow: auto; list-style: none; }
+.flight-summary-files li { display: flex; gap: 8px; align-items: center; border-top: 1px solid #e4e7ec; padding: 7px 0; min-width: 0; }
+.flight-summary-drag-handle { flex-shrink: 0; color: #98a2b3; cursor: grab; }
+.flight-summary-file-number { flex: 0 0 22px; text-align: center; color: #667085; font-size: 12px; }
+.flight-summary-file-name { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 3px; }
+.flight-summary-file-name strong { font-size: 13px; }
+.flight-summary-file-name small { font-size: 11px; color: #667085; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.flight-summary-files .crew-button.icon { min-height: 30px; min-width: 30px; padding: 4px; }
+.flight-plan-summary .crew-register-header { flex-shrink: 0; }
+.flight-plan-summary .crew-register-table-area { min-width: 0; }
+.flight-plan-summary .crew-register-sheet-viewport { max-height: none; }
+.flight-plan-summary.dragging .crew-register-table-area { outline: 2px dashed #2563eb; outline-offset: 2px; }
+@media (max-width: 700px) {
+  .summary-shell.summary-flight-active { width: 100%; }
+  .flight-plan-summary { padding-left: 10px; padding-right: 10px; }
+  .flight-summary-options { gap: 8px; }
+  .flight-summary-battalion { flex: 1 1 210px; width: auto; }
+  .flight-summary-files ol { max-height: 130px; }
+}

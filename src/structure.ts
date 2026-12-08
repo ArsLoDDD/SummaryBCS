@@ -30,6 +30,8 @@ export interface StructureBlock {
 }
 
 export interface PersonInput {
+  callsign?: string;
+  phone?: string;
   blockId: string;
   position: string;
   rank: string;
@@ -343,6 +345,8 @@ function hasMeaningfulText(value: string): boolean {
 
 export function personHasAnyData(person: PersonInput): boolean {
   return [
+    person.callsign ?? "",
+    person.phone ?? "",
     person.position,
     person.rank,
     person.fullName,

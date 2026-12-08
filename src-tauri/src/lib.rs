@@ -1,8 +1,11 @@
 mod bcs;
 mod bcs_rules;
+mod crew_register;
 mod draft;
 mod editor_import;
+mod flight_plan;
 mod generator;
+mod report_history;
 mod strips;
 mod xlsx;
 
@@ -25,6 +28,78 @@ fn export_summary(request: ExportRequest) -> Result<String, String> {
 #[tauri::command]
 fn compare_bcs_files(request: ComparisonRequest) -> Result<ComparisonResult, String> {
     bcs::compare_request(request)
+}
+
+#[tauri::command]
+fn export_flight_plan(request: flight_plan::FlightPlanRequest) -> Result<String, String> {
+    flight_plan::export(request)
+}
+
+#[tauri::command]
+fn flight_import_document(path: String) -> Result<flight_plan::FlightPlanDocument, String> {
+    flight_plan::import_document(path)
+}
+
+#[tauri::command]
+fn flight_preview_documents(paths: Vec<String>) -> Result<flight_plan::FlightPlanPreview, String> {
+    flight_plan::preview_documents(paths)
+}
+
+#[tauri::command]
+fn flight_merge_documents(request: flight_plan::FlightPlanMergeRequest) -> Result<String, String> {
+    flight_plan::merge_documents(request)
+}
+
+#[tauri::command]
+fn crew_import_document(path: String) -> Result<crew_register::CrewDocument, String> {
+    crew_register::import_document(path)
+}
+
+#[tauri::command]
+fn crew_preview_documents(paths: Vec<String>) -> Result<crew_register::CrewDocument, String> {
+    crew_register::preview_documents(paths)
+}
+
+#[tauri::command]
+fn crew_export_document(request: crew_register::CrewExportRequest) -> Result<String, String> {
+    crew_register::export_document(request)
+}
+
+#[tauri::command]
+fn crew_export_backup_document(
+    request: crew_register::CrewExportRequest,
+) -> Result<String, String> {
+    crew_register::export_backup_document(request)
+}
+
+#[tauri::command]
+fn crew_merge_documents(request: crew_register::CrewMergeRequest) -> Result<String, String> {
+    crew_register::merge_documents(request)
+}
+
+#[tauri::command]
+fn compare_saved_report(
+    app: tauri::AppHandle,
+    request: report_history::HistoryRequest,
+) -> Result<report_history::HistoryComparison, String> {
+    report_history::compare(app, request)
+}
+
+#[tauri::command]
+fn report_baseline_info(
+    app: tauri::AppHandle,
+    kind: report_history::ReportKind,
+) -> Result<Option<report_history::BaselineInfo>, String> {
+    report_history::info(app, kind)
+}
+
+#[tauri::command]
+fn set_report_baseline(
+    app: tauri::AppHandle,
+    kind: report_history::ReportKind,
+    paths: Vec<String>,
+) -> Result<report_history::BaselineInfo, String> {
+    report_history::set_baseline(app, kind, paths)
 }
 
 #[tauri::command]
@@ -81,7 +156,19 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             import_bcs_files,
             export_summary,
+            export_flight_plan,
+            flight_import_document,
+            flight_preview_documents,
+            flight_merge_documents,
             compare_bcs_files,
+            crew_import_document,
+            crew_preview_documents,
+            crew_export_document,
+            crew_export_backup_document,
+            crew_merge_documents,
+            compare_saved_report,
+            report_baseline_info,
+            set_report_baseline,
             export_bcs_template,
             export_filled_bcs,
             import_bcs_editor,
