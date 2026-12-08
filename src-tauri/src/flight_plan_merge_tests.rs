@@ -213,9 +213,47 @@ fn company_and_battalion_exports_change_only_numbering_and_requested_unit_column
     let document = import_document(battalion.to_string_lossy().into_owned()).unwrap();
     for (index, row) in document.rows.iter().enumerate() {
         assert_eq!(row.cells[0], (index + 1).to_string());
-        assert_eq!(row.cells[1], "ТЕСТОВИЙ БАТАЛЬЙОН");
+        assert_eq!(
+            row.cells[1],
+            format!("ТЕСТОВИЙ БАТАЛЬЙОН ({})", original[index].cells[1])
+        );
         assert_eq!(row.cells[2..], original[index].cells[2..]);
     }
+}
+
+#[test]
+fn continuous_plan_shows_battalion_and_each_original_company_even_from_a_grouped_plan() {
+    let directory = tempfile::tempdir().unwrap();
+    let a = directory.path().join("misleading-company-name-A.xlsx");
+    let b = directory.path().join("misleading-company-name-B.xlsx");
+    write_plan(&a, "4 рубпак", "A", "2026-12-08");
+    write_plan(&b, "5 РУБпАК", "B", "2026-12-08");
+    let grouped = directory.path().join("grouped.xlsx");
+    merge_documents(merge_request(
+        &[&a, &b],
+        &grouped,
+        FlightPlanMergeMode::Companies,
+    ))
+    .unwrap();
+    let original = import_document(grouped.to_string_lossy().into_owned()).unwrap();
+    let before = fs::read(&grouped).unwrap();
+    let output = directory.path().join("battalion.xlsx");
+    let mut request = merge_request(&[&grouped], &output, FlightPlanMergeMode::Battalion);
+    request.battalion_name = "  10 бБпАК  ".into();
+    merge_documents(request).unwrap();
+    let document = import_document(output.to_string_lossy().into_owned()).unwrap();
+    assert_eq!(document.unit_name, "10 бБпАК");
+    assert_eq!(document.report_date, "2026-12-08");
+    assert_eq!(document.rows.len(), 4);
+    for (row, source) in document.rows.iter().zip(&original.rows) {
+        assert_eq!(row.cells[1], format!("10 бБпАК ({})", source.cells[1]));
+        assert_eq!(row.cells[2..], source.cells[2..]);
+        assert!(!row.cells[1].contains("misleading-company-name"));
+        assert!(!row.cells[1].contains("Зведення планів польотів"));
+    }
+    assert_eq!(document.rows[0].cells[1], "10 бБпАК (4 рубпак)");
+    assert_eq!(document.rows[2].cells[1], "10 бБпАК (5 РУБпАК)");
+    assert_eq!(fs::read(&grouped).unwrap(), before);
 }
 
 #[test]

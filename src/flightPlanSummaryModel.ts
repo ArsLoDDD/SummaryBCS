@@ -57,9 +57,11 @@ export function restoreFlightPlanPreview(value: unknown): FlightPlanPreview {
 
 /** The only transformed cells are sequential A and, in battalion mode, B. */
 export function projectMergedFlightPlan(preview: FlightPlanPreview, mode: FlightPlanSummaryMode, battalionName: string): FlightPlanDocument {
+  // A reimported grouped plan can contain multiple companies in one document;
+  // their names remain in each row's B cell, not in its generic document title.
   const rows = preview.units.flatMap((unit) => unit.rows.map((row) => ({
     crewId: `${unit.id}:${row.crewId}`,
-    cells: row.cells.map((cell, column) => column === 1 && mode === "battalion" ? battalionName.trim() : cell),
+    cells: row.cells.map((cell, column) => column === 1 && mode === "battalion" ? `${battalionName.trim()} (${cell.trim()})` : cell),
   }))).map((row, index) => ({ ...row, cells: row.cells.map((cell, column) => column === 0 ? String(index + 1) : cell) }));
   return { reportDate: preview.reportDate, unitName: mode === "battalion" ? battalionName.trim() : preview.units.map((unit) => unit.unitName).join(", "), rows };
 }

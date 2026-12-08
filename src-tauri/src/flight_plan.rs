@@ -513,7 +513,9 @@ pub fn merge_documents(request: FlightPlanMergeRequest) -> Result<String, String
     for unit in preview.units {
         for mut row in unit.rows {
             if matches!(request.mode, FlightPlanMergeMode::Battalion) {
-                row.cells[1] = battalion_name.to_string();
+                // Grouped inputs may contain several companies; B retains the
+                // original company even when the document title is generic.
+                row.cells[1] = format!("{battalion_name} ({})", row.cells[1].trim());
             }
             row.cells[0] = (rows.len() + 1).to_string();
             rows.push(row);
@@ -736,7 +738,7 @@ fn worksheet(rows: &[ExportRow]) -> String {
         xml.push_str(&format!(
             r#"<row r="{row}" ht="{height}" customHeight="true">"#
         ));
-        for index in 0..12 {
+        for (index, value) in data.values.iter().take(12).enumerate() {
             let style = match index {
                 10 => 6,
                 11 => 7,
@@ -745,7 +747,7 @@ fn worksheet(rows: &[ExportRow]) -> String {
             xml.push_str(&inline_cell(
                 (b'A' + index as u8) as char,
                 row,
-                &data.values[index],
+                value,
                 style,
             ));
         }

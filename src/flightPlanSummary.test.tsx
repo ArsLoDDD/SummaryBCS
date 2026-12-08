@@ -29,10 +29,34 @@ describe("full fourteen-column flight plan summary", () => {
   });
   it("changes only A and B for a continuous battalion plan", () => {
     const source = preview();
+    const before = structuredClone(source);
     const result = projectMergedFlightPlan(source, "battalion", "  ТЕСТОВИЙ БАТАЛЬЙОН  ");
-    expect(result.rows.map((row) => row.cells[1])).toEqual(["ТЕСТОВИЙ БАТАЛЬЙОН", "ТЕСТОВИЙ БАТАЛЬЙОН"]);
+    expect(result.rows.map((row) => row.cells[0])).toEqual(["1", "2"]);
+    expect(result.rows.map((row) => row.cells[1])).toEqual(["ТЕСТОВИЙ БАТАЛЬЙОН (1 ТЕСТОВА РОТА)", "ТЕСТОВИЙ БАТАЛЬЙОН (2 ТЕСТОВА РОТА)"]);
     expect(result.rows.map((row) => row.cells.slice(2))).toEqual(source.units.map((unit) => unit.rows[0].cells.slice(2)));
     expect(result.reportDate).toBe(source.reportDate);
+    expect(result.unitName).toBe("ТЕСТОВИЙ БАТАЛЬЙОН");
+    expect(source).toEqual(before);
+  });
+  it("keeps each row's company from a reimported grouped plan, not the filename or generic document title", () => {
+    const source = preview(["/99_рота_помилкова_назва.xlsx"]);
+    source.units[0].unitName = "Зведення планів польотів";
+    source.units[0].rows[0].cells[1] = "  4 РУБпАК  ";
+    const second = [...source.units[0].rows[0].cells];
+    second[1] = "5 РУБпАК";
+    source.units[0].rows.push({ crewId: "second-row", cells: second });
+    source.units[0].rows.push({ crewId: "third-row", cells: [...source.units[0].rows[0].cells] });
+    const before = structuredClone(source);
+    const result = projectMergedFlightPlan(source, "battalion", "  10 бБпАК  ");
+    expect(result.rows.map((row) => row.cells[1])).toEqual(["10 бБпАК (4 РУБпАК)", "10 бБпАК (5 РУБпАК)", "10 бБпАК (4 РУБпАК)"]);
+    expect(result.rows.map((row) => row.cells[0])).toEqual(["1", "2", "3"]);
+    expect(result.rows.map((row) => row.cells.slice(2))).toEqual(source.units.flatMap((unit) => unit.rows.map((row) => row.cells.slice(2))));
+    const markup = renderToStaticMarkup(createElement(SharedFlightPlanTable, { document: result, zoom: 50 }));
+    expect(markup).toContain("10 бБпАК (4 РУБпАК)");
+    expect(markup).toContain("10 бБпАК (5 РУБпАК)");
+    expect(result.rows.map((row) => row.cells[1]).join("\n")).not.toContain("99_рота");
+    expect(projectMergedFlightPlan(source, "companies", "").rows.map((row) => row.cells.slice(1))).toEqual(source.units[0].rows.map((row) => row.cells.slice(1)));
+    expect(source).toEqual(before);
   });
   it("keeps user-selected company order and couples source fingerprints to export paths", () => {
     const source = preview();
@@ -110,6 +134,7 @@ describe("full fourteen-column flight plan summary", () => {
     expect(workflow).toContain('type="checkbox"');
     expect(workflow.match(/<input[^>]*type="checkbox"[^>]*>/u)?.[0]).not.toContain("checked");
     expect(workflow).toContain("Коротка назва батальйону");
+    expect(workflow).toContain("назва батальйону (назва підрозділу з редактора)");
     expect(workflow).not.toContain("<textarea");
   });
 });

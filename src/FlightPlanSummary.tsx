@@ -117,8 +117,8 @@ export default function FlightPlanSummary({ active = true }: { active?: boolean 
     <div className="flight-summary-options">
       <label className="report-option flight-summary-grouping"><input type="checkbox" checked={mode === "companies"} disabled={busy}
         onChange={(event) => { setMode(event.target.checked ? "companies" : "battalion"); setNotice(null); }} />По підрозділах</label>
-      {mode === "battalion" && <label className="flight-summary-battalion"><span>Коротка назва батальйону</span><input aria-label="Коротка назва батальйону" value={battalionName} disabled={busy} onChange={(event) => { setBattalionName(event.target.value); setNotice(null); }} placeholder="Назва для колонки «Підрозділ»" /></label>}
-      <p>{mode === "companies" ? "Зберігаються назви підрозділів із редактора та всі 14 колонок. Порядок задається нижче." : "Суцільний план: у колонці «Підрозділ» вказується назва батальйону. Інші дані залишаються без змін."}</p>
+      {mode === "battalion" && <label className="flight-summary-battalion"><span>Коротка назва батальйону</span><input aria-label="Коротка назва батальйону" value={battalionName} disabled={busy} onChange={(event) => { setBattalionName(event.target.value); setNotice(null); }} placeholder="Назва батальйону без роти" /></label>}
+      <p>{mode === "companies" ? "Зберігаються назви підрозділів із редактора та всі 14 колонок. Порядок задається нижче." : "Суцільний план: у колонці «Підрозділ» — назва батальйону (назва підрозділу з редактора). Інші дані залишаються без змін."}</p>
     </div>
     {preview && <details className="flight-summary-files" open><summary>Підрозділи у зведенні · {preview.units.length}</summary>
       <ol>{preview.units.map((unit, index) => <li key={unit.id} draggable={!busy} onDragStart={() => { draggedIndex.current = index; }} onDragEnd={() => { draggedIndex.current = null; }}
