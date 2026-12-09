@@ -1,4 +1,5 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { TransientNotification, useTransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
 import { type DragDropEvent, getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -28,16 +29,13 @@ function nativeAvailable(): boolean { return typeof window !== "undefined" && "_
 
 function useNotice() {
   const [notice, setNotice] = useState<{ kind: "error" | "success"; text: string } | null>(null);
+  useTransientNotification(notice?.kind, notice?.text, notice);
   useEffect(() => {
     if (!notice) return;
     const timeout = window.setTimeout(() => setNotice(null), 10_000);
     return () => window.clearTimeout(timeout);
   }, [notice]);
-  return { notice, setNotice };
-}
-
-function Notice({ notice, active }: { notice: { kind: "error" | "success"; text: string } | null; active: boolean }) {
-  return active && notice ? <div className={`message ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</div> : null;
+  return { setNotice };
 }
 
 function useNativeDrop(active: boolean, onEvent: (event: DragDropEvent) => void) {
@@ -126,7 +124,7 @@ function CrewEditor({ active }: { active: boolean }) {
   const [dragging, setDragging] = useState(false);
   const [pendingImport, setPendingImport] = useState<CrewDocument | null>(null);
   const [deleteRow, setDeleteRow] = useState<string | null>(null);
-  const { notice, setNotice } = useNotice();
+  const { setNotice } = useNotice();
   const busyRef = useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
   const latestPayload = useRef("");
@@ -233,11 +231,10 @@ function CrewEditor({ active }: { active: boolean }) {
 
   const disabled = !ready || busy || loadBlocked;
   return <>
-    <Notice notice={notice} active={active} />
     <div className="crew-register-header"><h2>Облік екіпажів</h2><span className={`crew-register-status ${saveStatus === "error" ? "error" : ""}`} role="status">
-      {!native ? "Перегляд у браузері" : !ready ? "Завантаження…" : saveStatus === "error" ? "Чернетку не збережено" : saveStatus === "saving" ? "Збереження…" : "Зміни збережено"}
+      {!native ? "Перегляд у браузері" : !ready ? "Завантаження…" : loadBlocked ? "Збережені дані недоступні" : saveStatus === "error" ? "Чернетку не збережено" : saveStatus === "saving" ? "Збереження…" : "Зміни збережено"}
     </span></div>
-    {loadBlocked && <div className="crew-register-warning" role="alert">Не вдалося відкрити збережені дані. Редагування заблоковано, щоб не перезаписати чернетку. Можна імпортувати XLSX із резервним копіюванням.</div>}
+    {loadBlocked && <TransientNotification kind="error" message="Не вдалося відкрити збережені дані. Редагування заблоковано, щоб не перезаписати чернетку. Можна імпортувати XLSX із резервним копіюванням." />}
     <div className="crew-register-toolbar">
       <label>Підрозділ<input value={document.unitName} disabled={disabled} onChange={(event) => setDocument((current) => ({ ...current, unitName: event.target.value }))} /></label>
       <label>Дата звіту<input type="date" value={document.reportDate} disabled={disabled} onChange={(event) => {
@@ -280,7 +277,7 @@ export function CrewComparisonResults({ result }: { result: CrewComparison }) {
   const changed = result.added.length + result.removed.length + result.changed.length;
   return <section className="crew-register-comparison-results" aria-label="Результат порівняння обліку екіпажів">
     <h3>{displayCrewDate(result.beforeDate)} → {displayCrewDate(result.afterDate)}</h3>
-    {result.warnings.length > 0 && <div className="crew-register-warning" role="alert">{result.warnings.join("\n")}</div>}
+    {result.warnings.length > 0 && <details className="crew-register-warning"><summary>Зауваження до порівняння: {result.warnings.length}</summary>{result.warnings.map((warning) => <p key={warning}>{warning}</p>)}</details>}
     {!changed && !result.warnings.length && <p>Змін не виявлено.</p>}
     {result.changed.length > 0 && <><h3>Змінено екіпажів: {result.changed.length}</h3>{result.changed.map((row, index) => <article className="crew-register-change" key={`${row.id}-${index}`}>
       <h4>{row.label}</h4>{row.fields.map((field, fieldIndex) => <p key={`${field.field}-${fieldIndex}`}><strong>{crewFieldLabel(field.field)}:</strong> {field.before || "—"} → {field.after || "—"}</p>)}
@@ -301,7 +298,7 @@ function CrewSummary({ active }: { active: boolean }) {
   const [dragging, setDragging] = useState(false);
   const [dropSide, setDropSide] = useState<Side>("after");
   const [zoom, setZoom] = useState(100);
-  const { notice, setNotice } = useNotice();
+  const { setNotice } = useNotice();
   const busyRef = useRef(false);
   const beforeRef = useRef<HTMLDivElement>(null);
   const afterRef = useRef<HTMLDivElement>(null);
@@ -382,7 +379,6 @@ function CrewSummary({ active }: { active: boolean }) {
   }
 
   return <>
-    <Notice notice={notice} active={active} />
     <div className="crew-register-header"><h2>Облік екіпажів</h2>{busy && <span className="crew-register-status" role="status"><LoaderCircle className="spin" size={16} /> Обробка…</span>}</div>
     <div className="crew-register-subtabs" role="tablist" aria-label="Обробка обліку екіпажів">
       <button className="crew-button" role="tab" aria-selected={tab === "summary"} onClick={() => setTab("summary")} disabled={busy}>Зведення</button>

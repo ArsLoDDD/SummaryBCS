@@ -1,15 +1,19 @@
 import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
 import { validCrewDate } from "./crewRegister";
 import template from "./pbdTemplate.json";
+import { buildPbdStructured, pbdStructuredIssues, restorePbdStructured, type PbdStructured } from "./pbdStructured";
+import { buildPbdSectionFacts, pbdSectionFactsIssues, restorePbdSectionFacts, type PbdSectionFacts } from "./pbdSectionFacts";
+import type { PaymentCategory } from "./paymentsModel";
+export { createPbdSectionFacts, PBD_FACT_BLOCKS, type PbdFactBlock, type PbdFactState, type PbdSectionFacts } from "./pbdSectionFacts";
 
 export interface PbdField { key: string; label: string; multiline?: boolean; numeric?: boolean; required?: boolean }
 export interface PbdSection { id: string; title: string; fields: PbdField[] }
-export interface PbdParticipant { id: string; fullName: string; rank: string; position: string; callsign: string; unitName: string }
+export interface PbdParticipant { id: string; fullName: string; rank: string; position: string; callsign: string; unitName: string; category?: PaymentCategory }
 export interface PbdEvent { id: string; date: string; time: string; text: string; included: boolean; participants: PbdParticipant[] }
 export interface PbdShelling { id: string; time: string; shellingType: string; target: string; direction: string; response: string }
-export interface PbdDay { date: string; values: Record<string, string>; events: PbdEvent[]; shellings: PbdShelling[] }
+export interface PbdDay { date: string; values: Record<string, string>; events: PbdEvent[]; shellings: PbdShelling[]; structured?: PbdStructured; facts?: PbdSectionFacts; kspPositionId?: string }
 export interface PbdWorkspaceState { version: 1; selectedDate: string; days: Record<string, PbdDay> }
-export interface PbdBlockLine { text: string; kind: "paragraph" | "item" | "continuation"; bold?: boolean }
+export interface PbdBlockLine { text: string; kind: "paragraph" | "item" | "continuation"; bold?: boolean; runs?: { text: string; bold?: boolean }[] }
 export interface PbdDocument {
   values: Record<string, string>;
   shellingRows: Omit<PbdShelling, "id">[];
@@ -127,7 +131,7 @@ function emptyDay(date: string, unitName: string, previous?: PbdDay): PbdDay {
   const values: Record<string, string> = {};
   for (const key of carriedKeys) if (previous?.values[key]) values[key] = previous.values[key];
   values.unit_short_name = unitName.trim() || values.unit_short_name || "";
-  return { date, values, events: [], shellings: [] };
+  return { date, values, events: [], shellings: [], ...(previous?.kspPositionId === undefined ? {} : { kspPositionId: previous.kspPositionId }) };
 }
 export function createPbdWorkspace(date = initialPbdDate(), unitName = ""): PbdWorkspaceState {
   return { version: 1, selectedDate: date, days: { [date]: emptyDay(date, unitName) } };
@@ -157,6 +161,7 @@ export function pbdParticipants(data: BcsEditorData): PbdParticipant[] {
     id: row.key + "|" + row.person.fullName.trim(),
     fullName: row.person.fullName, rank: row.person.rank, position: row.person.position,
     callsign: row.person.callsign ?? "", unitName: row.block.name,
+    category: row.block.kind === "attached" ? "attached" : row.block.kind === "operationalSubordination" ? "operational" : row.block.kind === "temporary" || row.block.kind === "temporaryActing" ? "temporary" : "regular",
   }));
 }
 
@@ -182,8 +187,8 @@ export function restorePbdWorkspace(value: unknown): PbdWorkspaceState {
       if (!event || typeof event.included !== "boolean" || !Array.isArray(event.participants) || event.participants.length > 2_000) return invalid();
       const participants = uniqueIds(event.participants.map((value): PbdParticipant => {
         const person = record(value);
-        if (!person) return invalid();
-        return { id: text(person.id), fullName: text(person.fullName), rank: text(person.rank), position: text(person.position), callsign: text(person.callsign), unitName: text(person.unitName) };
+        if (!person || person.category !== undefined && (typeof person.category !== "string" || !["regular", "attached", "operational", "temporary"].includes(person.category))) return invalid();
+        return { id: text(person.id), fullName: text(person.fullName), rank: text(person.rank), position: text(person.position), callsign: text(person.callsign), unitName: text(person.unitName), ...(person.category === undefined ? {} : { category: person.category as PaymentCategory }) };
       }));
       return { id: text(event.id), date: text(event.date), time: text(event.time), text: text(event.text), included: event.included, participants };
     }));
@@ -192,7 +197,7 @@ export function restorePbdWorkspace(value: unknown): PbdWorkspaceState {
       if (!row) return invalid();
       return { id: text(row.id), time: text(row.time), shellingType: text(row.shellingType), target: text(row.target), direction: text(row.direction), response: text(row.response) };
     }));
-    days[date] = { date, values, events, shellings };
+    days[date] = { date, values, events, shellings, ...(day.structured === undefined ? {} : { structured: restorePbdStructured(day.structured, text, invalid) }), ...(day.facts === undefined ? {} : { facts: restorePbdSectionFacts(day.facts, text, invalid) }), ...(day.kspPositionId === undefined ? {} : { kspPositionId: text(day.kspPositionId) }) };
   }
   if (!days[raw.selectedDate]) return invalid();
   return { version: 1, selectedDate: raw.selectedDate, days };
@@ -238,9 +243,23 @@ export function buildPbdDocument(day: PbdDay): PbdDocument {
   values.battalion_short_name = day.values.battalion_short_name?.trim() || day.values.military_unit_short_name?.trim() || "не заповнено";
   values.signer_surname = day.values.signer_surname?.trim().toLocaleUpperCase("uk-UA") || "не заповнено";
   const events = includedEvents(day);
-  values.period_events = events.map(pbdEventPreview).join("\n\n") || "Події ще не внесено.";
+  const structured = buildPbdStructured(day.structured, day.date, day.values);
+  const combinedEvents = [
+    ...events.map((event) => ({ date: event.date, time: event.time, text: pbdEventPreview(event) })),
+    ...structured.events,
+  ].map((event, index) => ({ ...event, index })).sort((left, right) => (left.date + "T" + (left.time || "23:59")).localeCompare(right.date + "T" + (right.time || "23:59")) || left.index - right.index);
+  values.period_events = combinedEvents.map((event) => event.text).join("\n\n") || "Події ще не внесено.";
   const blocks: Record<string, PbdBlockLine[]> = Object.fromEntries(blockKeys.map((key) => [key, lines(values[key])]));
-  blocks.period_events = events.length ? events.flatMap((event) => [...lines("-" + pbdEventPreview(event)), { text: "", kind: "paragraph" as const }]) : lines(values.period_events);
+  for (const [key, rows] of Object.entries(structured.blocks)) {
+    if (!rows) continue;
+    blocks[key] = rows;
+    values[key] = rows.map((row) => row.text).join("\n");
+  }
+  const facts = buildPbdSectionFacts(day.facts, day.values);
+  Object.assign(values, facts.values);
+  Object.assign(blocks, facts.blocks);
+  if (!day.values.flight_count?.trim() && structured.flightCount !== undefined) values.flight_count = structured.flightCount;
+  blocks.period_events = combinedEvents.length ? combinedEvents.flatMap((event) => [...lines("-" + event.text), { text: "", kind: "paragraph" as const }]) : lines(values.period_events);
   const shellingRows = day.shellings.filter((row) => [row.time, row.shellingType, row.target, row.direction, row.response].some((value) => value.trim()))
     .map(({ time, shellingType, target, direction, response }) => ({ time, shellingType, target, direction, response }));
   return { values, blocks, shellingRows };
@@ -268,7 +287,7 @@ export function pbdExportIssues(day: PbdDay): string[] {
     }
     if (event.text.length > maxTextLength || hasUnsafeCharacters(event.text)) issues.push(prefix + "завеликий або некоректний опис.");
   });
-  return issues;
+  return [...issues, ...pbdStructuredIssues(day.structured, day.date), ...pbdSectionFactsIssues(day.facts)];
 }
 export function pbdFileName(day: PbdDay): string {
   const unit = (day.values.unit_short_name?.trim() || "підрозділ").replace(/[<>:"/\\|?*]|\p{Cc}/gu, "_").replace(/[ .]+$/u, "").slice(0, 100);

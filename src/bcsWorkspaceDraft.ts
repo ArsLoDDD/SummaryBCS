@@ -1,6 +1,10 @@
 import { editorPersonnelRows, normalizeEditorData, type BcsEditorData, type BcsPosition } from "./bcsEditorData";
 import { crewFlightData, FLIGHT_DATA_LABELS, LEGACY_FLIGHT_STRING_FIELDS, validFlightAircraftList, type FlightPlanByBlock } from "./flightPlan";
 import { FLIGHT_WEATHER_FIELDS } from "./flightWeather";
+import { validCrewDate } from "./crewRegister";
+import { paymentBcsFingerprint, validPaymentBcsFingerprint } from "./paymentBcsLive";
+import { restoreAttendancePeriods, type AttendancePeriod } from "./attendancePeriods";
+import { DEFAULT_BATTALION_HEADING, validBattalionHeading } from "./bcsSettings";
 import {
   BLOCK_TYPES, CREW_STATUSES, STRUCTURE_TYPES, UAV_TYPES, defaultBlockName,
   isSingletonBlockKind, normalizeLegacyBlockName, reconcileBlocksForStructure,
@@ -10,7 +14,11 @@ import {
 export interface WorkspaceDraft {
   version: 1;
   unitName: string;
+  battalionHeading?: string;
   reportDate: string;
+  /** Absent is a legacy draft; null deliberately has no dated payroll binding. */
+  paymentDataDate?: string | null;
+  paymentDataFingerprint?: string;
   structureType: StructureType;
   authorizedStrength: number;
   blocks: StructureBlock[];
@@ -41,6 +49,10 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   if (!raw || raw.version !== 1 || !Array.isArray(raw.blocks) || raw.blocks.length === 0) return null;
   if (typeof raw.unitName !== "string" || typeof raw.reportDate !== "string"
     || typeof raw.authorizedStrength !== "number" || !Number.isFinite(raw.authorizedStrength)) return null;
+  if (raw.battalionHeading !== undefined && !validBattalionHeading(raw.battalionHeading)) return null;
+  if (raw.paymentDataDate !== undefined && raw.paymentDataDate !== null
+    && (typeof raw.paymentDataDate !== "string" || !validCrewDate(raw.paymentDataDate))) return null;
+  if (raw.paymentDataFingerprint !== undefined && !validPaymentBcsFingerprint(raw.paymentDataFingerprint)) return null;
   const knownKinds = new Set(BLOCK_TYPES.map((item) => item.value));
   const seenIds = new Set<string>();
   const blocks: StructureBlock[] = [];
@@ -69,9 +81,19 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     const person = record(value);
     if (!person) return null;
     if (["callsign", "phone"].some((field) => person[field] !== undefined && typeof person[field] !== "string")) return null;
+    if (person.trainingLocation !== undefined && person.trainingLocation !== "unit" && person.trainingLocation !== "external") return null;
+    if (person.attendanceHistoryFrom !== undefined && (typeof person.attendanceHistoryFrom !== "string" || !validCrewDate(person.attendanceHistoryFrom) || person.attendancePeriods === undefined)) return null;
+    let attendancePeriods: AttendancePeriod[] | undefined;
+    if (person.attendancePeriods !== undefined) {
+      try { attendancePeriods = restoreAttendancePeriods(person.attendancePeriods); } catch { return null; }
+      if (typeof person.attendanceHistoryFrom === "string" && attendancePeriods[0] && person.attendanceHistoryFrom > attendancePeriods[0].startDate) return null;
+    }
     peopleBySlot[key] = {
       ...(typeof person.callsign === "string" ? { callsign: person.callsign } : {}),
       ...(typeof person.phone === "string" ? { phone: person.phone } : {}),
+      ...(person.trainingLocation === "unit" || person.trainingLocation === "external" ? { trainingLocation: person.trainingLocation } : {}),
+      ...(attendancePeriods !== undefined ? { attendancePeriods } : {}),
+      ...(typeof person.attendanceHistoryFrom === "string" ? { attendanceHistoryFrom: person.attendanceHistoryFrom } : {}),
       blockId: stringValue(person.blockId), position: stringValue(person.position),
       rank: stringValue(person.rank), fullName: stringValue(person.fullName),
       duties: stringValue(person.duties), location: stringValue(person.location), note: stringValue(person.note),
@@ -79,7 +101,10 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   }
   if (raw.positions !== undefined && (!Array.isArray(raw.positions) || raw.positions.some((value) => {
     const position = record(value);
-    return !position || !["id", "name", "bro", "workSector"].every((key) => typeof position[key] === "string");
+    return !position || !["id", "name", "bro", "workSector"].every((key) => typeof position[key] === "string")
+      || ["mgrs", "locality", "outskirts", "broUnit", "responsibilityUnit", "interactionUnit"].some((key) => position[key] !== undefined && typeof position[key] !== "string")
+      || (position.broScope !== undefined && position.broScope !== "bro" && position.broScope !== "broStrip")
+      || ["inBro", "isKsp"].some((key) => position[key] !== undefined && typeof position[key] !== "boolean");
   }))) return null;
   if (raw.positionByBlock !== undefined && !record(raw.positionByBlock)) return null;
   const structureType = STRUCTURE_TYPES.some((type) => type.value === raw.structureType)
@@ -133,6 +158,9 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   }
   const draft: WorkspaceDraft = {
     version: 1, unitName: raw.unitName, reportDate: raw.reportDate, structureType,
+    battalionHeading: typeof raw.battalionHeading === "string" ? raw.battalionHeading : DEFAULT_BATTALION_HEADING,
+    paymentDataDate: raw.paymentDataDate === null ? null : typeof raw.paymentDataDate === "string" ? raw.paymentDataDate : validCrewDate(raw.reportDate) ? raw.reportDate : null,
+    paymentDataFingerprint: raw.paymentDataFingerprint ?? paymentBcsFingerprint(data),
     authorizedStrength: raw.authorizedStrength, ...data, importWarnings, commanderByBlock, flightPlanByBlock,
   };
   return { draft, data };

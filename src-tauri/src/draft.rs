@@ -19,6 +19,10 @@ const AUTHENTICATION_TAG_LENGTH: usize = 16;
 const MAX_STORED_SIZE: usize =
     MAGIC.len() + NONCE_LENGTH + MAX_DRAFT_SIZE + AUTHENTICATION_TAG_LENGTH;
 static DRAFT_ACCESS: Mutex<()> = Mutex::new(());
+const PROFILE_LOCK_FILE: &str = ".bcs-workspace.lock";
+
+#[path = "draft_transfer.rs"]
+pub(crate) mod transfer;
 
 fn safe_variant(variant: &str) -> Result<&str, String> {
     match variant {
@@ -28,6 +32,8 @@ fn safe_variant(variant: &str) -> Result<&str, String> {
         | "strips-registry"
         | "crew-register-editor"
         | "pbd-editor"
+        | "payments-editor"
+        | "summary-settings"
         | "history-bcs"
         | "history-crew-register" => Ok(variant),
         _ => Err("Невідомий тип чернетки.".into()),
@@ -57,6 +63,40 @@ fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     options
+}
+
+/// Never remove this file: a second inode would permit two simultaneous locks.
+/// The OS releases the lock when the handle closes, including after a crash.
+fn profile_lock(directory: &Path) -> Result<File, String> {
+    fs::create_dir_all(directory)
+        .map_err(|_| "Не вдалося відкрити папку збережених даних.".to_string())?;
+    let path = directory.join(PROFILE_LOCK_FILE);
+    let file = match private_options().open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(&path)
+                .map_err(|_| "Не вдалося перевірити блокування даних.".to_string())?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err("Некоректний файл блокування даних. Початкові дані не змінено.".into());
+            }
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(|_| "Не вдалося відкрити блокування даних.".to_string())?
+        }
+        Err(_) => return Err("Не вдалося підготувати блокування даних.".into()),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| "Не вдалося захистити файл блокування даних.".to_string())?;
+    }
+    file.try_lock().map_err(|_| {
+        "Дані відкриті іншою копією програми; завершіть операцію та повторіть спробу.".to_string()
+    })?;
+    Ok(file)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -146,17 +186,28 @@ pub fn save(app: tauri::AppHandle, variant: String, payload: String) -> Result<(
 
 fn save_to_directory(directory: &Path, variant: &str, payload: &str) -> Result<(), String> {
     let variant = safe_variant(variant)?;
+    let _access = DRAFT_ACCESS
+        .lock()
+        .map_err(|_| "Збереження чернетки тимчасово недоступне.".to_string())?;
+    fs::create_dir_all(directory)
+        .map_err(|_| "Не вдалося створити системну папку програми.".to_string())?;
+    let _profile = profile_lock(directory)?;
+    transfer::recover_pending_unlocked(directory)?;
+    let stored = encode_payload_unlocked(directory, variant, payload)?;
+    write_private(&draft_path(directory, variant), &stored)
+}
+
+fn encode_payload_unlocked(
+    directory: &Path,
+    variant: &str,
+    payload: &str,
+) -> Result<Vec<u8>, String> {
     if payload.len() > MAX_DRAFT_SIZE {
         return Err("Чернетка завелика для автоматичного збереження.".into());
     }
     serde_json::from_str::<serde_json::Value>(payload)
         .map_err(|_| "Чернетка має неправильний формат.".to_string())?;
 
-    let _access = DRAFT_ACCESS
-        .lock()
-        .map_err(|_| "Збереження чернетки тимчасово недоступне.".to_string())?;
-    fs::create_dir_all(directory)
-        .map_err(|_| "Не вдалося створити системну папку програми.".to_string())?;
     let key_bytes = load_or_create_key(directory)?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes));
     let mut nonce_bytes = [0u8; NONCE_LENGTH];
@@ -176,7 +227,7 @@ fn save_to_directory(directory: &Path, variant: &str, payload: &str) -> Result<(
     stored.extend_from_slice(MAGIC);
     stored.extend_from_slice(&nonce_bytes);
     stored.extend_from_slice(&ciphertext);
-    write_private(&draft_path(directory, variant), &stored)
+    Ok(stored)
 }
 
 pub fn load(app: tauri::AppHandle, variant: String) -> Result<Option<String>, String> {
@@ -194,6 +245,12 @@ fn backup_to_directory(directory: &Path, variant: &str) -> Result<Option<String>
     let _access = DRAFT_ACCESS
         .lock()
         .map_err(|_| "Резервне копіювання чернетки тимчасово недоступне.".to_string())?;
+    let _profile = profile_lock(directory)?;
+    transfer::recover_pending_unlocked(directory)?;
+    backup_to_directory_unlocked(directory, variant)
+}
+
+fn backup_to_directory_unlocked(directory: &Path, variant: &str) -> Result<Option<String>, String> {
     let original_path = draft_path(directory, variant);
     if !original_path
         .try_exists()
@@ -231,6 +288,12 @@ fn load_from_directory(directory: &Path, variant: &str) -> Result<Option<String>
     let _access = DRAFT_ACCESS
         .lock()
         .map_err(|_| "Читання чернетки тимчасово недоступне.".to_string())?;
+    let _profile = profile_lock(directory)?;
+    transfer::recover_pending_unlocked(directory)?;
+    load_from_directory_unlocked(directory, variant)
+}
+
+fn load_from_directory_unlocked(directory: &Path, variant: &str) -> Result<Option<String>, String> {
     let path = draft_path(directory, variant);
     if !path
         .try_exists()
@@ -277,6 +340,13 @@ fn load_from_directory(directory: &Path, variant: &str) -> Result<Option<String>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn data_file_count(directory: &Path) -> usize {
+        fs::read_dir(directory)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_name() != PROFILE_LOCK_FILE)
+            .count()
+    }
 
     #[test]
     fn disk_round_trip_preserves_complete_editor_data_after_reload() {
@@ -334,7 +404,7 @@ mod tests {
                 .as_deref(),
             Some(newest)
         );
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+        assert_eq!(data_file_count(directory.path()), 2);
     }
 
     #[test]
@@ -362,7 +432,7 @@ mod tests {
                 .as_deref(),
             Some(final_payload)
         );
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+        assert_eq!(data_file_count(directory.path()), 2);
     }
 
     #[test]
@@ -375,6 +445,8 @@ mod tests {
             "strips-registry",
             "crew-register-editor",
             "pbd-editor",
+            "payments-editor",
+            "summary-settings",
             "history-bcs",
             "history-crew-register",
         ];
@@ -408,6 +480,7 @@ mod tests {
         for variant in [
             "crew-register-editor",
             "pbd-editor",
+            "payments-editor",
             "history-bcs",
             "history-crew-register",
         ] {
@@ -461,7 +534,7 @@ mod tests {
             load_from_directory(directory.path(), "editor").unwrap(),
             None
         );
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+        assert_eq!(data_file_count(directory.path()), 0);
     }
 
     #[test]
@@ -495,13 +568,13 @@ mod tests {
     }
 
     #[test]
-    fn backup_of_empty_workspace_creates_no_files() {
+    fn backup_of_empty_workspace_creates_no_draft_or_key() {
         let directory = tempfile::tempdir().unwrap();
         assert_eq!(
             backup_to_directory(directory.path(), "editor").unwrap(),
             None
         );
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+        assert_eq!(data_file_count(directory.path()), 0);
     }
 
     #[test]
@@ -533,7 +606,7 @@ mod tests {
         fs::create_dir(&blocked_target).unwrap();
         assert!(save_to_directory(directory.path(), "strips", payload).is_err());
         assert!(blocked_target.is_dir());
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 3);
+        assert_eq!(data_file_count(directory.path()), 3);
         assert_eq!(
             load_from_directory(directory.path(), "editor")
                 .unwrap()

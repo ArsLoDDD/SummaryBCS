@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
-import { Download, LoaderCircle, Minus, Pencil, Plus } from "lucide-react";
+import { Download, LoaderCircle, Minus, Plus } from "lucide-react";
+import { useTransientNotification } from "./notifications";
 import { SharedFlightPlanTable } from "./SharedFlightPlanTable";
 import { crewFlightData, flightPlanIssues, projectFlightPlan } from "./flightPlan";
 import { EditorDialog } from "./EditorDialog";
@@ -56,7 +57,9 @@ export default function SharedCrewRegister({ source, onOpenData }: {
   const [notice, setNotice] = useState<{ kind: "error" | "success"; text: string } | null>(null);
   const [legacy, setLegacy] = useState<CrewDocument | null>(null);
   const [legacyError, setLegacyError] = useState("");
-  const [legacyLoading, setLegacyLoading] = useState(false);
+  useTransientNotification(notice?.kind, notice?.text, notice);
+  useTransientNotification(legacyError ? "warning" : null, legacyError ? `Не вдалося прочитати попередній окремий облік: ${legacyError} Його файл не змінено. Це не впливає на спільні дані.` : undefined);
+  useTransientNotification(source?.blocked ? "error" : null, source?.blocked ? "Не вдалося відкрити спільні дані. Перевірте повідомлення у вкладці «Дані»; початкову чернетку збережено без змін." : undefined);
   const [weatherCrewId, setWeatherCrewId] = useState<string | null>(null);
   const exportPromise = useRef<Promise<void> | null>(null);
   const legacyRead = useRef<Promise<LegacyResult> | null>(null);
@@ -80,7 +83,6 @@ export default function SharedCrewRegister({ source, onOpenData }: {
   useEffect(() => {
     if (!native || !source?.ready) return;
     let disposed = false;
-    setLegacyLoading(true);
     // Reuse the same read in React Strict Mode. This component never writes the old draft.
     if (!legacyRead.current) {
       legacyRead.current = readPreviousCrewRegister(() => invoke<string | null>("load_workspace_draft", { variant: "crew-register-editor" }));
@@ -89,7 +91,6 @@ export default function SharedCrewRegister({ source, onOpenData }: {
       if (disposed) return;
       setLegacy(result.document);
       setLegacyError(result.error ?? "");
-      setLegacyLoading(false);
     });
     return () => { disposed = true; };
   }, [native, source?.ready]);
@@ -137,7 +138,6 @@ export default function SharedCrewRegister({ source, onOpenData }: {
       </div>
     </header>
     <div className="shared-crew-register-toolbar">
-      <button className="crew-button" onClick={onOpenData} disabled={source?.busy || exporting}><Pencil size={16} />Редагувати у Даних</button>
       <button className="crew-button primary" disabled={!native || unavailable || source?.busy || exporting || Boolean(exportError)}
         title={!native ? "Експорт доступний у встановленій програмі." : exportError || undefined}
         onClick={() => { if (document) void exportDocument(document); }}><Download size={16} />Експорт плану XLSX</button>
@@ -151,8 +151,6 @@ export default function SharedCrewRegister({ source, onOpenData }: {
           onClick={() => setZoom(ZOOM_STEPS[zoomIndex + 1])}><Plus size={16} /></button>
       </div>
     </div>
-    {notice && <div className={`shared-crew-register-notice ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</div>}
-    {source?.blocked && <div className="crew-register-warning" role="alert">Не вдалося відкрити спільні дані. Перевірте повідомлення у вкладці «Дані»; початкову чернетку збережено без змін.</div>}
     <div className="shared-flight-workspace">
       <aside className="shared-flight-selection" aria-label="Вибір екіпажів для плану польотів">
         <h3>У плані · {flightDocument?.rows.length ?? 0}</h3>
@@ -165,7 +163,6 @@ export default function SharedCrewRegister({ source, onOpenData }: {
           <span><strong>{block.name}</strong><small>{[block.positionName, block.uavType, block.status].filter(Boolean).join(" · ")}</small></span>
         </label>)}
         {source?.ready && !source.data.blocks.some((block) => block.kind === "crew") && <p className="shared-crew-register-empty">Додайте екіпажі у вкладці «Дані».</p>}
-        <p className="shared-flight-selection-note">Вибір впливає тільки на план польотів, не на склад БЧС. Дані зберігаються автоматично.</p>
       </aside>
       <div className="crew-register-table-area">
         {flightDocument ? <SharedFlightPlanTable document={flightDocument} zoom={zoom} onEditWeather={source?.setCrewFlightData && !source.busy && !exporting ? setWeatherCrewId : undefined} />
@@ -173,8 +170,6 @@ export default function SharedCrewRegister({ source, onOpenData }: {
       </div>
     </div>
     {issues.length > 0 && <details className="shared-flight-issues"><summary>Для експорту потрібно уточнити · {issues.length}</summary><ul>{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul><button className="crew-button" onClick={onOpenData} disabled={source?.busy || exporting}>Відкрити Дані</button></details>}
-    {legacyLoading && <p className="shared-crew-register-legacy-note" role="status">Перевірка попереднього окремого обліку…</p>}
-    {legacyError && <p className="shared-crew-register-legacy-warning" role="alert">Не вдалося прочитати попередній окремий облік: {legacyError} Його файл не змінено. Це не впливає на спільні дані.</p>}
     {legacy && <details className="shared-crew-register-legacy">
       <summary>Попередній окремий облік <span>· {legacy.rows.length} екіпажів · {displayCrewDate(legacy.reportDate)}</span></summary>
       <div className="shared-crew-register-legacy-content">

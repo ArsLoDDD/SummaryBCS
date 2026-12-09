@@ -8,6 +8,8 @@ use std::{
     path::PathBuf,
 };
 
+const DEFAULT_BATTALION_HEADING: &str = "777 окремого батальйону безпілотних систем";
+
 const CREW_STATUSES: [&str; 3] = ["Працюючий", "Формується", "Не активний"];
 const UAV_TYPES: [&str; 7] = [
     "ФПВ",
@@ -208,6 +210,7 @@ struct PreparedBlock {
 #[derive(Debug)]
 struct PreparedRequest {
     unit_name: String,
+    battalion_heading: String,
     report_date: String,
     authorized_strength: u32,
     blocks: Vec<PreparedBlock>,
@@ -215,7 +218,14 @@ struct PreparedRequest {
 }
 
 pub fn export_template(request: TemplateRequest) -> Result<String, String> {
-    let prepared = prepare(
+    export_template_with_heading(request, DEFAULT_BATTALION_HEADING.to_string())
+}
+
+pub fn export_template_with_heading(
+    request: TemplateRequest,
+    heading: String,
+) -> Result<String, String> {
+    let mut prepared = prepare(
         request.unit_name,
         request.report_date,
         request.structure_type,
@@ -225,11 +235,19 @@ pub fn export_template(request: TemplateRequest) -> Result<String, String> {
         false,
         request.output_path,
     )?;
+    prepared.battalion_heading = validate_battalion_heading(&heading)?;
     export_prepared(&prepared)
 }
 
 pub fn export_filled(request: FilledBcsRequest) -> Result<String, String> {
-    let prepared = prepare(
+    export_filled_with_heading(request, DEFAULT_BATTALION_HEADING.to_string())
+}
+
+pub fn export_filled_with_heading(
+    request: FilledBcsRequest,
+    heading: String,
+) -> Result<String, String> {
+    let mut prepared = prepare(
         request.unit_name,
         request.report_date,
         request.structure_type,
@@ -239,7 +257,15 @@ pub fn export_filled(request: FilledBcsRequest) -> Result<String, String> {
         true,
         request.output_path,
     )?;
+    prepared.battalion_heading = validate_battalion_heading(&heading)?;
     export_prepared(&prepared)
+}
+
+fn validate_battalion_heading(value: &str) -> Result<String, String> {
+    if value.chars().any(char::is_control) {
+        return Err("Старший підрозділ у заголовку БЧС містить недопустимий символ.".into());
+    }
+    validate_text(value, "Старший підрозділ у заголовку БЧС", 500, false)
 }
 
 fn schema() -> Result<Schema, String> {
@@ -568,6 +594,7 @@ fn prepare(
 
     Ok(PreparedRequest {
         unit_name,
+        battalion_heading: DEFAULT_BATTALION_HEADING.to_string(),
         report_date,
         authorized_strength,
         blocks: normalized_blocks,
@@ -809,11 +836,19 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
         0,
         1,
         &format!(
-            "БЧС\n{} 419 окремого батальйону безпілотних систем\nстаном на 08:00 год {} року",
-            request.unit_name, request.report_date
+            "БЧС\n{}{}\nстаном на 08:00 год {} року",
+            request.unit_name,
+            if request.battalion_heading.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", request.battalion_heading)
+            },
+            request.report_date
         ),
         2,
     ));
+    sheet.push_str(&text_cell(16, 1, "__BCS_BATTALION_HEADING_V1", 0));
+    sheet.push_str(&text_cell(17, 1, &request.battalion_heading, 0));
     sheet.push_str("</row><row r=\"2\" ht=\"44.25\" customHeight=\"1\"/><row r=\"4\" ht=\"30\" customHeight=\"1\">");
     for (index, header) in schema.headers.iter().enumerate() {
         sheet.push_str(&text_cell(index, 4, header, 3));
@@ -1622,6 +1657,51 @@ mod tests {
     }
 
     #[test]
+    fn configurable_battalion_heading_roundtrips_through_xlsx_without_replacing_data() {
+        let directory = tempfile::tempdir().unwrap();
+        for (index, heading) in ["555 УМОВНОГО ПОЛКУ", ""].into_iter().enumerate() {
+            let path = directory.path().join(format!("heading-{index}.xlsx"));
+            export_template_with_heading(
+                TemplateRequest {
+                    unit_name: "УМОВНА РОТА".into(),
+                    report_date: "09.12.2026".into(),
+                    structure_type: StructureType::Company,
+                    authorized_strength: 5,
+                    blocks: blocks(),
+                    output_path: path.to_string_lossy().into_owned(),
+                },
+                heading.into(),
+            )
+            .unwrap();
+            let sheet = read_entry(&path, "xl/worksheets/sheet1.xml");
+            assert!(!sheet.contains(DEFAULT_BATTALION_HEADING));
+            assert!(sheet.contains("__BCS_BATTALION_HEADING_V1"));
+            let imported =
+                crate::editor_import::import_bcs_editor(path.to_string_lossy().into_owned())
+                    .unwrap();
+            let imported = serde_json::to_value(imported).unwrap();
+            assert_eq!(imported["battalionHeading"], heading);
+            assert_eq!(imported["unitName"], "УМОВНА РОТА");
+        }
+        for heading in ["x".repeat(501), "УМОВНИЙ\nПІДРОЗДІЛ".into()] {
+            let output = directory.path().join("invalid.xlsx");
+            assert!(export_template_with_heading(
+                TemplateRequest {
+                    unit_name: "УМОВНА РОТА".into(),
+                    report_date: "09.12.2026".into(),
+                    structure_type: StructureType::Company,
+                    authorized_strength: 5,
+                    blocks: blocks(),
+                    output_path: output.to_string_lossy().into_owned(),
+                },
+                heading
+            )
+            .is_err());
+            assert!(!output.exists());
+        }
+    }
+
+    #[test]
     fn exports_blank_template_with_inline_validations_and_formulas() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("template.xlsx");
@@ -1679,7 +1759,7 @@ mod tests {
         assert!(sheet.contains("conditionalFormatting"));
         assert!(sheet.contains("<row r=\"1\" ht=\"18\" customHeight=\"1\">"));
         assert!(sheet.contains("<row r=\"2\" ht=\"44.25\" customHeight=\"1\"/>"));
-        assert!(sheet.contains("ТЕСТОВИЙ ПІДРОЗДІЛ 419 окремого батальйону безпілотних систем"));
+        assert!(sheet.contains("ТЕСТОВИЙ ПІДРОЗДІЛ 777 окремого батальйону безпілотних систем"));
         assert!(sheet.contains("<c r=\"P6\" s=\"6\""));
         assert!(styles.contains("<fgColor rgb=\"FFD7E48D\"/><bgColor rgb=\"FFD7E48D\"/>"));
         assert!(styles.contains("<fgColor rgb=\"FFFDEADA\"/><bgColor rgb=\"FFFDEADA\"/>"));

@@ -14,6 +14,11 @@ function readyDay() {
   return day;
 }
 describe("standalone PBD model", () => {
+  it("addresses the report through the staff planning group in the visible preview", () => {
+    const text = pbdDocumentText(readyDay());
+    expect(text).toContain("(через групу планування штабу)");
+    expect(text).not.toContain("(через групу бойового управління штабу)");
+  });
   it("owns every placeholder of the original Word template exactly once", () => {
     expect(PBD_TEMPLATE_KEYS).toHaveLength(131);
     expect(pbdUnmappedTemplateKeys()).toEqual([]);
@@ -63,11 +68,26 @@ describe("standalone PBD model", () => {
     const before = structuredClone(data);
     const snapshots = pbdParticipants(data);
     expect(snapshots).toHaveLength(4);
+    expect(Object.fromEntries(snapshots.map((person) => [person.callsign, person.category]))).toEqual({ "ТЕСТ-0": "regular", "ТЕСТ-1": "attached", "ТЕСТ-2": "temporary", "ТЕСТ-3": "operational" });
     expect(new Set(snapshots.map((person) => person.id)).size).toBe(4);
     expect(snapshots.every((person) => person.callsign.startsWith("ТЕСТ-"))).toBe(true);
     data.peopleBySlot[personKey(blocks[0].id, 0)].fullName = "ІНША ЛЮДИНА";
     expect(snapshots[0].fullName).not.toBe("ІНША ЛЮДИНА");
     expect(before.peopleBySlot[personKey(blocks[0].id, 0)].fullName).toBe("ПРИКЛАД 0");
+  });
+  it("restores optional participant categories without dropping new metadata or inventing categories in old events", () => {
+    const state = createPbdWorkspace("2026-12-08");
+    const event = createPbdEvent("2026-12-08");
+    const person = { id: "attached", fullName: "ПРИКЛАД Іван", rank: "солдат", position: "Оператор", callsign: "", unitName: "Прикомандировані", category: "attached" as const };
+    event.participants = [person]; state.days["2026-12-08"].events = [event];
+    expect(restorePbdWorkspace(JSON.parse(JSON.stringify(state)))).toEqual(state);
+    for (const category of ["unknown", 12, null, [], { toString: () => "attached" }]) {
+      const broken = structuredClone(state); Object.assign(broken.days["2026-12-08"].events[0].participants[0], { category });
+      expect(() => restorePbdWorkspace(broken)).toThrow("не перезаписано");
+    }
+    const legacy = structuredClone(state); delete legacy.days["2026-12-08"].events[0].participants[0].category;
+    expect(restorePbdWorkspace(legacy)).toEqual(legacy);
+    expect(restorePbdWorkspace(legacy).days["2026-12-08"].events[0].participants[0]).not.toHaveProperty("category");
   });
   it("builds only selected events chronologically and retains entered participant snapshots", () => {
     const day = readyDay();

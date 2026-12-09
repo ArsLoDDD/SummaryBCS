@@ -45,7 +45,7 @@ describe("crew register shared source", () => {
     expect(cells[6]).toContain("АЛЬФА І.");
     expect(cells[6]).toContain("БЕТА П.");
     expect(markup).toContain("09.12.2026");
-    expect(markup).toContain("Редагувати у Даних");
+    expect(markup).not.toContain("Редагувати у Даних");
     expect(markup).toContain("<h2>План польотів</h2>");
     expect(markup).not.toContain("Облік XLSX · 6 колонок");
     expect(markup).not.toContain("Заповнити тестові дані");
@@ -71,8 +71,9 @@ describe("crew register shared source", () => {
     expect(render({ ...source(), ready: false })).not.toContain("<table");
     const blocked = render({ ...source(), blocked: true });
     expect(blocked).not.toContain("<table");
-    expect(blocked).toContain('role="alert"');
-    expect(blocked).toContain("початкову чернетку збережено без змін");
+    expect(blocked).not.toContain('role="alert"');
+    expect(blocked).toContain("Спільні дані недоступні");
+    expect(blocked).not.toContain("початкову чернетку збережено без змін");
   });
 
   it("keeps the empty table layout and sends users to the sole data editor", () => {

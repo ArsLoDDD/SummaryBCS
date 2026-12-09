@@ -1,4 +1,5 @@
 import bcsSchema from "./shared/bcs-schema.json";
+import type { AttendancePeriod } from "./attendancePeriods";
 
 export type StructureType = "company" | "platoon" | "independent" | "custom";
 export type BlockKind =
@@ -32,6 +33,9 @@ export interface StructureBlock {
 export interface PersonInput {
   callsign?: string;
   phone?: string;
+  trainingLocation?: "unit" | "external";
+  attendancePeriods?: AttendancePeriod[];
+  attendanceHistoryFrom?: string;
   blockId: string;
   position: string;
   rank: string;

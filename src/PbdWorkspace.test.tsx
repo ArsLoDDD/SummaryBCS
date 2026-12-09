@@ -78,9 +78,9 @@ describe("PBD editor shell", () => {
   });
   it("keeps saved-report editing separate from an unavailable shared data source", () => {
     const markup = renderToStaticMarkup(createElement(PbdWorkspace, { source: { ...source(), blocked: true }, onOpenData: () => undefined }));
-    expect(markup).toContain("Збережене ПБД залишається окремим документом");
     expect(markup).toContain('aria-label="Заповнення донесення"');
-    expect(markup).toContain("вибір нових учасників тимчасово недоступний");
+    expect(markup).not.toContain('class="pbd-notice');
+    expect(markup).toContain("Довідники недоступні");
   });
   it("renders labels and plaintext field values safely without HTML content editing", () => {
     const markup = renderToStaticMarkup(createElement(PbdFields, {

@@ -192,6 +192,12 @@ button:disabled {
 .editor-document-body { flex: 1; min-height: 0; overflow: hidden; }
 .editor-document-body[hidden] { display: none; }
 .editor-document-body .editor-sheet-shell { height: 100%; }
+.editor-workspaces { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.editor-data-transfer-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 16px; background: #fff; border-bottom: 1px solid #d5dce5; }
+.editor-data-transfer-header[hidden] { display: none; }
+.editor-data-transfer-header h2 { margin: 0; font-size: 18px; }
+.editor-data-transfer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.bcs-data-footer { flex: 0 0 auto; padding: 7px 16px; background: #fff; border-top: 1px solid #d5dce5; font-size: 12px; }
 .report-option { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
 .report-option input { width: 16px; height: 16px; accent-color: #1d4ed8; }
 .baseline-description { color: #667085; font-size: 13px; }

@@ -45,6 +45,132 @@ fn no_partial_files(directory: &Path) {
 }
 
 #[test]
+fn recipient_route_spans_word_runs_without_changing_run_or_paragraph_properties() {
+    let original = concat!(
+        "<w:document><w:body><w:p w:rsidR=\"1234\"><w:pPr><w:jc w:val=\"right\"/></w:pPr>",
+        "<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">Командиру {{recipient}} (через </w:t></w:r>",
+        "<w:bookmarkStart w:id=\"1\"/><w:r><w:rPr><w:i/></w:rPr><w:t>групу бойо</w:t></w:r>",
+        "<w:r><w:rPr><w:color w:val=\"000000\"/></w:rPr><w:t>вого управління штабу)</w:t></w:r>",
+        "<w:bookmarkEnd w:id=\"1\"/></w:p>",
+        "<w:p><w:r><w:t>Інший текст: (через групу бойового управління штабу)</w:t></w:r></w:p>",
+        "</w:body></w:document>"
+    );
+    let expected = original
+        .replace(
+            "Командиру {{recipient}} (через ",
+            "Командиру {{recipient}} (через групу планування штабу)",
+        )
+        .replace("<w:t>групу бойо</w:t>", "<w:t></w:t>")
+        .replace("<w:t>вого управління штабу)</w:t>", "<w:t></w:t>");
+    let output = with_planning_recipient(original).unwrap();
+    assert_eq!(output, expected);
+    assert_eq!(with_planning_recipient(&output).unwrap(), output);
+}
+
+#[test]
+fn generated_recipient_uses_planning_group_and_keeps_the_original_template_unchanged() {
+    let original = TEMPLATE.to_vec();
+    let source = body(TEMPLATE);
+    assert!(source.contains("(через групу бойового управління штабу)"));
+    let rendered = body(&render_document(complete_document()).unwrap());
+    let paragraph =
+        containing_element(&rendered, rendered.find("VALUE_recipient").unwrap(), "w:p").unwrap();
+    assert!(rendered[paragraph.clone()].contains("(через групу планування штабу)"));
+    assert!(!rendered.contains("(через групу бойового управління штабу)"));
+    let source_paragraph =
+        containing_element(&source, source.find("{{recipient}}").unwrap(), "w:p").unwrap();
+    for tag in ["w:pPr", "w:rPr"] {
+        assert_eq!(
+            xml_element(&rendered[paragraph.clone()], tag),
+            xml_element(&source[source_paragraph.clone()], tag),
+            "{tag} formatting must stay unchanged"
+        );
+    }
+    assert_eq!(TEMPLATE, original);
+}
+
+#[test]
+fn only_yellow_highlights_and_shading_are_removed_without_changing_other_formatting() {
+    let original = concat!(
+        "<w:r><w:rPr><w:b/><w:highlight w:val=\"yellow\"/>",
+        "<w:color w:val=\"FFFF00\"/><w:highlight w:val=\"green\"/>",
+        "<w:highlight w:val='none'/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FFFF00\"/>",
+        "<w:shd w:fill='ffff00' w:val='clear'></w:shd>",
+        "<w:highlight\n w:val = 'yellow'></w:highlight>",
+        "<w:shd w:fill=\"156082\"/><w:shd w:fill=\"cad1d7\"/><w:shd w:fill=\"auto\"/>",
+        "</w:rPr><w:t>Текст &lt;w:highlight w:val=&quot;yellow&quot;/&gt;</w:t></w:r>",
+    );
+    let expected = concat!(
+        "<w:r><w:rPr><w:b/>",
+        "<w:color w:val=\"FFFF00\"/><w:highlight w:val=\"green\"/>",
+        "<w:highlight w:val='none'/>",
+        "<w:shd w:fill=\"156082\"/><w:shd w:fill=\"cad1d7\"/><w:shd w:fill=\"auto\"/>",
+        "</w:rPr><w:t>Текст &lt;w:highlight w:val=&quot;yellow&quot;/&gt;</w:t></w:r>",
+    );
+    assert_eq!(without_yellow_marking(original), expected);
+    assert_eq!(without_yellow_marking(expected), expected);
+}
+
+#[test]
+fn generated_word_parts_strip_yellow_marks_but_source_template_and_other_parts_stay_intact() {
+    let source_before = TEMPLATE.to_vec();
+    let mut source = ZipArchive::new(Cursor::new(TEMPLATE)).unwrap();
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut expected_parts = BTreeMap::new();
+    for index in 0..source.len() {
+        let mut entry = source.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if [
+            "word/document.xml",
+            "word/header1.xml",
+            "word/footer1.xml",
+            "word/styles.xml",
+        ]
+        .contains(&name.as_str())
+        {
+            let xml = String::from_utf8(bytes).unwrap();
+            let marks = "<w:highlight w:val=\"yellow\"/><w:shd w:fill=\"FFFF00\"/>";
+            let marked = if xml.contains("<w:rPr>") {
+                xml.replacen("<w:rPr>", &format!("<w:rPr>{marks}"), 1)
+            } else {
+                xml.replacen("<w:r/>", &format!("<w:r><w:rPr>{marks}</w:rPr></w:r>"), 1)
+            };
+            assert_ne!(marked, xml, "a marked run is required in {name}");
+            bytes = marked.into_bytes();
+        }
+        expected_parts.insert(name.clone(), bytes.clone());
+        writer
+            .start_file(name, SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(&bytes).unwrap();
+    }
+    let marked_template = writer.finish().unwrap().into_inner();
+    let marked_before = marked_template.clone();
+    let rendered = render_template(&marked_template, complete_document()).unwrap();
+    for (name, original) in expected_parts {
+        let actual = part(&rendered, &name);
+        if name == "word/document.xml" {
+            let text = String::from_utf8(actual).unwrap();
+            assert!(!text.contains("<w:highlight w:val=\"yellow\"/>"));
+            assert!(!text.contains("<w:shd w:fill=\"FFFF00\"/>"));
+            assert!(text.contains("VALUE_recipient"));
+        } else if name.starts_with("word/") && name.ends_with(".xml") {
+            assert_eq!(
+                actual,
+                without_yellow_marking(&String::from_utf8(original).unwrap()).as_bytes(),
+                "{name}"
+            );
+        } else {
+            assert_eq!(actual, original, "{name}");
+        }
+    }
+    assert_eq!(marked_template, marked_before);
+    assert_eq!(TEMPLATE, source_before);
+}
+
+#[test]
 fn complete_original_template_is_rendered_without_markers_or_source_changes() {
     let source = TEMPLATE.to_vec();
     assert_eq!(
@@ -109,6 +235,71 @@ fn blank_preview_has_empty_fields_not_invented_facts() {
     assert!(!text.contains("не вказано"));
     assert!(!text.contains("78%"));
     assert!(!text.contains("південні околиці"));
+}
+
+#[test]
+fn contextual_bro_and_sector_headings_stay_with_crew_but_participant_rows_do_not_chain() {
+    let mut document = complete_document();
+    let headings = [
+        "У межах БРО УМОВНИЙ БАТАЛЬЙОН:",
+        "У межах смуги оборони УМОВНИЙ СЕКТОР:",
+    ];
+    document.blocks.insert(
+        "flight_operations".into(),
+        headings
+            .iter()
+            .flat_map(|text| {
+                [
+                    PbdBlockLine {
+                        text: text.to_string(),
+                        bold: true,
+                        kind: Some("paragraph".into()),
+                        ..PbdBlockLine::default()
+                    },
+                    PbdBlockLine {
+                        text: "Із стартової позиції УМОВНА виконується чергування у складі:".into(),
+                        kind: Some("paragraph".into()),
+                        ..PbdBlockLine::default()
+                    },
+                    PbdBlockLine {
+                        text: "-солдат УМОВНИЙ Приклад;".into(),
+                        kind: Some("item".into()),
+                        ..PbdBlockLine::default()
+                    },
+                    PbdBlockLine {
+                        text: "Противник не проводив наступальні дії;".into(),
+                        bold: true,
+                        kind: Some("paragraph".into()),
+                        ..PbdBlockLine::default()
+                    },
+                ]
+            })
+            .collect(),
+    );
+    let output = body(&render_document(document).unwrap());
+    for heading in headings {
+        let range = containing_element(&output, output.find(heading).unwrap(), "w:p").unwrap();
+        assert!(output[range].contains("<w:keepNext/>"));
+    }
+    for text in [
+        "Із стартової позиції УМОВНА",
+        "-солдат УМОВНИЙ Приклад;",
+        "Противник не проводив наступальні дії;",
+    ] {
+        let range = containing_element(&output, output.find(text).unwrap(), "w:p").unwrap();
+        assert!(!output[range].contains("<w:keepNext/>"), "{text}");
+    }
+    let properties = "<w:pPr><w:keepNext w:val=\"0\"/><w:spacing w:line=\"240\"/></w:pPr>";
+    let heading = PbdBlockLine {
+        text: headings[0].into(),
+        bold: true,
+        kind: Some("paragraph".into()),
+        ..PbdBlockLine::default()
+    };
+    let paragraph = block_paragraph(&heading, properties, None);
+    assert_eq!(paragraph.matches("<w:keepNext").count(), 1);
+    assert!(!paragraph.contains("<w:keepNext w:val=\"0\"/>"));
+    assert!(paragraph.contains("<w:spacing w:line=\"240\"/>"));
 }
 
 #[test]

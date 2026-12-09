@@ -13,6 +13,8 @@ use zip::ZipArchive;
 pub struct ImportedEditorWorkspace {
     version: u8,
     unit_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    battalion_heading: Option<String>,
     report_date: String,
     structure_type: String,
     authorized_strength: u32,
@@ -426,6 +428,15 @@ fn parse_workspace(
         );
     }
     let unit_name = value(banner, 0);
+    let battalion_heading = rows
+        .iter()
+        .find(|row| row.number == 1 && value(row, 16) == "__BCS_BATTALION_HEADING_V1")
+        .map(|row| value(row, 17));
+    if battalion_heading.as_ref().is_some_and(|heading| {
+        heading.chars().count() > 500 || heading.chars().any(char::is_control)
+    }) {
+        return Err("Некоректний старший підрозділ у заголовку БЧС.".into());
+    }
     if unit_name.len() > 800 {
         return Err("Назва підрозділу перевищує допустиму довжину.".into());
     }
@@ -793,6 +804,7 @@ fn parse_workspace(
     Ok(ImportedEditorWorkspace {
         version: 1,
         unit_name,
+        battalion_heading,
         report_date,
         structure_type: structure_type.into(),
         authorized_strength,

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import process from "node:process";
 import { describe, expect, it } from "vitest";
 import { restoreWorkspaceDraft } from "./bcsWorkspaceDraft";
+import { paymentBcsFingerprint, restoredPaymentBcsBinding, paymentBcsLiveSource } from "./paymentBcsLive";
 import { buildBcsSheetSummary } from "./bcsSummary";
 import { createBlock, emptyPerson, missingRequiredPersonFields, peopleForExport, totalSlots, type BlockKind } from "./structure";
 
@@ -21,6 +22,52 @@ function legacyDraft() {
 }
 
 describe("BCS imported and saved workspace restoration", () => {
+  it("repairs a legacy saved BCS binding once and preserves it after date-only navigation and reopen", () => {
+    const restored = restoreWorkspaceDraft(legacyDraft())!;
+    expect(restored.draft.paymentDataDate).toBe("2026-10-08");
+    const navigated = restoreWorkspaceDraft({ ...restored.draft, reportDate: "2026-10-07" })!;
+    expect(navigated.draft.reportDate).toBe("2026-10-07");
+    expect(navigated.draft.paymentDataDate).toBe("2026-10-08");
+    expect(restoreWorkspaceDraft(JSON.parse(JSON.stringify(navigated.draft)))).toEqual(navigated);
+  });
+
+  it("preserves an explicit unbound draft and validates independently dated payroll bindings", () => {
+    const unbound = restoreWorkspaceDraft({ ...legacyDraft(), paymentDataDate: null })!;
+    expect(unbound.draft.paymentDataDate).toBeNull();
+    expect(restoreWorkspaceDraft(JSON.parse(JSON.stringify(unbound.draft)))?.draft.paymentDataDate).toBeNull();
+    expect(restoreWorkspaceDraft({ ...legacyDraft(), paymentDataDate: "2026-10-09" })?.draft.paymentDataDate).toBe("2026-10-09");
+    for (const paymentDataDate of [false, 1, "", "08.10.2026", "2026-02-30", {}, []]) {
+      expect(restoreWorkspaceDraft({ ...legacyDraft(), paymentDataDate })).toBeNull();
+    }
+  });
+
+  it("preserves the committed checksum across reopen without publishing a partially typed name", () => {
+    const committed = restoreWorkspaceDraft(legacyDraft())!;
+    const fingerprint = paymentBcsFingerprint(committed.data);
+    const partial = { ...committed.draft, peopleBySlot: { ...committed.draft.peopleBySlot, "management:0": { ...committed.draft.peopleBySlot["management:0"], fullName: "НОВ" } } };
+    const restored = restoreWorkspaceDraft(partial)!;
+    expect(restored.draft.paymentDataFingerprint).toBe(fingerprint);
+    expect(restored.draft.paymentDataFingerprint).not.toBe(paymentBcsFingerprint(restored.data));
+    const binding = restoredPaymentBcsBinding(restored.data, restored.draft.paymentDataDate, restored.draft.reportDate, restored.draft.paymentDataFingerprint);
+    expect(binding.paymentMetadataPending).toBe(true);
+    expect(paymentBcsLiveSource(binding, true, false)).toBeUndefined();
+    expect(restoreWorkspaceDraft(JSON.parse(JSON.stringify(restored.draft)))).toEqual(restored);
+    for (const paymentDataFingerprint of [false, 1, "", "bad", "bcs1:00:0123456789abcdef", "bcs1:0:wrong", null, {}]) {
+      expect(restoreWorkspaceDraft({ ...legacyDraft(), paymentDataFingerprint })).toBeNull();
+    }
+  });
+
+  it("retains position coordinates, locality, KSP type and explicit BRO checkbox across save/reopen", () => {
+    const position = { id: "ksp", name: "КСП «УМОВНИЙ»", bro: "БРО", workSector: "СЕКТОР", mgrs: "36U TEST 12345 67890", locality: "Умовний район", outskirts: "Умовні околиці", isKsp: true, inBro: false, broScope: "broStrip", broUnit: "3б 777 обр ТрО", responsibilityUnit: "770 Обр ТрО", interactionUnit: "770 обр ТрО" };
+    const raw = { ...legacyDraft(), positions: [position], positionByBlock: { management: position.id } };
+    const restored = restoreWorkspaceDraft(raw)!;
+    expect(restored.data.positions).toEqual([position]);
+    expect(restoreWorkspaceDraft(JSON.parse(JSON.stringify(restored.draft)))).toEqual(restored);
+    for (const [field, invalid] of [["mgrs", 12], ["locality", false], ["outskirts", true], ["inBro", "false"], ["isKsp", null], ["broScope", "unknown"], ["broUnit", 10], ["responsibilityUnit", false], ["interactionUnit", []]] as const) {
+      expect(restoreWorkspaceDraft({ ...raw, positions: [{ ...position, [field]: invalid }] })).toBeNull();
+    }
+  });
+
   it("restores legacy drafts and retains every entity and link after save/reopen", () => {
     const raw = legacyDraft();
     const restored = restoreWorkspaceDraft({

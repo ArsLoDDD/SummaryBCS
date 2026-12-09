@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { TransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -292,7 +293,7 @@ function positionReadinessOptions(position: RegistryPosition): ReadonlyArray<Cus
 }
 
 function Notification({ kind, children }: { kind: "error" | "success"; children: ReactNode }) {
-  return <div className={`message ${kind}`} role={kind === "error" ? "alert" : "status"}>{children}</div>;
+  return <TransientNotification kind={kind}>{children}</TransientNotification>;
 }
 
 function StatusBadge({ value, reason = "" }: { value: string; reason?: string }) {

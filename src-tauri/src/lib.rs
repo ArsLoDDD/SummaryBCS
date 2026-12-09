@@ -5,6 +5,7 @@ mod draft;
 mod editor_import;
 mod flight_plan;
 mod generator;
+mod payments;
 mod pbd;
 mod report_history;
 mod strips;
@@ -44,6 +45,16 @@ fn pbd_render_document(document: pbd::PbdDocument) -> Result<Vec<u8>, String> {
 #[tauri::command]
 fn pbd_export_document(document: pbd::PbdDocument, output_path: String) -> Result<String, String> {
     pbd::export_document(document, output_path)
+}
+
+#[tauri::command]
+async fn payments_export_report(
+    report: payments::PaymentReport,
+    output_path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || payments::export_report(report, output_path))
+        .await
+        .map_err(|_| "Не вдалося завершити формування рапорту виплат.".to_string())?
 }
 
 #[tauri::command]
@@ -114,13 +125,25 @@ fn set_report_baseline(
 }
 
 #[tauri::command]
-fn export_bcs_template(request: TemplateRequest) -> Result<String, String> {
-    generator::export_template(request)
+fn export_bcs_template(
+    request: TemplateRequest,
+    battalion_heading: Option<String>,
+) -> Result<String, String> {
+    match battalion_heading {
+        Some(heading) => generator::export_template_with_heading(request, heading),
+        None => generator::export_template(request),
+    }
 }
 
 #[tauri::command]
-fn export_filled_bcs(request: FilledBcsRequest) -> Result<String, String> {
-    generator::export_filled(request)
+fn export_filled_bcs(
+    request: FilledBcsRequest,
+    battalion_heading: Option<String>,
+) -> Result<String, String> {
+    match battalion_heading {
+        Some(heading) => generator::export_filled_with_heading(request, heading),
+        None => generator::export_filled(request),
+    }
 }
 
 #[tauri::command]
@@ -160,6 +183,44 @@ fn backup_workspace_draft(
     draft::backup(app, variant)
 }
 
+#[tauri::command]
+async fn editor_data_export_bundle(
+    app: tauri::AppHandle,
+    created_at: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || draft::transfer::export_bundle(app, created_at))
+        .await
+        .map_err(|_| "Не вдалося завершити підготовку JSON-пакета.".to_string())?
+}
+
+#[tauri::command]
+async fn editor_data_read_file(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || draft::transfer::read_file(app, path))
+        .await
+        .map_err(|_| "Не вдалося завершити читання JSON-файла.".to_string())?
+}
+
+#[tauri::command]
+async fn editor_data_write_file(
+    app: tauri::AppHandle,
+    path: String,
+    payload: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || draft::transfer::write_file(app, path, payload))
+        .await
+        .map_err(|_| "Не вдалося завершити запис JSON-файла.".to_string())?
+}
+
+#[tauri::command]
+async fn editor_data_import_bundle(
+    app: tauri::AppHandle,
+    payload: String,
+) -> Result<draft::transfer::EditorImportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || draft::transfer::import_bundle(app, payload))
+        .await
+        .map_err(|_| "Не вдалося завершити імпорт даних редактора.".to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -170,6 +231,7 @@ pub fn run() {
             export_flight_plan,
             pbd_render_document,
             pbd_export_document,
+            payments_export_report,
             flight_import_document,
             flight_preview_documents,
             flight_merge_documents,
@@ -189,7 +251,11 @@ pub fn run() {
             import_strips_registry,
             save_workspace_draft,
             load_workspace_draft,
-            backup_workspace_draft
+            backup_workspace_draft,
+            editor_data_export_bundle,
+            editor_data_read_file,
+            editor_data_write_file,
+            editor_data_import_bundle
         ])
         .build(tauri::generate_context!())
         .expect("error while building SummaryBCS")

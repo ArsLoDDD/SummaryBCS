@@ -41,7 +41,8 @@ describe("crew register comparison", () => {
   it("shows a no-change result only when matching is unambiguous", () => {
     expect(renderToStaticMarkup(createElement(CrewComparisonResults, { result }))).toContain("Змін не виявлено");
     const markup = renderToStaticMarkup(createElement(CrewComparisonResults, { result: { ...result, warnings: ["Однакові назви потребують перевірки"] } }));
-    expect(markup).toContain('role="alert"');
+    expect(markup).toContain("Зауваження до порівняння: 1");
+    expect(markup).toContain("<details");
     expect(markup).not.toContain("Змін не виявлено");
   });
 

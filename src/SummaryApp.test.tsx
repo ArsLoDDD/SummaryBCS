@@ -27,7 +27,8 @@ describe("comparison result completeness", () => {
     const markup = renderToStaticMarkup(createElement(ComparisonResults, { result: result({
       warnings: ["Однакові ПІБ потребують перевірки"],
     }) }));
-    expect(markup).toContain('role="alert"');
+    expect(markup).toContain("Зауваження до порівняння: 1");
+    expect(markup).toContain("<details");
     expect(markup).toContain("Однакові ПІБ потребують перевірки");
     expect(markup).not.toContain("Змін не виявлено");
   });

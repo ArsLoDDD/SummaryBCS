@@ -144,9 +144,13 @@
 .bcs-data-blocks-table th:nth-child(6), .bcs-data-blocks-table th:nth-child(7) { width: 100px; }
 .bcs-data-blocks-table th:nth-child(8) { width: 170px; }
 .bcs-data-blocks-table th:nth-child(9) { width: 88px; }
-.bcs-data-positions-table { min-width: 760px; }
+.bcs-data-positions-table { min-width: 1000px; }
 .bcs-data-positions-table th:last-child { width: 88px; }
-.bcs-data-positions-table th:nth-child(4) { width: 30%; }
+.bcs-data-positions-table th:nth-child(4) { width: 22%; }
+.bcs-data-positions-table th:nth-child(5) { width: 70px; }
+.bcs-data-positions-table th:nth-child(6) { width: 24%; }
+.bcs-data-field.bcs-data-position-bro-check { display: flex; flex-direction: row; align-items: center; gap: 9px; }
+.bcs-data-field.bcs-data-position-bro-check input { width: 17px; height: 17px; min-height: 0; margin: 0; accent-color: #2563eb; }
 .bcs-data-row-actions { display: flex; justify-content: center; align-items: center; gap: 6px; }
 .bcs-data-table .bcs-data-no-results { padding: 35px 15px; color: #6c7888; }
 .bcs-data-status { display: inline-block; padding: 4px 8px; border: 1px solid transparent; border-radius: 5px; color: #182230; font-size: 12px; }
@@ -167,6 +171,8 @@
 .bcs-data-modal-heading { display: flex; flex: 0 0 auto; justify-content: space-between; align-items: center; gap: 20px; padding: 16px 20px; border-bottom: 1px solid #e0e5ec; }
 .bcs-data-modal-heading h3 { margin: 0; font: 600 18px Arial, sans-serif; }
 .bcs-data-modal-content { min-height: 0; padding: 20px; overflow-y: auto; }
+.bcs-data-position-dialog { height: min(680px, calc(100dvh - 40px)); }
+.bcs-data-position-dialog .bcs-data-modal-content { flex: 1; }
 .bcs-data-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .bcs-data-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; color: #3e4c5e; font: 600 13px Arial, sans-serif; }
 .bcs-data-wide { grid-column: 1 / -1; }
@@ -196,3 +202,4 @@
   .bcs-data-add-block { flex: 1; }
   .bcs-data-add-block > .custom-select { flex: 1; width: auto; }
 }
+.bcs-data-settings { padding: 16px 12px; max-width: 760px; }

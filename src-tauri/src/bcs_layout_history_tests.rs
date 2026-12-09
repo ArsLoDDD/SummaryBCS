@@ -2,6 +2,52 @@ use super::*;
 use std::io::Read;
 
 #[test]
+fn summary_heading_setting_is_independent_of_company_names_layout_and_statistics() {
+    let dir = tempfile::tempdir().unwrap();
+    let units = [unit(2, "09.12.2026"), unit(1, "09.12.2026")];
+    for continuous in [false, true] {
+        let original = dir.path().join(format!("original-{continuous}.xlsx"));
+        let configured = dir.path().join(format!("configured-{continuous}.xlsx"));
+        export_workbook_with_heading(&original, &units, continuous, Some("УМОВНИЙ БАТАЛЬЙОН"))
+            .unwrap();
+        export_workbook_with_titles(
+            &configured,
+            &units,
+            continuous,
+            Some("УМОВНИЙ БАТАЛЬЙОН"),
+            Some("УМОВНОГО ПОЛКУ"),
+        )
+        .unwrap();
+        assert!(xml(&configured, "xl/worksheets/sheet1.xml").contains("УМОВНОГО ПОЛКУ"));
+        assert_eq!(&footer(&original)[1..], &footer(&configured)[1..]);
+        let old = parse_file(&original).unwrap();
+        let new = parse_file(&configured).unwrap();
+        // The parser namespaces every group with the workbook's content hash.
+        // A changed heading necessarily changes that hash. Normalize only this
+        // prefix; keep each ordinal, grouping boundary and every business field.
+        let relative_rows = |parsed: &ParsedBcs| {
+            parsed
+                .rows
+                .iter()
+                .cloned()
+                .map(|mut row| {
+                    let (prefix, ordinal) = row.group_key.split_once(':').unwrap();
+                    assert_eq!(prefix, &parsed.id[..16]);
+                    assert!(ordinal.parse::<usize>().is_ok_and(|number| number > 0));
+                    row.group_key = format!("workbook:{ordinal}");
+                    row
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            serde_json::to_string(&relative_rows(&old)).unwrap(),
+            serde_json::to_string(&relative_rows(&new)).unwrap()
+        );
+        assert_eq!(old.unit_name, new.unit_name);
+    }
+}
+
+#[test]
 fn summary_freezes_only_shared_headings_and_keeps_company_banners_scrollable() {
     let dir = tempfile::tempdir().unwrap();
     let paths = [1, 2]

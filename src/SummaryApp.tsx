@@ -1,4 +1,5 @@
 import { type ReactNode, type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { TransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { flushWorkspaceSaves, registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
@@ -6,6 +7,8 @@ import { type DragDropEvent, getCurrentWebviewWindow } from "@tauri-apps/api/web
 import { open, save } from "@tauri-apps/plugin-dialog";
 import CrewRegisterWorkspace from "./CrewRegisterWorkspace";
 import FlightPlanSummary from "./FlightPlanSummary";
+import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
+import { emptySummaryBcsSettings, restoreSummaryBcsSettings, type SummaryBcsSettings } from "./bcsSettings";
 import {
   ArrowDown,
   ArrowUp,
@@ -70,7 +73,7 @@ function fileName(path: string): string {
 }
 
 function Notification({ kind, children }: { kind: "error" | "success"; children: ReactNode }) {
-  return <div className={`message ${kind}`} role={kind === "error" ? "alert" : "status"}>{children}</div>;
+  return <TransientNotification kind={kind}>{children}</TransientNotification>;
 }
 
 function SummaryWorkflow({ active }: { active: boolean }) {
@@ -79,12 +82,32 @@ function SummaryWorkflow({ active }: { active: boolean }) {
   const [error, setError] = useState("");
   const [donePath, setDonePath] = useState("");
   const [continuous, setContinuous] = useState(true);
-  const [battalionName, setBattalionName] = useState("");
+  const native = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const [settings, setSettings] = useState<SummaryBcsSettings>(emptySummaryBcsSettings);
+  const [settingsReady, setSettingsReady] = useState(!native);
+  const [settingsBlocked, setSettingsBlocked] = useState(false);
+  const settingsRead = useRef<Promise<SummaryBcsSettings> | null>(null);
+  const settingsQueue = useMemo(() => new WorkspaceSaveQueue((payload) => invoke<void>("save_workspace_draft", { variant: "summary-settings", payload })), []);
+  const { battalionName, battalionHeading } = settings;
+  const settingsDisabled = busy || !settingsReady || settingsBlocked;
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const draggedIndex = useRef<number | null>(null);
   const busyRef = useRef(false);
   const pendingWrite = useRef<Promise<void> | null>(null);
   useEffect(() => registerWorkspaceFlush(async () => { await pendingWrite.current; }), []);
+  useEffect(() => registerWorkspaceFlush(() => settingsQueue.flush()), [settingsQueue]);
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    if (!settingsRead.current) settingsRead.current = invoke<string | null>("load_workspace_draft", { variant: "summary-settings" }).then(restoreSummaryBcsSettings);
+    void settingsRead.current.then((saved) => { if (!disposed) { setSettings(saved); setSettingsReady(true); } })
+      .catch((cause: unknown) => { if (!disposed) { setSettingsBlocked(true); setSettingsReady(true); setError(`${messageFrom(cause)} Збережені параметри не перезаписано.`); } });
+    return () => { disposed = true; };
+  }, [native]);
+  useEffect(() => {
+    if (!native || !settingsReady || settingsBlocked) return;
+    void settingsQueue.enqueue(JSON.stringify(settings)).catch((cause: unknown) => setError(`Не вдалося зберегти параметри БЧС: ${messageFrom(cause)}`));
+  }, [native, settingsReady, settingsBlocked, settings, settingsQueue]);
 
   const order = useMemo(() => preview?.units.map((unit) => unit.id) ?? [], [preview]);
 
@@ -152,7 +175,7 @@ function SummaryWorkflow({ active }: { active: boolean }) {
   }
 
   async function exportFile() {
-    if (!preview || busyRef.current) return;
+    if (!preview || busyRef.current || !settingsReady || settingsBlocked) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -172,6 +195,7 @@ function SummaryWorkflow({ active }: { active: boolean }) {
             outputPath,
             continuous,
             battalionName: battalionName.trim(),
+            battalionHeading: battalionHeading.trim(),
           },
         });
         setDonePath(saved);
@@ -255,8 +279,9 @@ function SummaryWorkflow({ active }: { active: boolean }) {
 
           <footer className="action-row">
             <label className="report-option"><input type="checkbox" checked={!continuous} disabled={busy} onChange={(event) => setContinuous(!event.target.checked)} />По підрозділах</label>
-            {continuous && <label className="summary-battalion-name"><span>Коротка назва батальйону</span><input aria-label="Коротка назва батальйону для БЧС" value={battalionName} disabled={busy} onChange={(event) => setBattalionName(event.target.value)} placeholder="Назва для зведеного БЧС" /></label>}
-            <button className="primary-button" onClick={exportFile} disabled={busy || (continuous && !battalionName.trim())}>
+            {continuous && <label className="summary-battalion-name"><span>Коротка назва батальйону</span><input aria-label="Коротка назва батальйону для БЧС" maxLength={250} value={battalionName} disabled={settingsDisabled} onChange={(event) => setSettings((current) => ({ ...current, battalionName: event.target.value }))} placeholder="Назва для зведеного БЧС" /></label>}
+            <label className="summary-battalion-name"><span>Старший підрозділ у заголовку БЧС</span><input aria-label="Старший підрозділ у заголовку зведеного БЧС" maxLength={500} value={battalionHeading} disabled={settingsDisabled} onChange={(event) => setSettings((current) => ({ ...current, battalionHeading: event.target.value }))} /></label>
+            <button className="primary-button" onClick={exportFile} disabled={settingsDisabled || (continuous && !battalionName.trim())}>
               {busy && <LoaderCircle className="spin" size={18} />}
               Сформувати XLSX
             </button>
@@ -371,9 +396,9 @@ export function ComparisonResults({ result }: { result: ComparisonResult }) {
       </div>
 
       {result.warnings?.length > 0 && (
-        <div className="comparison-warning" role="alert">
+        <details className="comparison-warning"><summary>Зауваження до порівняння: {result.warnings.length}</summary>
           {result.warnings.map((warning) => <p key={warning}>{warning}</p>)}
-        </div>
+        </details>
       )}
 
       <ComparisonTable rows={result.headline} />

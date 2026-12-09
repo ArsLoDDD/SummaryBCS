@@ -3,6 +3,7 @@ import EditorApp from "./EditorApp";
 import StripsRegistryWorkspace from "./StripsRegistryWorkspace";
 import StripsWorkspace from "./StripsWorkspace";
 import SummaryApp from "./SummaryApp";
+import { ToastViewport } from "./notifications";
 
 type AppMode = "summary" | "template" | "editor" | "strips" | "strips-registry";
 
@@ -24,9 +25,6 @@ const titles: Record<AppMode, string> = {
 document.title = titles[mode];
 
 export default function App() {
-  if (mode === "template") return <BcsWorkspace variant="template" />;
-  if (mode === "editor") return <EditorApp />;
-  if (mode === "strips") return <StripsWorkspace />;
-  if (mode === "strips-registry") return <StripsRegistryWorkspace />;
-  return <SummaryApp />;
+  const content = mode === "template" ? <BcsWorkspace variant="template" /> : mode === "editor" ? <EditorApp /> : mode === "strips" ? <StripsWorkspace /> : mode === "strips-registry" ? <StripsRegistryWorkspace /> : <SummaryApp />;
+  return <>{content}<ToastViewport /></>;
 }

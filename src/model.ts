@@ -22,6 +22,7 @@ export interface ExportRequest {
   outputPath: string;
   continuous?: boolean;
   battalionName?: string;
+  battalionHeading?: string;
 }
 
 export interface ComparisonMetric {

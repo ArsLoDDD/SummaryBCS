@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { flushWorkspaceSaves, registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
+import { captureWorkspaceSaves, flushWorkspaceSaves, registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 
 describe("saving all editor documents before close", () => {
   it("tracks the whole export dialog and write, prevents duplicate operations and waits across tabs", async () => {
@@ -81,5 +81,35 @@ describe("saving all editor documents before close", () => {
     registerWorkspaceFlush(save)();
     await flushWorkspaceSaves();
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it("drains captured writers after unmount, including the last published payload", async () => {
+    let payload = "before";
+    const saved: string[] = [];
+    const remove = registerWorkspaceFlush(async () => { saved.push(payload); });
+    const drain = captureWorkspaceSaves();
+    payload = "last publication before detach";
+    remove();
+    await flushWorkspaceSaves();
+    expect(saved).toEqual([]);
+    await drain();
+    expect(saved).toEqual(["last publication before detach"]);
+  });
+
+  it("waits for every detached writer even when one of them fails", async () => {
+    let finish!: () => void;
+    const slow = new Promise<void>((resolve) => { finish = resolve; });
+    const removeFailed = registerWorkspaceFlush(async () => { throw new Error("failed captured save"); });
+    const removeSlow = registerWorkspaceFlush(async () => slow);
+    const drain = captureWorkspaceSaves();
+    removeFailed(); removeSlow();
+    let settled = false;
+    const operation = drain();
+    void operation.then(() => { settled = true; }, () => { settled = true; });
+    await Promise.resolve(); await Promise.resolve();
+    expect(settled).toBe(false);
+    finish();
+    await expect(operation).rejects.toThrow("failed captured save");
+    expect(settled).toBe(true);
   });
 });

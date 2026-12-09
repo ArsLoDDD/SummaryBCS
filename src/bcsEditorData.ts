@@ -1,3 +1,4 @@
+import { attendanceHistoryBoundary, restoreAttendancePeriods } from "./attendancePeriods";
 import {
   CREW_STATUSES,
   UAV_TYPES,
@@ -19,6 +20,15 @@ export interface BcsPosition {
   name: string;
   bro: string;
   workSector: string;
+  mgrs?: string;
+  locality?: string;
+  outskirts?: string;
+  inBro?: boolean;
+  isKsp?: boolean;
+  broScope?: "bro" | "broStrip";
+  broUnit?: string;
+  responsibilityUnit?: string;
+  interactionUnit?: string;
 }
 
 export interface BcsEditorData {
@@ -38,7 +48,21 @@ export interface EditorPersonnelRow {
 let nextPositionNumber = 1;
 
 export function createEditorPosition(): BcsPosition {
-  return { id: `position-${Date.now()}-${nextPositionNumber++}`, name: "", bro: "", workSector: "" };
+  return { id: `position-${Date.now()}-${nextPositionNumber++}`, name: "", bro: "", workSector: "", mgrs: "", locality: "", outskirts: "" };
+}
+
+/** Old position records have no type flag; explicit flags always win. */
+export function isEditorKsp(position: BcsPosition): boolean {
+  return position.isKsp ?? /^КСП(?:\s|[«"(]|$)/u.test(position.name.trim().toLocaleUpperCase("uk-UA"));
+}
+
+/** An unset checkbox is not evidence for a regular position. KSP defaults to BRO. */
+export function editorPositionInBro(position: BcsPosition): boolean {
+  return position.inBro ?? isEditorKsp(position);
+}
+
+export function setEditorPositionKind(position: BcsPosition, isKsp: boolean): BcsPosition {
+  return { ...position, isKsp, inBro: position.inBro ?? isKsp };
 }
 
 function text(value: unknown): string {
@@ -55,13 +79,27 @@ function normalizedPosition(position: BcsPosition): BcsPosition {
     name: uppercase(position.name),
     bro: uppercase(position.bro),
     workSector: uppercase(position.workSector),
+    ...(typeof position.mgrs === "string" ? { mgrs: uppercase(position.mgrs).trim() } : {}),
+    ...(typeof position.locality === "string" ? { locality: position.locality.trim() } : {}),
+    ...(typeof position.outskirts === "string" ? { outskirts: position.outskirts.trim() } : {}),
+    ...(typeof position.inBro === "boolean" ? { inBro: position.inBro } : {}),
+    ...(typeof position.isKsp === "boolean" ? { isKsp: position.isKsp } : {}),
+    ...(position.broScope === "bro" || position.broScope === "broStrip" ? { broScope: position.broScope } : {}),
+    ...(typeof position.broUnit === "string" ? { broUnit: position.broUnit.trim() } : {}),
+    ...(typeof position.responsibilityUnit === "string" ? { responsibilityUnit: position.responsibilityUnit.trim() } : {}),
+    ...(typeof position.interactionUnit === "string" ? { interactionUnit: position.interactionUnit.trim() } : {}),
   };
 }
 
 function normalizedPerson(person: Partial<PersonInput> | undefined, blockId: string): PersonInput {
+  const attendancePeriods = person?.attendancePeriods !== undefined ? restoreAttendancePeriods(person.attendancePeriods) : undefined;
+  const attendanceHistoryFrom = attendanceHistoryBoundary(person?.attendanceHistoryFrom, attendancePeriods ?? []);
   return {
     ...(typeof person?.callsign === "string" ? { callsign: person.callsign } : {}),
     ...(typeof person?.phone === "string" ? { phone: person.phone } : {}),
+    ...(person?.trainingLocation === "unit" || person?.trainingLocation === "external" ? { trainingLocation: person.trainingLocation } : {}),
+    ...(attendancePeriods !== undefined ? { attendancePeriods } : {}),
+    ...(attendanceHistoryFrom ? { attendanceHistoryFrom } : {}),
     blockId,
     position: text(person?.position),
     rank: text(person?.rank),
@@ -113,7 +151,7 @@ export function normalizeEditorData(
       const id = text(raw.id).trim();
       if (!id || usedIds.has(id)) continue;
       usedIds.add(id);
-      positions.push(normalizedPosition({ id, name: text(raw.name), bro: text(raw.bro), workSector: text(raw.workSector) }));
+      positions.push(normalizedPosition({ ...raw, id, name: text(raw.name), bro: text(raw.bro), workSector: text(raw.workSector) }));
     }
   }
   const links = rawLinks && typeof rawLinks === "object" && !Array.isArray(rawLinks)
@@ -263,7 +301,7 @@ export function updateEditorBlock(data: BcsEditorData, id: string, patch: Partia
   const positionId = data.positionByBlock[id];
   if (positionId && data.positions.some((position) => position.id === positionId)) {
     return projectPositions({ ...next, positions: data.positions.map((position) => position.id === positionId
-      ? { id: positionId, ...positionForBlock(nextBlock) }
+      ? { ...position, ...positionForBlock(nextBlock) }
       : position) });
   }
   if (!hasPositionData(positionForBlock(nextBlock))) return next;
@@ -294,7 +332,8 @@ export function setEditorBlockPosition(data: BcsEditorData, blockId: string, pos
 }
 
 export function saveEditorPosition(data: BcsEditorData, position: BcsPosition): BcsEditorData {
-  const next = normalizedPosition(position);
+  const previous = data.positions.find((item) => item.id === position.id);
+  const next = normalizedPosition({ ...previous, ...position });
   if (!next.id.trim()) throw new Error("Не вдалося зберегти позицію: відсутній ідентифікатор.");
   const exists = data.positions.some((item) => item.id === next.id);
   return projectPositions({

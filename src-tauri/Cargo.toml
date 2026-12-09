@@ -1,6 +1,6 @@
 [package]
 name = "summary-bcs"
-version = "0.1.6"
+version = "0.1.15"
 description = "Локальне зведення файлів БЧС"
 edition = "2021"
 

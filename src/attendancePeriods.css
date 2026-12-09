@@ -1,0 +1,11 @@
+.attendance-period-editor { min-width: 0; margin-top: 14px; border-top: 1px solid #d5dce5; padding-top: 12px; }
+.attendance-period-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.attendance-period-heading h4 { margin: 0; font-size: 14px; }
+.attendance-period-list { display: grid; gap: 12px; }
+.attendance-period-row { display: grid; grid-template-columns: minmax(140px, 1.2fr) minmax(130px, 1fr) minmax(130px, 1fr) 34px; align-items: end; gap: 8px; }
+.attendance-period-row .bcs-data-field { min-width: 0; }
+.attendance-period-training { grid-column: 1 / -1; }
+.attendance-period-warning { margin: 8px 0; color: #854a0e; font-size: 12px; line-height: 1.45; }
+.attendance-period-warning p { margin: 3px 0; }
+.bcs-period-button { display: inline-flex; align-items: center; gap: 4px; margin-top: 3px; padding: 2px 5px; border: 0; border-radius: 3px; background: #eef3fa; color: #1749ba; font: 12px Arial, sans-serif; cursor: pointer; }
+@media (max-width: 650px) { .attendance-period-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 34px; } .attendance-period-row > .bcs-data-field:first-child { grid-column: 1 / -1; } .attendance-period-row .bcs-data-icon-button { grid-column: 3; grid-row: 2; } }

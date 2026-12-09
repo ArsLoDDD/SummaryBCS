@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   addEditorPerson,
   createEditorPosition,
+  editorPositionInBro,
   editorPersonnelRows,
+  isEditorKsp,
   moveEditorPerson,
   normalizeEditorData,
   removeEditorBlock,
@@ -10,6 +12,7 @@ import {
   removeEditorPosition,
   saveEditorPosition,
   setEditorBlockPosition,
+  setEditorPositionKind,
   updateEditorBlock,
   updateEditorPerson,
 } from "./bcsEditorData";
@@ -24,6 +27,36 @@ function person(blockId: string, fullName: string, patch: Partial<PersonInput> =
 }
 
 describe("BCS editor shared data", () => {
+  it("keeps position report facts through legacy crew edits, linking and normalization", () => {
+    const position = { id: "reference", name: "ПОЗИЦІЯ", bro: "БРО 1", workSector: "ПІВНІЧ", mgrs: "36U TEST 12345 67890", locality: "Умовний район", outskirts: "Умовні околиці", inBro: true, isKsp: false, broScope: "broStrip" as const, broUnit: "3б 777 обр ТрО", responsibilityUnit: "770 Обр ТрО", interactionUnit: "770 обр ТрО" };
+    const initial = normalizeEditorData([block("alpha"), block("beta")], {}, [position], { alpha: position.id, beta: position.id });
+    const before = structuredClone(initial);
+    const renamed = updateEditorBlock(initial, "alpha", { positionName: "нова назва", workSector: "схід" });
+    expect(renamed.positions[0]).toEqual({ ...position, name: "НОВА НАЗВА", workSector: "СХІД" });
+    expect(renamed.blocks.map((item) => item.positionName)).toEqual(["НОВА НАЗВА", "НОВА НАЗВА"]);
+    const updatedByOldEditor = saveEditorPosition(renamed, { id: position.id, name: "ще новіше", bro: "БРО 2", workSector: "ЗАХІД" });
+    expect(updatedByOldEditor.positions[0]).toMatchObject({ mgrs: position.mgrs, locality: position.locality, outskirts: position.outskirts, inBro: true, isKsp: false, broScope: "broStrip", broUnit: position.broUnit, responsibilityUnit: position.responsibilityUnit, interactionUnit: position.interactionUnit });
+    expect(normalizeEditorData(updatedByOldEditor.blocks, {}, updatedByOldEditor.positions, updatedByOldEditor.positionByBlock)).toEqual(updatedByOldEditor);
+    expect(initial).toEqual(before);
+  });
+
+  it("defaults KSP to BRO without changing legacy records or overriding explicit choices", () => {
+    const base = { id: "reference", name: "КСП «Умовний»", bro: "", workSector: "" };
+    expect(isEditorKsp(base)).toBe(true);
+    expect(editorPositionInBro(base)).toBe(true);
+    expect(editorPositionInBro({ ...base, inBro: false })).toBe(false);
+    expect(isEditorKsp({ ...base, isKsp: false })).toBe(false);
+    expect(editorPositionInBro({ ...base, isKsp: false })).toBe(false);
+    expect(isEditorKsp({ ...base, name: "КСПИЧНИЙ" })).toBe(false);
+    expect(editorPositionInBro({ ...base, name: "СОКІЛ" })).toBe(false);
+    const data = normalizeEditorData([block("alpha")], {}, [base], {});
+    expect(data.positions[0]).toEqual({ ...base, name: "КСП «УМОВНИЙ»" });
+    const created = createEditorPosition();
+    expect(editorPositionInBro(created)).toBe(false);
+    expect(editorPositionInBro(setEditorPositionKind(created, true))).toBe(true);
+    expect(editorPositionInBro(setEditorPositionKind({ ...created, inBro: false }, true))).toBe(false);
+  });
+
   it("migrates legacy positions by the complete position/BRO/sector tuple without losing export data", () => {
     const blocks = [
       block("alpha", { positionName: "сокіл", bro: "бро 1", workSector: "північ" }),

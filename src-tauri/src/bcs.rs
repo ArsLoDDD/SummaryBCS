@@ -112,6 +112,8 @@ pub struct ExportRequest {
     continuous: bool,
     #[serde(default)]
     battalion_name: String,
+    #[serde(default)]
+    battalion_heading: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -886,6 +888,12 @@ pub fn export_request(request: ExportRequest) -> Result<String, String> {
         return Err("Файл зведення повинен мати розширення .xlsx.".into());
     }
     let battalion_name = request.battalion_name.trim();
+    if let Some(heading) = &request.battalion_heading {
+        crate::crew_register::validate_text(heading, "Старший підрозділ у заголовку БЧС", 500)?;
+        if heading.chars().any(char::is_control) {
+            return Err("Старший підрозділ у заголовку БЧС містить недопустимий символ.".into());
+        }
+    }
     if request.continuous {
         if battalion_name.is_empty() {
             return Err("Вкажіть коротку назву батальйону для суцільного БЧС.".into());
@@ -926,7 +934,15 @@ pub fn export_request(request: ExportRequest) -> Result<String, String> {
     }) {
         return Err("Не можна перезаписати один із вхідних файлів.".into());
     }
-    if request.continuous {
+    if let Some(heading) = request.battalion_heading.as_deref() {
+        export_workbook_with_titles(
+            &output,
+            &ordered,
+            request.continuous,
+            Some(battalion_name),
+            Some(heading.trim()),
+        )?;
+    } else if request.continuous {
         export_workbook_with_heading(&output, &ordered, true, Some(battalion_name))?;
     } else {
         export_workbook(&output, &ordered)?;
@@ -2751,6 +2767,16 @@ fn export_workbook_with_heading(
     continuous: bool,
     battalion_name: Option<&str>,
 ) -> Result<(), String> {
+    export_workbook_with_titles(path, units, continuous, battalion_name, None)
+}
+
+fn export_workbook_with_titles(
+    path: &Path,
+    units: &[ParsedBcs],
+    continuous: bool,
+    battalion_name: Option<&str>,
+    battalion_heading: Option<&str>,
+) -> Result<(), String> {
     if units.is_empty() {
         return Err("Додайте БЧС для експорту.".into());
     }
@@ -2774,6 +2800,7 @@ fn export_workbook_with_heading(
             index + 1
         ));
     }
+    sheet.push_str("<col min=\"17\" max=\"18\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
     sheet.push_str("<col min=\"20\" max=\"20\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
     if continuous {
         sheet.push_str("<col min=\"21\" max=\"21\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
@@ -2783,13 +2810,21 @@ fn export_workbook_with_heading(
         0,
         1,
         &format!(
-            "ЗВЕДЕНИЙ БЧС{}\nстаном на 08:00 год {date} року",
+            "ЗВЕДЕНИЙ БЧС{}{}\nстаном на 08:00 год {date} року",
             battalion_name
                 .map(|name| format!(" {name}"))
+                .unwrap_or_default(),
+            battalion_heading
+                .filter(|heading| !heading.is_empty())
+                .map(|heading| format!("\n{heading}"))
                 .unwrap_or_default()
         ),
         2,
     ));
+    if let Some(heading) = battalion_heading {
+        sheet.push_str(&text_cell(16, 1, "__BCS_BATTALION_HEADING_V1", 0));
+        sheet.push_str(&text_cell(17, 1, heading, 0));
+    }
     sheet.push_str("</row><row r=\"2\" ht=\"44.25\" customHeight=\"1\"/><row r=\"4\" ht=\"30\" customHeight=\"1\">");
     for (index, header) in schema.headers.iter().enumerate() {
         sheet.push_str(&text_cell(index, 4, header, 3));
@@ -3769,6 +3804,7 @@ mod tests {
             output_path: output_path.to_string_lossy().into_owned(),
             continuous: false,
             battalion_name: String::new(),
+            battalion_heading: None,
         })
         .unwrap_err();
 

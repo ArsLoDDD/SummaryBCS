@@ -1,0 +1,8 @@
+.report-date-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.report-date-control > label { display: flex; flex-direction: column; gap: 2px; min-width: 0; border: 1px solid #d7dee9; border-radius: 6px; padding: 5px 12px; background: #fff; }
+.report-date-control > label > span { font-size: 10px; color: #667085; }
+.report-date-control input { width: 100%; min-width: 0; font: inherit; font-weight: 600; border: 0; background: transparent; color: #172033; padding: 0; }
+.report-date-control > button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 34px; width: 34px; height: 34px; padding: 0; color: #475467; background: #fff; border: 1px solid #d0d8e5; border-radius: 6px; cursor: pointer; }
+.report-date-control > button:hover:not(:disabled) { background: #f8fafc; border-color: #98a2b3; }
+.report-date-control > button:disabled { opacity: .45; cursor: not-allowed; }
+.report-date-control :focus-visible { outline: 2px solid #445fe8; outline-offset: 2px; }

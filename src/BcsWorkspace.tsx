@@ -5,6 +5,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChevronDown, ChevronUp, Download, LoaderCircle, Minus, Plus, Trash2, Upload, Users } from "lucide-react";
 import CustomSelect, { type CustomSelectOption } from "./CustomSelect";
 import BcsDataPanel from "./BcsDataPanel";
+import ReportDateControl from "./ReportDateControl";
+import { DEFAULT_BATTALION_HEADING, validBattalionHeading } from "./bcsSettings";
+import { TransientNotification } from "./notifications";
+import { EditorDialog } from "./EditorDialog";
 import {
   normalizeEditorData,
   removeEditorBlock,
@@ -13,11 +17,14 @@ import {
 } from "./bcsEditorData";
 import { restoreWorkspaceDraft, type RestoredWorkspace, type WorkspaceDraft } from "./bcsWorkspaceDraft";
 import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
-import { flushWorkspaceSaves } from "./workspaceClose";
+import { flushWorkspaceSaves, registerWorkspaceFlush } from "./workspaceClose";
 import { buildBcsSheetSummary } from "./bcsSummary";
 import { reconcileCrewCommanders, type SharedEditorBridge } from "./editorShared";
 import { crewFlightData, type CrewFlightData, type FlightPlanByBlock } from "./flightPlan";
+import { completePbdReferenceData, editPbdReferenceData, type PbdReferenceCompletion, type PbdReferenceState, type PbdReferenceEdit, type PbdReferenceEditResult } from "./pbdReferences";
 import { clampNumberStepperValue, parseNumberStepperInput } from "./numberStepper";
+import { currentBcsPaymentDate, snapshotBcsPayments, type BcsPaymentSnapshot } from "./paymentSources";
+import { adoptRestoredBcsAttendance, applyPaymentBcsEdit, commitPaymentBcsMetadata, confirmedPaymentBcsBinding, paymentBcsLiveSource, rebindPaymentBcsDate, type PaymentBcsLiveBinding } from "./paymentBcsLive";
 import {
   BCS_HEADERS,
   BLOCK_TYPES,
@@ -56,6 +63,7 @@ interface Props {
   variant: "template" | "editor";
   view?: "bcs" | "data";
   onSharedState?: (bridge: SharedEditorBridge) => void;
+  externalBusy?: boolean;
 }
 
 function tomorrow(): string {
@@ -136,6 +144,16 @@ function NumberStepper({ ariaLabel, value, min, max, onChange }: NumberStepperPr
 
 const TABLE_ZOOM_STEPS = [50, 60, 70, 80, 90, 100, 110, 125] as const;
 
+export function BcsPersistenceState({ status, blocked, busy, warningCount = 0, onRetry, onWarnings }: {
+  status: "saved" | "saving" | "error"; blocked: boolean; busy: boolean; warningCount?: number;
+  onRetry: () => void; onWarnings: () => void;
+}) {
+  return <span><span className={blocked || status === "error" ? "autosave-error" : "autosave-status"}>{blocked ? "Збереження зупинено" : status === "saving" ? "Зберігаю зміни…" : status === "saved" ? "Зміни збережено" : "Не вдалося зберегти чернетку"}</span>
+    {blocked && <button type="button" className="bcs-period-button" disabled={busy} onClick={onRetry}>Повторити відкриття</button>}
+    {warningCount > 0 && <button type="button" className="bcs-period-button" onClick={onWarnings}>Зауваження імпорту: {warningCount}</button>}
+  </span>;
+}
+
 function statusClass(status: string): string {
   if (status === "Працюючий") return "status-working";
   if (status === "Формується") return "status-forming";
@@ -200,25 +218,60 @@ function BcsColGroup() {
   );
 }
 
-export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
+export default function BcsWorkspace({ variant, view, onSharedState, externalBusy = false }: Props) {
   const isEditor = variant === "editor";
   const [unitName, setUnitName] = useState("");
+  const [battalionHeading, setBattalionHeading] = useState(DEFAULT_BATTALION_HEADING);
   const [reportDate, setReportDate] = useState(tomorrow);
+  const reportDateRef = useRef(reportDate);
+  reportDateRef.current = reportDate;
+  const externalBusyRef = useRef(externalBusy);
+  externalBusyRef.current = externalBusy;
+  const paymentAvailabilityRef = useRef({ ready: false, blocked: false, busy: false });
   const [structureType, setStructureType] = useState<StructureType>("company");
   const [authorizedStrength, setAuthorizedStrength] = useState(10);
-  const [core, setCore] = useState<{ data: BcsEditorData; commanderByBlock: Record<string, string> }>(() => ({
+  const [core, setCore] = useState<{ data: BcsEditorData; commanderByBlock: Record<string, string>; paymentRosterData?: BcsEditorData } & PaymentBcsLiveBinding>(() => ({
     data: normalizeEditorData(createDefaultCompanyBlocks(), {}),
     commanderByBlock: {},
+    paymentMetadataPending: false,
   }));
   const { data: editorData, commanderByBlock } = core;
+  const changeReportDate = useCallback((date: string) => {
+    // The selected BCS day is its sole reporting date. Rebind only the last
+    // committed data; text currently being typed must not become a new person.
+    reportDateRef.current = date;
+    setReportDate(date);
+    setCore((current) => {
+      const binding = rebindPaymentBcsDate(current, date);
+      return binding === current ? current : { ...current, ...binding };
+    });
+  }, []);
   const [flightPlanByBlock, setFlightPlanByBlock] = useState<FlightPlanByBlock>({});
   const setCrewFlightData = useCallback((id: string, patch: Partial<CrewFlightData>) => {
     setFlightPlanByBlock((current) => ({ ...current, [id]: { ...crewFlightData(current[id]), ...patch } }));
   }, []);
-  const setEditorData = useCallback((update: SetStateAction<BcsEditorData>) => {
+  const applyEditorData = useCallback((update: SetStateAction<BcsEditorData>, publish: boolean, forceDay = false) => {
+    // Bind the event's date before React executes the updater; later navigation
+    // must not silently move attendance facts to a different day.
+    const editDate = reportDateRef.current;
+    const availability = paymentAvailabilityRef.current;
+    const canPublish = availability.ready && !availability.blocked && !availability.busy;
     setCore((current) => {
       const data = typeof update === "function" ? update(current.data) : update;
-      return { data, commanderByBlock: reconcileCrewCommanders(current.data, data, current.commanderByBlock) };
+      const binding = applyPaymentBcsEdit(current, current.data, data, editDate, publish && canPublish, forceDay && canPublish);
+      return { ...current, ...binding, data, ...(publish && canPublish ? { paymentRosterData: data } : {}), commanderByBlock: reconcileCrewCommanders(current.data, data, current.commanderByBlock) };
+    });
+  }, []);
+  const setEditorData = useCallback((update: SetStateAction<BcsEditorData>) => applyEditorData(update, true), [applyEditorData]);
+  const commitPaymentMetadata = useCallback(() => {
+    const availability = paymentAvailabilityRef.current;
+    if (!availability.ready || availability.blocked || availability.busy) return;
+    const editDate = reportDateRef.current;
+    setCore((current) => {
+      const binding = commitPaymentBcsMetadata(current, current.data, editDate);
+      const canCommitRoster = !current.paymentMetadataPending || current.paymentMetadataCommitReady;
+      const paymentRosterData = canCommitRoster ? current.data : current.paymentRosterData;
+      return binding === current && paymentRosterData === current.paymentRosterData ? current : { ...current, ...binding, paymentRosterData };
     });
   }, []);
   const changeCommander = useCallback((blockId: string, key: string) => {
@@ -241,8 +294,13 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
   const [importWarnings, setImportWarnings] = useState<string[]>([]);
   const [pendingImport, setPendingImport] = useState<RestoredWorkspace | null>(null);
   const [draftLoadBlocked, setDraftLoadBlocked] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [retryDraftOpen, setRetryDraftOpen] = useState(false);
+  const [importWarningsOpen, setImportWarningsOpen] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
   const [draftStatus, setDraftStatus] = useState<"saved" | "saving" | "error">("saved");
+  paymentAvailabilityRef.current = { ready: draftReady, blocked: draftLoadBlocked, busy };
+  const [paymentSnapshot, setPaymentSnapshot] = useState<BcsPaymentSnapshot>();
   const [tableZoom, setTableZoom] = useState(80);
   const saveQueue = useMemo(() => new WorkspaceSaveQueue((payload) =>
     invoke<void>("save_workspace_draft", { variant, payload }),
@@ -278,30 +336,71 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
   const personValidationError = personValidation.incompleteCount > 0
     ? `Не заповнено місць: ${personValidation.incompleteCount}. Для кожного вкажіть: ${personValidation.missingFields.join(", ")}.`
     : "";
-  const exportUnavailableReason = workspaceValidationError || personValidationError;
+  const exportUnavailableReason = !validBattalionHeading(battalionHeading) ? "Перевірте назву старшого підрозділу в Даних: не більше 500 символів без переносів рядків." : workspaceValidationError || personValidationError;
   const sheetSummary = useMemo(() => buildBcsSheetSummary(authorizedStrength, blocks, peopleBySlot),
     [authorizedStrength, blocks, peopleBySlot]);
   const tauriAvailable = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const pbdReferenceState = useRef<PbdReferenceState>({ data: editorData, flightPlanByBlock });
+  pbdReferenceState.current = { data: editorData, flightPlanByBlock };
+  const completePbdReferences = useCallback((request: PbdReferenceCompletion): PbdReferenceState => {
+    if (!draftReady || draftLoadBlocked || busyRef.current) {
+      throw new Error("Дані підрозділу ще не готові до змін. Дочекайтеся завантаження або завершіть поточну дію.");
+    }
+    const next = completePbdReferenceData(pbdReferenceState.current.data, pbdReferenceState.current.flightPlanByBlock, request);
+    // Both parts are applied in the same React event batch and persisted in one
+    // encrypted workspace. Return the result for an immediate report snapshot.
+    pbdReferenceState.current = next;
+    setEditorData(next.data);
+    setFlightPlanByBlock(next.flightPlanByBlock);
+    return next;
+  }, [draftReady, draftLoadBlocked, setEditorData]);
+  const editPbdReferences = useCallback((request: PbdReferenceEdit): PbdReferenceEditResult => {
+    if (!isEditor || !draftReady || draftLoadBlocked || busyRef.current) {
+      throw new Error("Довідники ще не готові до редагування. Дочекайтеся завантаження або завершіть поточну дію.");
+    }
+    const current = pbdReferenceState.current;
+    const next = editPbdReferenceData(current.data, current.flightPlanByBlock, request);
+    pbdReferenceState.current = next;
+    setEditorData(next.data);
+    setFlightPlanByBlock(next.flightPlanByBlock);
+    return next;
+  }, [isEditor, draftReady, draftLoadBlocked, setEditorData]);
+  const paymentCaptureState = useRef({ date: reportDate, data: editorData });
+  paymentCaptureState.current = { date: reportDate, data: editorData };
+  const capturePaymentSnapshot = useCallback((): BcsPaymentSnapshot => {
+    if (!isEditor || !draftReady || draftLoadBlocked || busyRef.current) {
+      throw new Error("БЧС ще не готовий до підтвердження. Дочекайтеся завантаження або завершіть поточну дію.");
+    }
+    const current = paymentCaptureState.current;
+    const snapshot = snapshotBcsPayments(current.date, current.data, "confirmed");
+    setPaymentSnapshot(snapshot);
+    setCore((previous) => previous.data === current.data
+      ? { ...previous, ...confirmedPaymentBcsBinding(current.data, current.date) }
+      : previous);
+    return snapshot;
+  }, [isEditor, draftReady, draftLoadBlocked]);
   const draftPayload = useMemo(() => JSON.stringify({
-    version: 1, unitName, reportDate, structureType, authorizedStrength,
+    version: 1, unitName, battalionHeading, reportDate, paymentDataDate: core.paymentDataDate ?? null, paymentDataFingerprint: core.paymentDataFingerprint, structureType, authorizedStrength,
     blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock,
-  } satisfies WorkspaceDraft), [unitName, reportDate, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock]);
+  } satisfies WorkspaceDraft), [unitName, battalionHeading, reportDate, core.paymentDataDate, core.paymentDataFingerprint, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock]);
   latestDraftPayload.current = draftPayload;
+  const paymentLiveSource = useMemo(() => isEditor ? paymentBcsLiveSource({ paymentDataDate: core.paymentDataDate, paymentLiveData: core.paymentLiveData }, draftReady, draftLoadBlocked) : undefined,
+    [isEditor, core.paymentDataDate, core.paymentLiveData, draftReady, draftLoadBlocked]);
   const sharedState = useMemo<SharedEditorBridge>(() => ({
-    unitName, reportDate, data: editorData, commanderByBlock, flightPlanByBlock, setCrewFlightData,
+    unitName, reportDate, data: editorData, commanderByBlock, flightPlanByBlock, setCrewFlightData, completePbdReferences, editPbdReferences, paymentSnapshot, capturePaymentSnapshot, paymentLiveSource, paymentRosterData: core.paymentRosterData,
     ready: draftReady, blocked: draftLoadBlocked, busy,
-    setUnitName, setReportDate,
-  }), [unitName, reportDate, editorData, commanderByBlock, draftReady, draftLoadBlocked, busy, flightPlanByBlock, setCrewFlightData]);
+    setUnitName, setReportDate: changeReportDate,
+  }), [unitName, reportDate, editorData, commanderByBlock, draftReady, draftLoadBlocked, busy, flightPlanByBlock, setCrewFlightData, completePbdReferences, editPbdReferences, paymentSnapshot, capturePaymentSnapshot, paymentLiveSource, core.paymentRosterData, changeReportDate]);
   useEffect(() => {
     onSharedState?.(sharedState);
   }, [onSharedState, sharedState]);
-  const notification = error
+  const notification: { kind: "error" | "success"; text: string } | null = error
     ? { kind: "error", text: error }
     : donePath
       ? { kind: "success", text: `Файл збережено: ${donePath}` }
       : notice
         ? { kind: "success", text: notice }
-        : draftStatus === "error"
+        : draftStatus === "error" && !draftLoadBlocked
           ? { kind: "error", text: "Не вдалося зберегти чернетку." }
           : null;
 
@@ -324,10 +423,12 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
   ];
   const applyRestoredWorkspace = useCallback(({ draft, data }: RestoredWorkspace) => {
     setUnitName(draft.unitName);
+    setBattalionHeading(draft.battalionHeading ?? DEFAULT_BATTALION_HEADING);
     setReportDate(draft.reportDate);
     setStructureType(draft.structureType);
     setAuthorizedStrength(draft.authorizedStrength);
-    setCore({ data, commanderByBlock: reconcileCrewCommanders(data, data, draft.commanderByBlock ?? {}) });
+    const restored = adoptRestoredBcsAttendance(data, draft.paymentDataDate, draft.reportDate, draft.paymentDataFingerprint);
+    setCore({ data: restored.data, commanderByBlock: reconcileCrewCommanders(data, restored.data, draft.commanderByBlock ?? {}), ...restored.binding, ...(!restored.binding.paymentMetadataPending ? { paymentRosterData: restored.data } : {}) });
     setImportWarnings(draft.importWarnings ?? []);
     setFlightPlanByBlock(draft.flightPlanByBlock ?? {});
   }, []);
@@ -348,13 +449,19 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
       setDraftReady(true);
       return;
     }
+    setDraftReady(false);
     let disposed = false;
     void invoke<string | null>("load_workspace_draft", { variant })
       .then((payload) => {
-        if (disposed || !payload) return;
+        if (disposed) return;
+        if (!payload) {
+          if (loadAttempt > 0) throw new Error("Збережену чернетку не знайдено. Можна імпортувати БЧС із файла.");
+          return;
+        }
         const restored = restoreWorkspaceDraft(JSON.parse(payload));
         if (!restored) throw new Error("Збережені дані мають невідомий або пошкоджений формат.");
         applyRestoredWorkspace(restored);
+        setDraftLoadBlocked(false);
       })
       .catch((cause) => {
         if (disposed) return;
@@ -368,7 +475,7 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
     return () => {
       disposed = true;
     };
-  }, [tauriAvailable, variant, applyRestoredWorkspace]);
+  }, [tauriAvailable, variant, applyRestoredWorkspace, loadAttempt]);
 
   useEffect(() => {
     if (!tauriAvailable || !draftReady || draftLoadBlocked) return;
@@ -381,12 +488,21 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
 
   useEffect(() => {
     if (!tauriAvailable) return;
+    return registerWorkspaceFlush(async () => {
+      if (!draftReady || draftLoadBlocked) return;
+      await saveQueue.enqueue(latestDraftPayload.current);
+      await saveQueue.flush();
+    });
+  }, [tauriAvailable, draftReady, draftLoadBlocked, saveQueue]);
+
+  useEffect(() => {
+    if (!tauriAvailable) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const appWindow = getCurrentWindow();
     void appWindow.onCloseRequested((event) => {
       event.preventDefault();
-      if (busyRef.current) return;
+      if (busyRef.current || externalBusyRef.current) return;
       if (closeInProgress.current) return;
       closeInProgress.current = true;
       setBusy(true);
@@ -425,7 +541,7 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
 
   function updateBlock<K extends keyof StructureBlock>(id: string, field: K, value: StructureBlock[K]) {
     try {
-      setEditorData(updateEditorBlock(editorData, id, { [field]: value }));
+      applyEditorData(updateEditorBlock(editorData, id, { [field]: value }), field !== "name");
     } catch (cause) {
       setError(messageFrom(cause));
     }
@@ -504,13 +620,13 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
   ) {
     const key = personKey(blockId, index);
     const nextValue = field === "fullName" ? formatFullName(value) : value;
-    setEditorData((current) => ({
+    applyEditorData((current) => ({
       ...current,
       peopleBySlot: {
         ...current.peopleBySlot,
         [key]: { ...(current.peopleBySlot[key] ?? emptyPerson(blockId)), [field]: nextValue },
       },
-    }));
+    }), field === "location" || field === "rank", field === "location");
   }
 
   async function applyWorkbookImport(restored: RestoredWorkspace) {
@@ -568,6 +684,9 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
       return;
     }
 
+    // Keep the exact data being exported even if the user edits after the save dialog.
+    const exportedData = editorData;
+    const exportedDate = reportDate;
     const outputPath = await save({
       title: isEditor ? "Зберегти заповнений БЧС" : "Зберегти шаблон БЧС",
       defaultPath: `${safeFilePart(unitName)} ${formatDateForSheet(reportDate)}.xlsx`,
@@ -590,8 +709,23 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
     try {
       const saved = await invoke<string>(isEditor ? "export_filled_bcs" : "export_bcs_template", {
         request: isEditor ? { ...baseRequest, people } : baseRequest,
+        battalionHeading,
       });
       setDonePath(saved);
+      // A future plan is not actual attendance. Cancellation, failure and empty
+      // templates never create evidence for payroll.
+      if (isEditor && exportedDate <= currentBcsPaymentDate()) {
+        try {
+          setPaymentSnapshot(snapshotBcsPayments(exportedDate, exportedData, "export"));
+        } catch (cause) {
+          setNotice(`БЧС збережено, але джерело виплат не підтверджено: ${messageFrom(cause)}`);
+        }
+      }
+      if (isEditor && reportDateRef.current === exportedDate) {
+        setCore((current) => current.data === exportedData
+          ? { ...current, ...confirmedPaymentBcsBinding(exportedData, exportedDate) }
+          : current);
+      }
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -599,9 +733,27 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
     }
   }
 
+  const transientFeedback = <>
+    {notification && <TransientNotification kind={notification.kind} message={notification.text} />}
+    {importWarnings.length > 0 && <TransientNotification kind="warning" message={`У файлі БЧС є зауваження: ${importWarnings.length}. ${importWarnings[0].slice(0, 240)} Переглянути всі можна через «Зауваження імпорту».`} />}
+  </>;
+  const recoveryDialogs = <>
+    {retryDraftOpen && <EditorDialog title="Повторно відкрити чернетку?" onClose={() => setRetryDraftOpen(false)} onSubmit={(event) => { event.preventDefault(); setRetryDraftOpen(false); setLoadAttempt((current) => current + 1); }} submitLabel="Відкрити повторно">
+      <p>Поточні незбережені зміни у вікні буде замінено даними чернетки. Початковий файл не змінюється.</p>
+    </EditorDialog>}
+    {importWarningsOpen && <EditorDialog title="Зауваження до імпортованого БЧС" onClose={() => setImportWarningsOpen(false)} onSubmit={(event) => { event.preventDefault(); setImportWarningsOpen(false); }} showCancel={false} submitLabel="Зрозуміло">
+      <ul>{importWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+    </EditorDialog>}
+  </>;
+  const persistenceState = <BcsPersistenceState status={draftStatus} blocked={draftLoadBlocked} busy={busy || !draftReady} warningCount={importWarnings.length} onRetry={() => setRetryDraftOpen(true)} onWarnings={() => setImportWarningsOpen(true)} />;
+
   if (isEditor) {
     return (
-      <main className="app-shell workspace-shell editor-sheet-shell">
+      <main className="app-shell workspace-shell editor-sheet-shell" onBlurCapture={(event) => {
+        if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) commitPaymentMetadata();
+      }}>
+        {transientFeedback}
+        {recoveryDialogs}
         {(busy || !draftReady) && <div className="bcs-working-overlay" role="status"><LoaderCircle className="spin" size={24} /><span>{!draftReady ? "Відкриваю збережені дані…" : "Зберігаю та перевіряю дані…"}</span></div>}
         {pendingImport && <div className="reason-modal-backdrop" onKeyDown={(event) => { if (event.key === "Escape") setPendingImport(null); }}>
           <form className="reason-modal" role="dialog" aria-modal="true" aria-labelledby="bcs-import-title" onSubmit={(event) => { event.preventDefault(); void applyWorkbookImport(pendingImport); }}>
@@ -628,23 +780,15 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
             </form>
           </div>
         )}
-        {notification && (
-          <div className={`message ${notification.kind}`} role={notification.kind === "error" ? "alert" : "status"}>
-            {notification.text}
-          </div>
-        )}
-
         <section className="workspace-panel bcs-document-panel">
-          <nav className="bcs-editor-tabs" aria-label="Розділи редактора">
+          {(view === undefined || currentView === "bcs") && <nav className="bcs-editor-tabs" aria-label="Розділи редактора">
             {view === undefined && <>
               <button type="button" className={editorTab === "bcs" ? "active" : ""} aria-pressed={editorTab === "bcs"} onClick={() => setEditorTab("bcs")}>БЧС</button>
               <button type="button" className={editorTab === "data" ? "active" : ""} aria-pressed={editorTab === "data"} onClick={() => setEditorTab("data")}>Дані</button>
             </>}
-            <button type="button" className="bcs-import-button" disabled={busy || !draftReady || !tauriAvailable} title={!tauriAvailable ? "Для імпорту запустіть програму командою npm run app:editor" : "Заповнити редактор із готового Excel-файла БЧС"} onClick={() => void importWorkbook()}><Upload size={16} /> Імпортувати БЧС</button>
-          </nav>
-          {draftLoadBlocked && <div className="bcs-storage-warning" role="alert">Не вдалося відкрити чернетку. Автозбереження зупинено, щоб зберегти початковий файл. Імпорт іншого БЧС створить його резервну копію.</div>}
-          {importWarnings.length > 0 && <details className="bcs-import-warnings"><summary>Зауваження до імпортованого файла: {importWarnings.length}</summary><ul>{importWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
-          <div className="bcs-main-fields">
+            {currentView === "bcs" && <button type="button" className="bcs-import-button" disabled={busy || !draftReady || !tauriAvailable} title={!tauriAvailable ? "Для імпорту запустіть програму командою npm run app:editor" : "Заповнити редактор із готового Excel-файла БЧС"} onClick={() => void importWorkbook()}><Upload size={16} /> Імпортувати БЧС</button>}
+          </nav>}
+          {currentView === "bcs" && <div className="bcs-main-fields">
             <label className="field bcs-unit-field">
               <span>Назва підрозділу</span>
               <input
@@ -653,10 +797,7 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
                 placeholder="Наприклад: 1 РУБАК"
               />
             </label>
-            <label className="field">
-              <span>Дата БЧС</span>
-              <input type="date" value={reportDate} onChange={(event) => setReportDate(event.target.value)} />
-            </label>
+            <ReportDateControl value={reportDate} onChange={changeReportDate} disabled={busy || !draftReady || draftLoadBlocked} label="Дата БЧС" previousLabel="Попередня дата БЧС" nextLabel="Наступна дата БЧС" />
             <label className="field">
               <span>Тип структури</span>
               <CustomSelect
@@ -676,10 +817,12 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
                 onChange={setAuthorizedStrength}
               />
             </label>
-          </div>
+          </div>}
 
           {currentView === "data" ? (
             <BcsDataPanel
+              battalionHeading={battalionHeading}
+              onBattalionHeadingChange={setBattalionHeading}
               data={editorData}
               structureType={structureType}
               summary={sheetSummary}
@@ -751,7 +894,7 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
                           onChange={(event) => setUnitName(event.target.value)}
                           placeholder="1 РУБАК"
                         />
-                        <span>419 окремого батальйону безпілотних систем</span>
+                        {battalionHeading && <span>{battalionHeading}</span>}
                       </div>
                       <span className="bcs-sheet-date">станом на 08:00 год {formatDateForSheet(reportDate)} року</span>
                     </div>
@@ -984,17 +1127,11 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
           </>}
         </section>
 
-        <footer className="export-bar">
+        {currentView === "bcs" ? <footer className="export-bar">
           <div>
             <b>{exportUnavailableReason ? "Експорт недоступний" : "Готово до експорту"}</b>
             {exportUnavailableReason && <span className="count-warning">{exportUnavailableReason}</span>}
-            {tauriAvailable && (
-              <span className={draftStatus === "error" ? "autosave-error" : "autosave-status"}>
-                {draftStatus === "saving" && "Зберігаю зміни…"}
-                {draftStatus === "saved" && "Зміни збережено"}
-                {draftStatus === "error" && "Не вдалося зберегти чернетку"}
-              </span>
-            )}
+            {tauriAvailable && persistenceState}
           </div>
           <button
             className="primary-button"
@@ -1005,25 +1142,21 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
             {busy ? <LoaderCircle className="spin" size={18} /> : <Download size={18} />}
             Зберегти БЧС у XLSX
           </button>
-        </footer>
+        </footer> : <footer className="bcs-data-footer">{tauriAvailable && persistenceState}</footer>}
       </main>
     );
   }
 
   return (
     <main className="app-shell workspace-shell">
+      {transientFeedback}
+      {recoveryDialogs}
       <header className="app-header workspace-header">
         <div>
           <h1>{isEditor ? "Редактор" : "Шаблон БЧС"}</h1>
           <p>{isEditor ? "Створіть структуру, заповніть людей і збережіть XLSX" : "Створіть чистий XLSX під потрібну структуру"}</p>
         </div>
       </header>
-
-      {notification && (
-        <div className={`message ${notification.kind}`} role={notification.kind === "error" ? "alert" : "status"}>
-          {notification.text}
-        </div>
-      )}
 
       <section className="workspace-panel setup-panel">
         <div className="section-heading">
@@ -1039,10 +1172,7 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
               placeholder="Наприклад: 1 РУБАК"
             />
           </label>
-          <label className="field">
-            <span>Дата БЧС</span>
-            <input type="date" value={reportDate} onChange={(event) => setReportDate(event.target.value)} />
-          </label>
+          <ReportDateControl value={reportDate} onChange={changeReportDate} disabled={busy || !draftReady || draftLoadBlocked} label="Дата БЧС" previousLabel="Попередня дата БЧС" nextLabel="Наступна дата БЧС" />
           <label className="field">
             <span>Тип структури</span>
             <CustomSelect
@@ -1335,13 +1465,7 @@ export default function BcsWorkspace({ variant, view, onSharedState }: Props) {
         <div>
           <b>{exportUnavailableReason ? "Експорт недоступний" : isEditor ? "Готово до експорту" : "Шаблон буде з формулами та списками"}</b>
           {exportUnavailableReason && <span className="count-warning">{exportUnavailableReason}</span>}
-          {tauriAvailable && (
-            <span className={draftStatus === "error" ? "autosave-error" : "autosave-status"}>
-              {draftStatus === "saving" && "Зберігаю зміни…"}
-              {draftStatus === "saved" && "Зміни збережено"}
-              {draftStatus === "error" && "Не вдалося зберегти чернетку"}
-            </span>
-          )}
+          {tauriAvailable && persistenceState}
         </div>
         <button
           className="primary-button"

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
 import { type DragDropEvent, getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -39,6 +40,7 @@ export default function FlightPlanSummary({ active = true }: { active?: boolean 
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState<{ error: boolean; text: string } | null>(null);
+  useTransientNotification(notice ? notice.error ? "error" : "success" : null, notice?.text, notice);
   const busyRef = useRef(false);
   const pending = useRef<Promise<void> | null>(null);
   const draggedIndex = useRef<number | null>(null);
@@ -103,7 +105,6 @@ export default function FlightPlanSummary({ active = true }: { active?: boolean 
       {preview && <span className="crew-register-status">{displayCrewDate(preview.reportDate)} · Підрозділів: {preview.units.length} · Екіпажів: {document?.rows.length ?? 0}</span>}
       {busy && <span className="crew-register-working" role="status"><LoaderCircle className="spin" size={16} />Обробка…</span>}
     </header>
-    {notice && <div className={`shared-crew-register-notice ${notice.error ? "error" : "success"}`} role={notice.error ? "alert" : "status"}>{notice.text}</div>}
     <div className="flight-summary-toolbar">
       <button className="crew-button" disabled={busy || !native} title={!native ? "Імпорт доступний у встановленій програмі." : undefined} onClick={chooseFiles}><FilePlus2 size={16} />Додати XLSX</button>
       <button className="crew-button primary" disabled={busy || !native || !preview || (mode === "battalion" && !battalionName.trim())} onClick={exportPlan}><Download size={16} />Експорт зведення</button>

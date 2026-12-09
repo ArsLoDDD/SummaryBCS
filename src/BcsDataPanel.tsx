@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { Building2, MapPin, Pencil, Plus, Search, Trash2, Users } from "lucide-react";
+import { Building2, MapPin, Pencil, Plus, Search, Settings, Trash2, Users } from "lucide-react";
+import { DEFAULT_BATTALION_HEADING } from "./bcsSettings";
 import { EditorDialog as Modal } from "./EditorDialog";
 import CustomSelect from "./CustomSelect";
 import { CrewFlightFields } from "./CrewFlightFields";
@@ -7,12 +8,15 @@ import { crewFlightData, type CrewFlightData, type FlightPlanByBlock } from "./f
 import {
   addEditorPerson,
   createEditorPosition,
+  editorPositionInBro,
   editorPersonnelRows,
+  isEditorKsp,
   moveEditorPerson,
   removeEditorBlock,
   removeEditorPerson,
   removeEditorPosition,
   saveEditorPosition,
+  setEditorPositionKind,
   setEditorBlockPosition,
   updateEditorBlock,
   updateEditorPerson,
@@ -41,6 +45,8 @@ import {
 import "./bcsData.css";
 
 interface Props {
+  battalionHeading?: string;
+  onBattalionHeadingChange?: (value: string) => void;
   flightPlanByBlock?: FlightPlanByBlock;
   onFlightPlanChange?: (id: string, value: CrewFlightData) => void;
   data: BcsEditorData;
@@ -57,7 +63,7 @@ interface Props {
   onAddBlock: (kind: BlockKind) => void;
 }
 
-type DataTab = "people" | "blocks" | "positions";
+type DataTab = "people" | "blocks" | "positions" | "settings";
 interface PersonEditor {
   source: { blockId: string; index: number } | null;
   blockId: string;
@@ -119,7 +125,29 @@ function SummaryTable({ title, rows }: { title: string; rows: Array<[string, num
   return <section className="bcs-data-summary-card"><h3>{title}</h3><table><tbody>{rows.map(([label, count]) => <tr key={label}><th scope="row">{label}</th><td>{count}</td></tr>)}</tbody></table></section>;
 }
 
-export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange, structureType, summary, onChange, onError, onAddBlock, flightPlanByBlock = {}, onFlightPlanChange }: Props) {
+/** The position card is the canonical editor for facts reused by reports. */
+export function BcsPositionFields({ value, onChange }: { value: BcsPosition; onChange: (position: BcsPosition) => void }) {
+  return <div className="bcs-data-form-grid">
+    <label className="bcs-data-field"><span>Тип</span><CustomSelect portal ariaLabel="Тип позиції" value={isEditorKsp(value) ? "ksp" : "position"} options={[{ value: "position", label: "Позиція" }, { value: "ksp", label: "КСП" }]} onChange={(type) => onChange(setEditorPositionKind(value, type === "ksp"))} /></label>
+    <label className="bcs-data-field"><span>Назва позиції</span><input aria-label="Назва позиції" value={value.name} onChange={(event) => onChange({ ...value, name: event.target.value })} /></label>
+    <label className="bcs-data-field"><span>БРО</span><input aria-label="БРО позиції" value={value.bro} onChange={(event) => onChange({ ...value, bro: event.target.value })} /></label>
+    <label className="bcs-data-field"><span>Сектор роботи</span><input aria-label="Сектор роботи позиції" value={value.workSector} onChange={(event) => onChange({ ...value, workSector: event.target.value })} /></label>
+    <label className="bcs-data-field"><span>Координати MGRS</span><input aria-label="Координати позиції MGRS" value={value.mgrs ?? ""} onChange={(event) => onChange({ ...value, mgrs: event.target.value })} /></label>
+    <label className="bcs-data-field"><span>Населений пункт / район</span><input aria-label="Населений пункт або район позиції" value={value.locality ?? ""} onChange={(event) => onChange({ ...value, locality: event.target.value })} /></label>
+    <label className="bcs-data-field bcs-data-wide"><span>Розташування / околиці</span><input aria-label="Розташування або околиці позиції" value={value.outskirts ?? ""} onChange={(event) => onChange({ ...value, outskirts: event.target.value })} /></label>
+    <label className="bcs-data-field bcs-data-wide bcs-data-position-bro-check"><input aria-label="Позиція в БРО" type="checkbox" checked={editorPositionInBro(value)} onChange={(event) => onChange({ ...value, inBro: event.target.checked })} /><span>В БРО</span></label>
+    {editorPositionInBro(value) && <>
+      <label className="bcs-data-field"><span>Формулювання меж БРО</span><CustomSelect portal ariaLabel="Формулювання меж БРО" value={value.broScope ?? "bro"} options={[{ value: "bro", label: "В межах БРО підрозділу" }, { value: "broStrip", label: "В межах смуги БРО" }]} onChange={(broScope) => onChange({ ...value, broScope })} /></label>
+      <label className="bcs-data-field"><span>Підрозділ БРО</span><input aria-label="Підрозділ БРО позиції" placeholder="Наприклад: 2 БТГр 999 обр ТрО" value={value.broUnit ?? ""} onChange={(event) => onChange({ ...value, broUnit: event.target.value, broScope: value.broScope ?? "bro" })} /></label>
+      <label className="bcs-data-field"><span>Підрозділ смуги відповідальності (за наявності)</span><input aria-label="Підрозділ смуги відповідальності" placeholder="Наприклад: 770 обр ТрО" value={value.responsibilityUnit ?? ""} onChange={(event) => onChange({ ...value, responsibilityUnit: event.target.value })} /></label>
+      <label className="bcs-data-field"><span>Підрозділ оперативної взаємодії</span><input aria-label="Підрозділ оперативної взаємодії" placeholder="Наприклад: 999 обр ТрО" value={value.interactionUnit ?? ""} onChange={(event) => onChange({ ...value, interactionUnit: event.target.value })} /></label>
+      <p className="bcs-data-form-note bcs-data-wide">Це окремі реквізити: назва сектору роботи не підміняє підрозділ БРО чи оперативної взаємодії. Вони використовуються в пункті 2.2 ПБД.</p>
+    </>}
+    {isEditorKsp(value) && value.inBro === undefined && <p className="bcs-data-form-note bcs-data-wide">КСП за замовчуванням входить у БРО. За потреби цю позначку можна зняти.</p>}
+  </div>;
+}
+
+export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange, structureType, summary, onChange, onError, onAddBlock, flightPlanByBlock = {}, onFlightPlanChange, battalionHeading = DEFAULT_BATTALION_HEADING, onBattalionHeadingChange }: Props) {
   const [tab, setTab] = useState<DataTab>("people");
   const [query, setQuery] = useState("");
   const [blockFilter, setBlockFilter] = useState("");
@@ -147,7 +175,7 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
     (!kindFilter || block.kind === kindFilter)
     && textMatches(query, block.name, kindLabel(block.kind), block.positionName, block.uavName, block.uavType, block.status),
   );
-  const visiblePositions = data.positions.filter((position) => textMatches(query, position.name, position.bro, position.workSector));
+  const visiblePositions = data.positions.filter((position) => textMatches(query, position.name, position.bro, position.workSector, position.mgrs ?? "", position.locality ?? "", position.outskirts ?? "", isEditorKsp(position) ? "КСП" : "Позиція"));
   const quickKinds = quickBlockTypesForStructure(structureType).map((item) => ({
     value: item.value,
     label: item.label,
@@ -171,15 +199,16 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
     const editor = personEditor;
     if (!data.blocks.some((block) => block.id === editor.blockId)) { onError("Оберіть підрозділ для військовослужбовця."); return; }
     const saved = apply(() => {
+      const person = editor.person;
       if (editor.source) {
-        let next = updateEditorPerson(data, editor.source.blockId, editor.source.index, editor.person);
+        let next = updateEditorPerson(data, editor.source.blockId, editor.source.index, person);
         if (editor.source.blockId !== editor.blockId) next = moveEditorPerson(next, editor.source.blockId, editor.source.index, editor.blockId);
         return next;
       }
       const block = data.blocks.find((candidate) => candidate.id === editor.blockId)!;
       const emptyRow = personnel.find((row) => row.block.id === editor.blockId && !personHasAnyData(row.person));
       const index = emptyRow?.index ?? normalizedSlots(block.slots);
-      return updateEditorPerson(addEditorPerson(data, editor.blockId), editor.blockId, index, editor.person);
+      return updateEditorPerson(addEditorPerson(data, editor.blockId), editor.blockId, index, person);
     });
     if (saved) setPersonEditor(null);
   }
@@ -246,9 +275,12 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
         ["blocks", "Підрозділи", Building2, data.blocks.length],
         ["positions", "Позиції", MapPin, data.positions.length],
       ] as const).map(([value, label, Icon, count]) => <button key={value} type="button" className={tab === value ? "active" : ""} aria-current={tab === value ? "page" : undefined} onClick={() => changeTab(value)}><Icon size={17} aria-hidden="true" /><span>{label}</span><span className="bcs-data-tab-count">{count}</span></button>)}
+      <button type="button" className={tab === "settings" ? "active" : ""} aria-current={tab === "settings" ? "page" : undefined} onClick={() => changeTab("settings")}><Settings size={17} aria-hidden="true" /><span>Параметри</span></button>
     </nav>
 
-    <div className="bcs-data-toolbar">
+    {tab === "settings" && <section className="bcs-data-settings" aria-label="Параметри БЧС"><label className="bcs-data-field"><span>Старший підрозділ у заголовку БЧС</span><input aria-label="Старший підрозділ у заголовку БЧС" maxLength={500} value={battalionHeading} onChange={(event) => onBattalionHeadingChange?.(event.target.value)} disabled={!onBattalionHeadingChange} /></label></section>}
+
+    {tab !== "settings" && <div className="bcs-data-toolbar">
       <label className="bcs-data-search"><Search size={17} aria-hidden="true" /><input aria-label="Пошук у даних БЧС" placeholder={tab === "people" ? "ПІБ, підрозділ, посада…" : tab === "blocks" ? "Назва, тип, позиція…" : "Позиція, БРО, сектор…"} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       {tab === "people" && <>
         <div className="bcs-data-filter"><CustomSelect portal ariaLabel="Фільтр за підрозділом" value={blockFilter} options={[{ value: "", label: "Усі підрозділи" }, ...blockOptions]} onChange={setBlockFilter} /></div>
@@ -259,7 +291,7 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
       {tab === "people" && <button type="button" className="bcs-data-button bcs-data-button-primary" disabled={!data.blocks.length} onClick={() => setPersonEditor({ source: null, blockId: blockFilter || data.blocks[0]?.id || "", person: emptyPerson(blockFilter || data.blocks[0]?.id || "") })}><Plus size={17} />Додати людину</button>}
       {tab === "blocks" && <div className="bcs-data-add-block"><CustomSelect portal ariaLabel="Тип нового підрозділу" value={addKind} options={quickKinds} onChange={setAddKind} /><button type="button" className="bcs-data-button bcs-data-button-primary" disabled={quickKinds.find((item) => item.value === addKind)?.disabled ?? true} onClick={() => onAddBlock(addKind)}><Plus size={17} />Додати</button></div>}
       {tab === "positions" && <button type="button" className="bcs-data-button bcs-data-button-primary" onClick={() => setPositionEditor(createEditorPosition())}><Plus size={17} />Додати позицію</button>}
-    </div>
+    </div>}
 
     {tab === "people" && <>
       <div className="bcs-data-personnel-count"><span>Заповнено: <strong>{filledPersonnel}</strong> з {personnel.length}</span>{filledPersonnel < personnel.length && <span className="bcs-data-incomplete">Потрібно доповнити: {personnel.length - filledPersonnel}</span>}</div>
@@ -283,12 +315,12 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
       {visibleBlocks.length === 0 && <tr><td colSpan={9} className="bcs-data-no-results">{data.blocks.length ? "Нічого не знайдено" : "Додайте підрозділ"}</td></tr>}
     </tbody></table></div>}
 
-    {tab === "positions" && <div className="bcs-data-table-scroll"><table className="bcs-data-table bcs-data-positions-table"><thead><tr><th scope="col">Назва позиції</th><th scope="col">БРО</th><th scope="col">Сектор роботи</th><th scope="col">Пов’язані підрозділи</th><th scope="col">Дії</th></tr></thead><tbody>
+    {tab === "positions" && <div className="bcs-data-table-scroll"><table className="bcs-data-table bcs-data-positions-table"><thead><tr><th scope="col">Назва позиції</th><th scope="col">БРО</th><th scope="col">Сектор роботи</th><th scope="col">Місце / координати</th><th scope="col">В БРО</th><th scope="col">Пов’язані підрозділи</th><th scope="col">Дії</th></tr></thead><tbody>
       {visiblePositions.map((position) => {
         const linked = positionLinks(position.id);
-        return <tr key={position.id}><td>{valueOrDash(position.name)}</td><td>{valueOrDash(position.bro)}</td><td>{valueOrDash(position.workSector)}</td><td>{linked.length ? <>{linked.map((block) => block.name).join(", ")}<small>Підрозділів: {linked.length}</small></> : <span className="bcs-data-empty">Без підрозділів</span>}</td><td><div className="bcs-data-row-actions"><button type="button" className="bcs-data-icon-button" aria-label={`Редагувати позицію ${position.name}`} onClick={() => setPositionEditor({ ...position })}><Pencil size={17} /></button><button type="button" className="bcs-data-icon-button bcs-data-delete" aria-label={`Видалити позицію ${position.name}`} onClick={() => setConfirmation({ title: "Видалити позицію?", text: `Позицію «${position.name || "Без назви"}» буде видалено.${linked.length ? ` Зв’язок із підрозділами (${linked.length}) буде знято. Підрозділи та люди залишаться.` : ""}`, confirm: () => apply(() => removeEditorPosition(data, position.id)) })}><Trash2 size={17} /></button></div></td></tr>;
+        return <tr key={position.id}><td>{valueOrDash(position.name)}{isEditorKsp(position) && <small>КСП</small>}</td><td>{valueOrDash(position.bro)}</td><td>{valueOrDash(position.workSector)}</td><td>{valueOrDash(position.locality ?? "")}<small>{position.mgrs || "Координати не вказано"}</small></td><td>{editorPositionInBro(position) ? "Так" : "Ні"}</td><td>{linked.length ? <>{linked.map((block) => block.name).join(", ")}<small>Підрозділів: {linked.length}</small></> : <span className="bcs-data-empty">Без підрозділів</span>}</td><td><div className="bcs-data-row-actions"><button type="button" className="bcs-data-icon-button" aria-label={`Редагувати позицію ${position.name}`} onClick={() => setPositionEditor({ ...position })}><Pencil size={17} /></button><button type="button" className="bcs-data-icon-button bcs-data-delete" aria-label={`Видалити позицію ${position.name}`} onClick={() => setConfirmation({ title: "Видалити позицію?", text: `Позицію «${position.name || "Без назви"}» буде видалено.${linked.length ? ` Зв’язок із підрозділами (${linked.length}) буде знято. Підрозділи та люди залишаться.` : ""}`, confirm: () => apply(() => removeEditorPosition(data, position.id)) })}><Trash2 size={17} /></button></div></td></tr>;
       })}
-      {visiblePositions.length === 0 && <tr><td colSpan={5} className="bcs-data-no-results">{data.positions.length ? "Нічого не знайдено" : "Додайте позицію. Пов’язати її з підрозділом можна під час редагування підрозділу."}</td></tr>}
+      {visiblePositions.length === 0 && <tr><td colSpan={7} className="bcs-data-no-results">{data.positions.length ? "Нічого не знайдено" : "Додайте позицію. Пов’язати її з підрозділом можна під час редагування підрозділу."}</td></tr>}
     </tbody></table></div>}
 
     {personEditor && <Modal title={personEditor.source ? "Військовослужбовець" : "Додати військовослужбовця"} onClose={() => setPersonEditor(null)} onSubmit={savePerson}>
@@ -332,12 +364,8 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
       {blockEditor.positionId && positionsById.get(blockEditor.positionId) && <p className="bcs-data-form-note">БРО: {blockEditor.block.bro || "—"}. Сектор роботи: {blockEditor.block.workSector || "—"}.</p>}
     </Modal>}
 
-    {positionEditor && <Modal title={data.positions.some((position) => position.id === positionEditor.id) ? "Позиція" : "Додати позицію"} onClose={() => setPositionEditor(null)} onSubmit={savePosition}>
-      <div className="bcs-data-form-grid">
-        <label className="bcs-data-field bcs-data-wide"><span>Назва позиції</span><input value={positionEditor.name} onChange={(event) => setPositionEditor({ ...positionEditor, name: event.target.value })} /></label>
-        <label className="bcs-data-field"><span>БРО</span><input value={positionEditor.bro} onChange={(event) => setPositionEditor({ ...positionEditor, bro: event.target.value })} /></label>
-        <label className="bcs-data-field"><span>Сектор роботи</span><input value={positionEditor.workSector} onChange={(event) => setPositionEditor({ ...positionEditor, workSector: event.target.value })} /></label>
-      </div>
+    {positionEditor && <Modal className="bcs-data-position-dialog" title={data.positions.some((position) => position.id === positionEditor.id) ? "Позиція" : "Додати позицію"} onClose={() => setPositionEditor(null)} onSubmit={savePosition}>
+      <BcsPositionFields value={positionEditor} onChange={setPositionEditor} />
       {positionLinks(positionEditor.id).length > 0 && <p className="bcs-data-form-note">Зміни з’являться у всіх пов’язаних підрозділах: {positionLinks(positionEditor.id).map((block) => block.name).join(", ")}.</p>}
     </Modal>}
 

@@ -19,3 +19,14 @@ export function registerWorkspaceFlush(flush: () => Promise<void>): () => void {
 export async function flushWorkspaceSaves(): Promise<void> {
   await Promise.all([...flushers].map((flush) => flush()));
 }
+
+/** Capture writers before unmounting. Drain even failed peers completely so
+ * no detached writer can finish after an import or a fresh editor generation. */
+export function captureWorkspaceSaves(): () => Promise<void> {
+  const captured = [...flushers];
+  return async () => {
+    const results = await Promise.allSettled(captured.map((flush) => Promise.resolve().then(flush)));
+    const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (failed) throw failed.reason;
+  };
+}

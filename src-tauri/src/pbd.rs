@@ -404,10 +404,21 @@ fn block_paragraph(
         Some("continuation") => Some("<w:ind w:left=\"709\"/>"),
         _ => None,
     };
-    let properties = indent.map_or_else(
+    let mut properties = indent.map_or_else(
         || marker_properties.to_string(),
         |value| replace_or_append_xml_element(marker_properties, "w:ind", value),
     );
+    // Keep a generated BRO/sector caption with its first crew paragraph, but do
+    // not chain participant rows or unrelated bold narrative across pages.
+    let contextual_heading = line.bold
+        && matches!(line.kind.as_deref(), None | Some("paragraph"))
+        && (line.text.starts_with("У межах БРО ")
+            || line.text.starts_with("У межах смуги оборони "))
+        && line.text.ends_with(':')
+        && !line.text.contains(['\n', '\r']);
+    if contextual_heading {
+        properties = replace_or_append_xml_element(&properties, "w:keepNext", "<w:keepNext/>");
+    }
     let runs = if line.runs.is_empty() {
         block_run(&line.text, line.bold, run_properties)
     } else {
@@ -492,7 +503,57 @@ fn apply_replacements(
     Ok(result)
 }
 
+fn with_planning_recipient(xml: &str) -> Result<String, String> {
+    const PREVIOUS: &str = "(через групу бойового управління штабу)";
+    const CURRENT: &str = "(через групу планування штабу)";
+    let mut replacements = Vec::new();
+    for paragraph_range in xml_element_ranges(xml, "w:p") {
+        let paragraph = &xml[paragraph_range.clone()];
+        let mut text = String::new();
+        let mut nodes = Vec::new();
+        for range in xml_element_ranges(paragraph, "w:t") {
+            let element = &paragraph[range.clone()];
+            let Some(opening_end) = element.find('>') else {
+                continue;
+            };
+            let Some(closing_start) = element.rfind("</w:t>") else {
+                continue;
+            };
+            let content = range.start + opening_end + 1..range.start + closing_start;
+            let start = text.len();
+            text.push_str(&paragraph[content.clone()]);
+            nodes.push((start..text.len(), content));
+        }
+        // Only the template's recipient paragraph is amended. Inserted user
+        // text and other paragraphs must retain their literal contents.
+        if !text.contains("{{recipient}}") {
+            continue;
+        }
+        for (start, _) in text.match_indices(PREVIOUS) {
+            let end = start + PREVIOUS.len();
+            for (logical, content) in &nodes {
+                let from = start.max(logical.start);
+                let to = end.min(logical.end);
+                if from >= to {
+                    continue;
+                }
+                let range = paragraph_range.start + content.start + from - logical.start
+                    ..paragraph_range.start + content.start + to - logical.start;
+                let replacement = if from == start {
+                    escape(CURRENT)
+                } else {
+                    String::new()
+                };
+                replacements.push((range, replacement));
+            }
+        }
+    }
+    apply_replacements(xml, replacements)
+}
+
 fn document_xml(mut xml: String, document: &PbdDocument) -> Result<String, String> {
+    // Amend only generated XML, preserving the checked-in layout source.
+    xml = with_planning_recipient(&xml)?;
     stabilize_equipment_section(&mut xml)?;
     stabilize_signer_layout(&mut xml)?;
     let mut replacements = Vec::<(Range<usize>, String)>::new();
@@ -556,9 +617,81 @@ fn document_xml(mut xml: String, document: &PbdDocument) -> Result<String, Strin
     apply_replacements(&xml, replacements)
 }
 
-pub fn render_document(document: PbdDocument) -> Result<Vec<u8>, String> {
+fn word_attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = &element[element.find(char::is_whitespace)?..];
+    loop {
+        rest = rest.trim_start();
+        let end = rest.find(|c: char| c.is_whitespace() || c == '=')?;
+        let attribute = &rest[..end];
+        rest = rest[end..].trim_start().strip_prefix('=')?.trim_start();
+        let quote = rest.chars().next()?;
+        if !matches!(quote, '\'' | '"') {
+            return None;
+        }
+        rest = &rest[1..];
+        let end = rest.find(quote)?;
+        if attribute == name {
+            return Some(&rest[..end]);
+        }
+        rest = &rest[end + 1..];
+    }
+}
+
+/// Remove only editorial yellow marks. Do not serialize/reformat the XML:
+/// headers, field codes, colors, other shading and all surrounding bytes stay intact.
+fn without_yellow_marking(xml: &str) -> String {
+    let mut ranges = Vec::new();
+    for (tag, attribute, yellow) in [
+        ("w:highlight", "w:val", "yellow"),
+        ("w:shd", "w:fill", "FFFF00"),
+    ] {
+        let opening = format!("<{tag}");
+        for (start, _) in xml.match_indices(&opening) {
+            let after_name = start + opening.len();
+            if !xml[after_name..].starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
+                continue;
+            }
+            let Some(opening_end) = xml[after_name..]
+                .find('>')
+                .map(|offset| after_name + offset + 1)
+            else {
+                continue;
+            };
+            let element = &xml[start..opening_end];
+            if !word_attribute(element, attribute)
+                .is_some_and(|value| value.eq_ignore_ascii_case(yellow))
+            {
+                continue;
+            }
+            let end = if element.trim_end_matches('>').trim_end().ends_with('/') {
+                opening_end
+            } else {
+                let closing = format!("</{tag}>");
+                let Some(offset) = xml[opening_end..].find(&closing) else {
+                    continue;
+                };
+                opening_end + offset + closing.len()
+            };
+            ranges.push(start..end);
+        }
+    }
+    ranges.sort_unstable_by_key(|range| range.start);
+    let mut result = String::with_capacity(xml.len());
+    let mut cursor = 0;
+    for range in ranges {
+        if range.start < cursor {
+            continue;
+        }
+        result.push_str(&xml[cursor..range.start]);
+        cursor = range.end;
+    }
+    result.push_str(&xml[cursor..]);
+    result
+}
+
+fn render_template(template: &[u8], document: PbdDocument) -> Result<Vec<u8>, String> {
     let mut source =
-        ZipArchive::new(Cursor::new(TEMPLATE)).map_err(|_| "Пошкоджений вбудований шаблон ПБД.")?;
+        ZipArchive::new(Cursor::new(template)).map_err(|_| "Пошкоджений вбудований шаблон ПБД.")?;
     let mut body = String::new();
     source
         .by_name("word/document.xml")
@@ -570,7 +703,7 @@ pub fn render_document(document: PbdDocument) -> Result<Vec<u8>, String> {
         .map(|(_, key)| key)
         .collect();
     validate_document(&document, &keys)?;
-    let rendered = document_xml(body, &document)?;
+    let rendered = without_yellow_marking(&document_xml(body, &document)?);
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..source.len() {
         let mut entry = source
@@ -596,6 +729,11 @@ pub fn render_document(document: PbdDocument) -> Result<Vec<u8>, String> {
             entry
                 .read_to_end(&mut bytes)
                 .map_err(|_| "Не вдалося прочитати частину шаблону ПБД.")?;
+            if name.starts_with("word/") && name.ends_with(".xml") {
+                let xml = String::from_utf8(bytes)
+                    .map_err(|_| "Не вдалося прочитати XML-частину шаблону ПБД.")?;
+                bytes = without_yellow_marking(&xml).into_bytes();
+            }
             writer
                 .write_all(&bytes)
                 .map_err(|_| "Не вдалося сформувати ПБД.")?;
@@ -605,6 +743,10 @@ pub fn render_document(document: PbdDocument) -> Result<Vec<u8>, String> {
         .finish()
         .map(|file| file.into_inner())
         .map_err(|_| "Не вдалося завершити ПБД.".into())
+}
+
+pub fn render_document(document: PbdDocument) -> Result<Vec<u8>, String> {
+    render_template(TEMPLATE, document)
 }
 
 fn validate_output(path: &Path) -> Result<(), String> {

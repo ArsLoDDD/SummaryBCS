@@ -2,6 +2,9 @@ import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
 import type { CrewDocument } from "./crewRegister";
 import type { PersonInput } from "./structure";
 import type { CrewFlightData, FlightPlanByBlock } from "./flightPlan";
+import type { PbdReferenceCompletion, PbdReferenceState, PbdReferenceEdit, PbdReferenceEditResult } from "./pbdReferences";
+import type { BcsPaymentSnapshot } from "./paymentSources";
+import type { PaymentBcsLiveSource } from "./paymentBcsLive";
 
 export interface SharedEditorBridge {
   unitName: string;
@@ -10,6 +13,13 @@ export interface SharedEditorBridge {
   commanderByBlock: Record<string, string>;
   flightPlanByBlock?: FlightPlanByBlock;
   setCrewFlightData?: (blockId: string, patch: Partial<CrewFlightData>) => void;
+  completePbdReferences?: (request: PbdReferenceCompletion) => PbdReferenceState;
+  editPbdReferences?: (request: PbdReferenceEdit) => PbdReferenceEditResult;
+  paymentSnapshot?: BcsPaymentSnapshot;
+  paymentLiveSource?: PaymentBcsLiveSource;
+  /** Committed current roster only; never a dated attendance source. */
+  paymentRosterData?: BcsEditorData;
+  capturePaymentSnapshot?: () => BcsPaymentSnapshot;
   ready: boolean;
   blocked: boolean;
   busy: boolean;

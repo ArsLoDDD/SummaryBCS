@@ -1,0 +1,16 @@
+.app-toast-viewport { position: fixed; inset: auto 20px 20px auto; z-index: 10000; width: min(440px, calc(100vw - 32px)); pointer-events: none; }
+.app-toast { display: flex; align-items: flex-start; gap: 10px; max-height: min(300px, 45vh); overflow: auto; padding: 14px 16px; border: 1px solid #d9dde3; border-left: 4px solid #64748b; border-radius: 8px; background: #fff; box-shadow: 0 6px 24px rgb(15 23 42 / .14); color: #1f2937; font-size: 14px; line-height: 1.5; pointer-events: auto; user-select: text; animation: app-toast-enter .16s ease-out; }
+.app-toast > svg { flex: 0 0 auto; margin-top: 2px; }
+.app-toast > div { min-width: 0; }
+.app-toast p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.app-toast-success { border-left-color: #16804a; }
+.app-toast-success > svg { color: #16804a; }
+.app-toast-error { border-left-color: #c23d38; }
+.app-toast-error > svg { color: #c23d38; }
+.app-toast-warning { border-left-color: #a87012; }
+.app-toast-warning > svg { color: #a87012; }
+.app-toast-info { border-left-color: #3869ab; }
+.app-toast-info > svg { color: #3869ab; }
+@keyframes app-toast-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 600px) { .app-toast-viewport { right: 16px; bottom: 16px; } }
+@media (prefers-reduced-motion: reduce) { .app-toast { animation: none; } }

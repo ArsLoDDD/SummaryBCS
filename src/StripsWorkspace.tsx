@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { TransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
@@ -106,7 +107,7 @@ function validationCountLabel(count: number): string {
 }
 
 function Notification({ kind, children }: { kind: "error" | "success"; children: ReactNode }) {
-  return <div className={`message ${kind}`} role={kind === "error" ? "alert" : "status"}>{children}</div>;
+  return <TransientNotification kind={kind}>{children}</TransientNotification>;
 }
 
 type ReasonTarget =
