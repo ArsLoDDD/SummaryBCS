@@ -5,6 +5,7 @@ mod draft;
 mod editor_import;
 mod flight_plan;
 mod generator;
+mod pbd;
 mod report_history;
 mod strips;
 mod xlsx;
@@ -33,6 +34,16 @@ fn compare_bcs_files(request: ComparisonRequest) -> Result<ComparisonResult, Str
 #[tauri::command]
 fn export_flight_plan(request: flight_plan::FlightPlanRequest) -> Result<String, String> {
     flight_plan::export(request)
+}
+
+#[tauri::command]
+fn pbd_render_document(document: pbd::PbdDocument) -> Result<Vec<u8>, String> {
+    pbd::render_document(document)
+}
+
+#[tauri::command]
+fn pbd_export_document(document: pbd::PbdDocument, output_path: String) -> Result<String, String> {
+    pbd::export_document(document, output_path)
 }
 
 #[tauri::command]
@@ -157,6 +168,8 @@ pub fn run() {
             import_bcs_files,
             export_summary,
             export_flight_plan,
+            pbd_render_document,
+            pbd_export_document,
             flight_import_document,
             flight_preview_documents,
             flight_merge_documents,

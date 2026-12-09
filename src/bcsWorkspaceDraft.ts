@@ -1,5 +1,5 @@
 import { editorPersonnelRows, normalizeEditorData, type BcsEditorData, type BcsPosition } from "./bcsEditorData";
-import { crewFlightData, FLIGHT_DATA_LABELS, LEGACY_FLIGHT_STRING_FIELDS, type FlightPlanByBlock } from "./flightPlan";
+import { crewFlightData, FLIGHT_DATA_LABELS, LEGACY_FLIGHT_STRING_FIELDS, validFlightAircraftList, type FlightPlanByBlock } from "./flightPlan";
 import { FLIGHT_WEATHER_FIELDS } from "./flightWeather";
 import {
   BLOCK_TYPES, CREW_STATUSES, STRUCTURE_TYPES, UAV_TYPES, defaultBlockName,
@@ -123,6 +123,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
         || Object.keys(FLIGHT_DATA_LABELS).some((key) => flight[key] !== undefined && typeof flight[key] !== "string")) return null;
       if (["routePoints", "areaPoints"].some((key) => flight[key] !== undefined
         && (!Array.isArray(flight[key]) || flight[key].some((point: unknown) => typeof point !== "string")))) return null;
+      if (flight.aircraft !== undefined && !validFlightAircraftList(flight.aircraft)) return null;
       if (flight.weatherValues !== undefined) {
         const weather = record(flight.weatherValues);
         if (!weather || FLIGHT_WEATHER_FIELDS.some(({ key }) => typeof weather[key] !== "string")) return null;

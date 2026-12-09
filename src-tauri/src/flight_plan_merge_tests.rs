@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn multiple_aircraft_and_serials_keep_their_text_and_expand_the_excel_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("many-aircraft.xlsx");
+    let aircraft = "ПУПКА AIR (ніч): 2EA59613; 2EA59612; 2EA61537; 2EA61536; 2EA61871.\nПУПКА AIR (день): 2EA57918; 2EA57923; 2EA57922; 2EA57910.";
+    let mut request = plan(&path, "ТЕСТОВА РОТА", "A", "2026-12-08");
+    request.rows[0].cells[2] = aircraft.into();
+    export(request).unwrap();
+    let document = import_document(path.to_string_lossy().into_owned()).unwrap();
+    assert_eq!(document.rows[0].cells[2], aircraft);
+    assert_eq!(document.rows[0].cells.len(), 14);
+    assert_eq!(document.rows[0].cells[12], "06:00");
+    assert_eq!(document.rows[0].cells[13], "18:00");
+    let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let height = xml
+        .split("<row r=\"3\" ht=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    assert!(
+        height >= 140,
+        "wrapped aircraft text must not be clipped: {height}"
+    );
+    assert_eq!(wrapped_line_count(&"x".repeat(44), 22), 2);
+    assert_eq!(wrapped_line_count("короткий\nтекст", 22), 2);
+}
+
+#[test]
 fn excel_time_seconds_do_not_shift_the_displayed_minute_or_date() {
     assert_eq!(source_time("0.9998263888888889").unwrap(), "23:59");
     assert_eq!(source_time("0.2083333333333333").unwrap(), "05:00");

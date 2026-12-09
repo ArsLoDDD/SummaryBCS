@@ -27,6 +27,7 @@ fn safe_variant(variant: &str) -> Result<&str, String> {
         | "strips"
         | "strips-registry"
         | "crew-register-editor"
+        | "pbd-editor"
         | "history-bcs"
         | "history-crew-register" => Ok(variant),
         _ => Err("Невідомий тип чернетки.".into()),
@@ -373,6 +374,7 @@ mod tests {
             "strips",
             "strips-registry",
             "crew-register-editor",
+            "pbd-editor",
             "history-bcs",
             "history-crew-register",
         ];
@@ -405,6 +407,7 @@ mod tests {
         let payload = serde_json::json!({"version":1,"reportDate":"2026-12-08","unitName":"Тестовий підрозділ","rows":[{"id":"a","unit":"Тестовий підрозділ","aircraft":"Борт 001","crew":"Тестовий екіпаж","commander":"ПРИКЛАД Іван","members":"ПРИКЛАД Іван\nТЕСТОВИЙ Петро"}]}).to_string();
         for variant in [
             "crew-register-editor",
+            "pbd-editor",
             "history-bcs",
             "history-crew-register",
         ] {

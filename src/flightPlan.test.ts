@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { crewFlightData, flightPlanIssues, projectFlightPlan, type CrewFlightData } from "./flightPlan";
+import { crewFlightData, flightPlanIssues, projectFlightPlan, FLIGHT_TASKS, type CrewFlightData } from "./flightPlan";
 import { createBlock, emptyPerson, personHasAnyData, personKey } from "./structure";
 import { normalizeEditorData, updateEditorPerson } from "./bcsEditorData";
 import { restoreWorkspaceDraft } from "./bcsWorkspaceDraft";
@@ -13,6 +13,80 @@ function source(): FlightSource {
   return { unitName: "1 РУБАК", reportDate: "2026-12-09", data, commanderByBlock: { a: personKey("a", 0), b: personKey("b", 0) }, flightPlanByBlock: { a: flight, b: { ...flight, included: false } } };
 }
 describe("shared flight plan", () => {
+  it("formats optional multiple aircraft with literal names and serial numbers without changing the other columns or BCS", () => {
+    const value = source();
+    const baseline = projectFlightPlan(value).rows[0].cells;
+    const dataBefore = JSON.stringify(value.data);
+    value.flightPlanByBlock!.a.aircraft = [
+      { id: "night", name: "ПУПКА AIR (ніч)", serialNumbers: ["2EA59613", "2EA59612"] },
+      { id: "day", name: "ПУПКА AIR (день)", serialNumbers: ["2EA57918", "2EA57923"] },
+    ];
+    value.flightPlanByBlock!.a.dayUavCount = "7";
+    value.flightPlanByBlock!.a.nightUavCount = "4";
+    const row = projectFlightPlan(value).rows[0].cells;
+    expect(row[2]).toBe("ПУПКА AIR (ніч): 2EA59613; 2EA59612.\nПУПКА AIR (день): 2EA57918; 2EA57923.");
+    expect(row).toHaveLength(14);
+    expect(row.slice(3, 11)).toEqual(baseline.slice(3, 11));
+    expect(row.slice(12)).toEqual(baseline.slice(12));
+    expect(row[11]).toBe("БпЛА денні - 7 шт\nБпЛА нічні - 4 шт");
+    expect(JSON.stringify(value.data)).toBe(dataBefore);
+    expect(flightPlanIssues(value)).toEqual([]);
+  });
+  it("allows a single aircraft and optional serials, ignores untouched extra rows, and never revives a cleared list", () => {
+    const value = source();
+    const flight = value.flightPlanByBlock!.a;
+    expect(flight.aircraft).toBeUndefined();
+    expect(projectFlightPlan(value).rows[0].cells[2]).toBe("БПАК 001");
+    flight.aircraft = [{ id: "one", name: "My Custom БпАК (ніч)", serialNumbers: [] }, { id: "empty", name: "", serialNumbers: [""] }];
+    expect(projectFlightPlan(value).rows[0].cells[2]).toBe("My Custom БпАК (ніч)");
+    expect(flightPlanIssues(value)).toEqual([]);
+    flight.aircraft[0].serialNumbers = ["One-Serial"];
+    expect(projectFlightPlan(value).rows[0].cells[2]).toBe("My Custom БпАК (ніч): One-Serial.");
+    flight.aircraft[1].serialNumbers = ["SERIAL-WITHOUT-NAME"];
+    expect(flightPlanIssues(value)[0]).toContain("«A»");
+    expect(flightPlanIssues(value)[0]).toContain("назва БпАК 2");
+    flight.aircraft = [];
+    expect(projectFlightPlan(value).rows[0].cells[2]).toBe("");
+    expect(flightPlanIssues(value)[0]).toContain("назва БпАК");
+    expect(flight.boardNumber).toBe("001");
+    delete flight.aircraft;
+    expect(projectFlightPlan(value).rows[0].cells[2]).toBe("БПАК 001");
+  });
+  it("round-trips multiple aircraft and selection without modifying legacy drafts or their source values", () => {
+    const value = source();
+    const aircraft = [
+      { id: "night", name: "Модель (ніч)", serialNumbers: ["one", "two"] },
+      { id: "day", name: "Модель (день)", serialNumbers: [] },
+    ];
+    value.flightPlanByBlock!.a.aircraft = aircraft;
+    const payload = { version: 1, structureType: "company", authorizedStrength: 10, ...value, ...value.data };
+    const before = JSON.stringify(payload);
+    const restored = restoreWorkspaceDraft(JSON.parse(before))!;
+    expect(restored.draft.flightPlanByBlock!.a.aircraft).toEqual(aircraft);
+    expect(restored.draft.flightPlanByBlock!.b.included).toBe(false);
+    expect(restored.draft.flightPlanByBlock!.b.aircraft).toBeUndefined();
+    expect(restored.draft.flightPlanByBlock!.a.boardNumber).toBe("001");
+    expect(projectFlightPlan({ ...value, data: restored.data, flightPlanByBlock: restored.draft.flightPlanByBlock })).toEqual(projectFlightPlan(value));
+    expect(restoreWorkspaceDraft(JSON.parse(JSON.stringify(restored.draft)))!.draft.flightPlanByBlock).toEqual(restored.draft.flightPlanByBlock);
+    expect(JSON.stringify(payload)).toBe(before);
+    for (const malformed of [null, {}, [{ id: "x", name: "Модель", serialNumbers: "one" }], [{ id: "x", name: "Модель", serialNumbers: [1] }],
+      [{ id: "", name: "Модель", serialNumbers: [] }], [{ id: "x", name: 3, serialNumbers: [] }],
+      [{ id: "x", name: "A", serialNumbers: [] }, { id: "x", name: "B", serialNumbers: [] }]]) {
+      expect(restoreWorkspaceDraft({ ...payload, flightPlanByBlock: { a: { ...value.flightPlanByBlock!.a, aircraft: malformed } } })).toBeNull();
+    }
+    expect(JSON.stringify(payload)).toBe(before);
+    const copied = crewFlightData(value.flightPlanByBlock!.a);
+    copied.aircraft![0].serialNumbers.push("copy-only");
+    expect(aircraft[0].serialNumbers).toEqual(["one", "two"]);
+  });
+  it("offers destruction of enemy air targets with the standard task prefix only once", () => {
+    expect(FLIGHT_TASKS).toContain("Знищення ворожих повітряних цілей");
+    const value = source();
+    value.flightPlanByBlock!.a.task = "Знищення ворожих повітряних цілей";
+    expect(projectFlightPlan(value).rows[0].cells[10]).toBe("Бойове чергування, знищення ворожих повітряних цілей");
+    value.flightPlanByBlock!.a.task = "Бойове чергування, знищення ворожих повітряних цілей";
+    expect(projectFlightPlan(value).rows[0].cells[10]).toBe("Бойове чергування, знищення ворожих повітряних цілей");
+  });
   it("projects all fourteen original columns from canonical people and only included crews without mutating BCS", () => {
     const value = source(); const before = JSON.stringify(value);
     const result = projectFlightPlan(value);

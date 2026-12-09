@@ -11,7 +11,12 @@ export const FLIGHT_PLAN_HEADERS = [
   "Планований час початку завдання", "Планований час закінчення завдання",
 ] as const;
 export const FLIGHT_PLAN_WIDTHS = [7, 13.88, 28.33, 20.33, 17.67, 39.44, 46.44, 34.33, 32.44, 38.44, 28.67, 31.67, 17, 18.44];
-export const FLIGHT_TASKS = ["Розвідка противника та місцевості", "Ураження противника"];
+export const FLIGHT_TASKS = ["Розвідка противника та місцевості", "Ураження противника", "Знищення ворожих повітряних цілей"];
+export interface FlightAircraft {
+  id: string;
+  name: string;
+  serialNumbers: string[];
+}
 export interface CrewFlightData {
   included: boolean; boardNumber: string; responsibility: string; weather: string;
   route: string; altitudeFrom: string; altitudeTo: string; area: string;
@@ -23,9 +28,11 @@ export interface CrewFlightData {
   nightUavCount: string;
   vehicleModel: string;
   vehiclePlate: string;
+  /** Undefined retains the original single-aircraft fields; [] is an explicitly cleared list. */
+  aircraft?: FlightAircraft[];
 }
 export type FlightPlanByBlock = Record<string, CrewFlightData>;
-export type FlightStringField = Exclude<keyof CrewFlightData, "included" | "weatherValues" | "routePoints" | "areaPoints">;
+export type FlightStringField = Exclude<keyof CrewFlightData, "included" | "weatherValues" | "routePoints" | "areaPoints" | "aircraft">;
 export const LEGACY_FLIGHT_STRING_FIELDS = ["boardNumber", "responsibility", "weather", "route", "altitudeFrom", "altitudeTo", "area", "task", "support", "startTime", "endTime"] as const;
 export const FLIGHT_DATA_LABELS: Record<FlightStringField, string> = {
   boardNumber: "Номер борта / серійний номер", responsibility: "Смуга відповідальності / підпорядкування",
@@ -38,6 +45,22 @@ export const FLIGHT_DATA_LABELS: Record<FlightStringField, string> = {
 function pointList(points: string[] | undefined, legacy: string): string[] {
   const saved = Array.isArray(points) ? points.filter((point) => typeof point === "string").map((point) => point.trim()).filter(Boolean) : [];
   return saved.length ? saved : legacy.split(/[,;\n]+/u).map((point) => point.trim()).filter(Boolean);
+}
+export function validFlightAircraftList(value: unknown): value is FlightAircraft[] {
+  if (!Array.isArray(value)) return false;
+  const ids = new Set<string>();
+  return value.every((item: unknown) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const aircraft = item as Record<string, unknown>;
+    if (typeof aircraft.id !== "string" || !aircraft.id.trim() || ids.has(aircraft.id)
+      || typeof aircraft.name !== "string" || !Array.isArray(aircraft.serialNumbers)
+      || aircraft.serialNumbers.some((serial: unknown) => typeof serial !== "string")) return false;
+    ids.add(aircraft.id);
+    return true;
+  });
+}
+export function createFlightAircraft(name = "", serialNumbers: string[] = []): FlightAircraft {
+  return { id: crypto.randomUUID(), name, serialNumbers: [...serialNumbers] };
 }
 export function crewFlightData(value?: Partial<CrewFlightData>, working = true): CrewFlightData {
   const next: CrewFlightData = { included: working, boardNumber: "", responsibility: "", weather: "", route: "",
@@ -57,7 +80,23 @@ export function crewFlightData(value?: Partial<CrewFlightData>, working = true):
   }
   next.routePoints = pointList(value.routePoints, next.route);
   next.areaPoints = pointList(value.areaPoints, next.area);
+  if (value.aircraft !== undefined) {
+    // Persisted malformed lists are rejected by restoreWorkspaceDraft. An
+    // unexpected runtime shape must not silently revive the legacy aircraft.
+    next.aircraft = validFlightAircraftList(value.aircraft)
+      ? value.aircraft.map((item) => ({ ...item, serialNumbers: [...item.serialNumbers] })) : [];
+  }
   return next;
+}
+export function flightAircraftText(flight: CrewFlightData, legacyName: string): string {
+  if (flight.aircraft === undefined) {
+    return [legacyName.trim(), flight.boardNumber.trim()].filter(Boolean).join(" ").toLocaleUpperCase("uk-UA");
+  }
+  return flight.aircraft.filter((item) => item.name.trim() || item.serialNumbers.some((serial) => serial.trim()))
+    .map((item) => {
+      const serials = item.serialNumbers.map((serial) => serial.trim()).filter(Boolean);
+      return `${item.name.trim()}${serials.length ? `: ${serials.join("; ")}.` : ""}`;
+    }).join("\n");
 }
 export function flightRouteText(flight: CrewFlightData): string {
   return flight.routePoints.length ? flight.routePoints.join(", ") : flight.route.trim();
@@ -129,7 +168,7 @@ export function projectFlightPlan(source: FlightSource): FlightPlanDocument {
     ].filter(Boolean).join(" ");
     const commander = members.find((row) => row.key === source.commanderByBlock[block.id]);
     return [{ crewId: block.id, cells: ["", source.unitName.trim(),
-      [block.uavName.trim(), flight.boardNumber.trim()].filter(Boolean).join(" ").toLocaleUpperCase("uk-UA"),
+      flightAircraftText(flight, block.uavName),
       [block.name.trim().toLocaleUpperCase("uk-UA"), block.positionName.trim() ? `(${block.positionName.trim().toLocaleUpperCase("uk-UA")})` : ""].filter(Boolean).join("\n"),
       block.workSector.trim(), commander ? personText(commander) : "",
       members.map(personText).join("\n"), flightWeatherText(flight),
@@ -152,7 +191,10 @@ export function flightPlanIssues(source: FlightSource): string[] {
     const block = source.data.blocks.find((item) => item.id === row.crewId)!;
     const flight = crewFlightData(source.flightPlanByBlock?.[block.id]);
     const missing: string[] = [];
-    if (!block.uavName.trim()) missing.push("назва БпАК");
+    if (flight.aircraft === undefined ? !block.uavName.trim() : !flight.aircraft.some((item) => item.name.trim())) missing.push("назва БпАК");
+    flight.aircraft?.forEach((item, index) => {
+      if (!item.name.trim() && item.serialNumbers.some((serial) => serial.trim())) missing.push(`назва БпАК ${index + 1}`);
+    });
     if (!row.cells[5]) missing.push("командир екіпажу");
     if (!row.cells[6]) missing.push("склад екіпажу");
     const withoutCallsign = people.filter((person) => person.block.id === row.crewId && person.person.fullName.trim() && !person.person.callsign?.trim());

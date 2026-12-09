@@ -1,0 +1,278 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
+import { ChevronLeft, ChevronRight, Copy, Download, FileText, LoaderCircle, Minus, Plus, RefreshCw, Search, Settings2, Trash2, Users, X } from "lucide-react";
+import { EditorDialog } from "./EditorDialog";
+import { validCrewDate } from "./crewRegister";
+import type { SharedEditorBridge } from "./editorShared";
+import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
+import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
+import {
+  PBD_PARAMETER_FIELDS, PBD_SECTIONS, buildPbdDocument, createPbdEvent, createPbdShelling,
+  createPbdWorkspace, initialPbdDate, openPbdDate, pbdDisplayDate, pbdDocumentText,
+  pbdExportIssues, pbdFileName, pbdParticipants, pbdPeriod, restorePbdWorkspace,
+  shiftPbdDate, updatePbdDay, validatePbdDraftPayload, type PbdDay, type PbdEvent, type PbdField,
+  type PbdParticipant, type PbdWorkspaceState,
+} from "./pbdModel";
+import "./pbd.css";
+import "./crewRegister.css";
+
+const DRAFT_VARIANT = "pbd-editor";
+const ZOOM_STEPS = [50, 60, 70, 80, 90, 100, 110, 125];
+const nativeAvailable = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+const errorMessage = (error: unknown) => typeof error === "string" ? error : error instanceof Error ? error.message : "Не вдалося виконати дію.";
+
+/** A bad or unreadable draft must reject, never replace it with a fresh report. */
+export async function readPbdWorkspace(load: () => Promise<string | null>, unitName: string, date = initialPbdDate()): Promise<PbdWorkspaceState> {
+  const payload = await load();
+  return payload === null ? createPbdWorkspace(date, unitName) : restorePbdWorkspace(JSON.parse(payload));
+}
+
+export function filterPbdParticipants(people: readonly PbdParticipant[], query: string): PbdParticipant[] {
+  const terms = query.toLocaleLowerCase("uk").trim().split(/\s+/u).filter(Boolean);
+  return people.filter((person) => {
+    const text = [person.fullName, person.rank, person.position, person.callsign, person.unitName].join(" ").toLocaleLowerCase("uk");
+    return terms.every((term) => text.includes(term));
+  });
+}
+
+export function PbdFields({ fields, values, disabled, onChange }: {
+  fields: readonly PbdField[]; values: Record<string, string>; disabled: boolean;
+  onChange: (key: string, value: string) => void;
+}) {
+  return <div className="pbd-field-grid">{fields.map((field) => <label className={field.multiline ? "pbd-field pbd-field-wide" : "pbd-field"} key={field.key}>
+    <span>{field.label}{field.required && <span className="pbd-required" aria-label="обов’язково"> *</span>}</span>
+    {field.multiline ? <textarea aria-label={field.label} rows={3} value={values[field.key] ?? ""} disabled={disabled} onChange={(event) => onChange(field.key, event.target.value)} />
+      : <input aria-label={field.label} inputMode={field.numeric ? "numeric" : undefined} value={values[field.key] ?? ""} disabled={disabled} onChange={(event) => onChange(field.key, event.target.value)} />}
+  </label>)}</div>;
+}
+
+export default function PbdWorkspace({ source, onOpenData, active = true }: {
+  source: SharedEditorBridge | null; onOpenData: () => void; active?: boolean;
+}) {
+  const native = nativeAvailable();
+  const [workspace, setWorkspace] = useState(() => createPbdWorkspace(initialPbdDate(), source?.unitName ?? ""));
+  const [ready, setReady] = useState(!native);
+  const [loadBlocked, setLoadBlocked] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "error">("saved");
+  const [notice, setNotice] = useState<{ kind: "error" | "success"; text: string } | null>(null);
+  const [parametersOpen, setParametersOpen] = useState(false);
+  const [peopleEventId, setPeopleEventId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [deleteEventId, setDeleteEventId] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(80);
+  const [narrowView, setNarrowView] = useState<"document" | "editor">("document");
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const previewViewportRef = useRef<HTMLDivElement>(null);
+  const readPromise = useRef<Promise<PbdWorkspaceState> | null>(null);
+  const exportPromise = useRef<Promise<void> | null>(null);
+  const previewGeneration = useRef(0);
+  const saveGeneration = useRef(0);
+  const browserInitialized = useRef(Boolean(source?.ready));
+  const readyRef = useRef(ready);
+  const blockedRef = useRef(loadBlocked);
+  readyRef.current = ready;
+  blockedRef.current = loadBlocked;
+  const saveQueue = useMemo(() => new WorkspaceSaveQueue((payload) => invoke<void>("save_workspace_draft", {
+    variant: DRAFT_VARIANT, payload: validatePbdDraftPayload(payload),
+  })), []);
+  const payload = useMemo(() => JSON.stringify(workspace), [workspace]);
+  const latestPayload = useRef(payload);
+  latestPayload.current = payload;
+  const day = workspace.days[workspace.selectedDate];
+  const builtDocument = useMemo(() => buildPbdDocument(day), [day]);
+  const issues = useMemo(() => pbdExportIssues(day), [day]);
+  const period = pbdPeriod(workspace.selectedDate);
+  const participants = useMemo(() => source?.ready && !source.blocked ? pbdParticipants(source.data) : [], [source]);
+  const shownPeople = useMemo(() => filterPbdParticipants(participants, query), [participants, query]);
+  const peopleEvent = day.events.find((event) => event.id === peopleEventId);
+  const disabled = !ready || loadBlocked || exporting || Boolean(source?.busy);
+  const sourceUnitName = source?.unitName ?? "";
+
+  useEffect(() => {
+    if (!native) {
+      if (source?.ready && !browserInitialized.current) {
+        browserInitialized.current = true;
+        setWorkspace((current) => updatePbdDay(current, (report) => report.values.unit_short_name?.trim() ? report : {
+          ...report, values: { ...report.values, unit_short_name: sourceUnitName },
+        }));
+      }
+      return;
+    }
+    if (!source?.ready || readyRef.current) return;
+    let disposed = false;
+    if (!readPromise.current) readPromise.current = readPbdWorkspace(
+      () => invoke<string | null>("load_workspace_draft", { variant: DRAFT_VARIANT }), sourceUnitName,
+    );
+    void readPromise.current.then((restored) => {
+      if (disposed) return;
+      setWorkspace(restored);
+      setLoadBlocked(false);
+      setNotice(null);
+      setSaveStatus("saved");
+    }).catch((error: unknown) => {
+      if (disposed) return;
+      setLoadBlocked(true);
+      setNotice({ kind: "error", text: `${errorMessage(error)} Початкову чернетку ПБД не змінено. Повторіть завантаження.` });
+    }).finally(() => { if (!disposed) setReady(true); });
+    return () => { disposed = true; };
+  }, [native, source?.ready, sourceUnitName, loadAttempt]);
+
+  useEffect(() => {
+    if (!native || !ready || loadBlocked) return;
+    const generation = ++saveGeneration.current;
+    setSaveStatus("saving");
+    void saveQueue.enqueue(payload)
+      .then(() => { if (generation === saveGeneration.current) setSaveStatus("saved"); })
+      .catch((error: unknown) => {
+        if (generation !== saveGeneration.current) return;
+        setSaveStatus("error");
+        setNotice({ kind: "error", text: "Зміни ПБД ще не збережені: " + errorMessage(error) });
+      });
+  }, [native, ready, loadBlocked, payload, saveQueue]);
+
+  useEffect(() => {
+    if (!native) return;
+    return registerWorkspaceFlush(async () => {
+      await exportPromise.current;
+      if (!readyRef.current || blockedRef.current) return;
+      await saveQueue.enqueue(latestPayload.current);
+      await saveQueue.flush();
+    });
+  }, [native, saveQueue]);
+
+  useEffect(() => {
+    const generation = ++previewGeneration.current;
+    if (!native || !ready || loadBlocked || !active || !previewRef.current) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setPreviewBusy(true);
+      setPreviewError("");
+      void invoke<number[]>("pbd_render_document", { document: builtDocument }).then(async (bytes) => {
+        const { renderAsync } = await import("docx-preview");
+        if (cancelled || generation !== previewGeneration.current) return;
+        const staging = document.createElement("div");
+        await renderAsync(new Blob([new Uint8Array(bytes)]), staging, staging, {
+          inWrapper: true, breakPages: true, renderHeaders: true, renderFooters: true,
+          renderAltChunks: false, useBase64URL: true,
+        });
+        if (cancelled || generation !== previewGeneration.current || !previewRef.current) return;
+        const viewport = previewViewportRef.current;
+        const top = viewport?.scrollTop ?? 0;
+        const left = viewport?.scrollLeft ?? 0;
+        previewRef.current.replaceChildren(...staging.childNodes);
+        if (viewport) { viewport.scrollTop = top; viewport.scrollLeft = left; }
+      }).catch((error: unknown) => {
+        if (!cancelled && generation === previewGeneration.current) setPreviewError(`Перегляд не оновлено: ${errorMessage(error)}`);
+      }).finally(() => { if (!cancelled && generation === previewGeneration.current) setPreviewBusy(false); });
+    }, 300);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [native, ready, loadBlocked, active, builtDocument, previewAttempt]);
+
+  function changeDay(update: (current: PbdDay) => PbdDay) {
+    if (disabled) return;
+    setWorkspace((current) => updatePbdDay(current, update));
+  }
+  const changeValue = (key: string, value: string) => changeDay((current) => ({ ...current, values: { ...current.values, [key]: value } }));
+  const changeEvent = (id: string, patch: Partial<PbdEvent>) => changeDay((current) => ({ ...current, events: current.events.map((event) => event.id === id ? { ...event, ...patch } : event) }));
+  function changeDate(date: string) {
+    if (disabled) return;
+    try {
+      if (!validCrewDate(date)) throw new Error("Вкажіть коректну дату ПБД від 2000 до 2200 року.");
+      // Validate/create synchronously: exceptions in a React state updater
+      // would otherwise escape this event handler and unmount the editor.
+      const next = openPbdDate(workspace, date, sourceUnitName);
+      setWorkspace(next);
+      setPeopleEventId(null); setParametersOpen(false); setNotice(null);
+    } catch (error: unknown) { setNotice({ kind: "error", text: errorMessage(error) }); }
+  }
+  function shiftDate(direction: -1 | 1) {
+    try { changeDate(shiftPbdDate(workspace.selectedDate, direction)); }
+    catch (error: unknown) { setNotice({ kind: "error", text: errorMessage(error) }); }
+  }
+  function removeEvent(id: string) {
+    changeDay((current) => ({ ...current, events: current.events.filter((event) => event.id !== id) }));
+    setDeleteEventId(null);
+  }
+  function retryLoad() {
+    readPromise.current = null;
+    readyRef.current = false;
+    setReady(false);
+    setLoadBlocked(false);
+    setLoadAttempt((current) => current + 1);
+  }
+  async function retrySave() {
+    setSaveStatus("saving");
+    try { await saveQueue.enqueue(latestPayload.current); await saveQueue.flush(); setSaveStatus("saved"); }
+    catch { setSaveStatus("error"); }
+  }
+  async function copyDocument() {
+    try {
+      if (!navigator.clipboard) throw new Error("Буфер обміну недоступний.");
+      await navigator.clipboard.writeText(pbdDocumentText(day));
+      setNotice({ kind: "success", text: "Текст донесення скопійовано." });
+    } catch { setNotice({ kind: "error", text: "Не вдалося скопіювати текст." }); }
+  }
+  function exportDocument() {
+    if (disabled || !native || issues.length) return;
+    const snapshot = day;
+    const operation = trackWorkspaceOperation(exportPromise, async () => {
+      setExporting(true); setNotice(null);
+      try {
+        await saveQueue.enqueue(latestPayload.current); await saveQueue.flush();
+        const selected = await save({ title: "Зберегти підсумкове бойове донесення", defaultPath: pbdFileName(snapshot), filters: [{ name: "Документ Word", extensions: ["docx"] }] });
+        if (!selected) return;
+        const outputPath = /\.docx$/iu.test(selected) ? selected : `${selected}.docx`;
+        const path = await invoke<string>("pbd_export_document", { document: buildPbdDocument(snapshot), outputPath });
+        setNotice({ kind: "success", text: `Донесення збережено: ${path}` });
+      } catch (error: unknown) {
+        setNotice({ kind: "error", text: errorMessage(error) });
+        throw error;
+      } finally { setExporting(false); }
+    });
+    void operation.catch(() => undefined);
+  }
+
+  return <section className="pbd-workspace" aria-label="Підсумкове бойове донесення">
+    <header className="pbd-heading"><div><h2>ПБД</h2><p>Підсумкове бойове донесення · {day.values.unit_short_name || sourceUnitName || "підрозділ не вказано"}</p></div>
+      <div className="pbd-date-control" aria-label="Дата донесення"><button type="button" className="crew-button icon" aria-label="Попередня дата ПБД" disabled={disabled || workspace.selectedDate === "2000-01-01"} onClick={() => shiftDate(-1)}><ChevronLeft size={18} /></button><label><span>Дата донесення</span><input aria-label="Дата донесення" type="date" min="2000-01-01" max="2200-12-31" value={workspace.selectedDate} disabled={disabled} onChange={(event) => changeDate(event.target.value)} /></label><button type="button" className="crew-button icon" aria-label="Наступна дата ПБД" disabled={disabled || workspace.selectedDate === "2200-12-31"} onClick={() => shiftDate(1)}><ChevronRight size={18} /></button></div>
+    </header>
+    <div className="pbd-toolbar"><span className="pbd-period">{pbdDisplayDate(period.startDate)} {period.startTime} – {pbdDisplayDate(period.endDate)} {period.endTime}</span>
+      <button type="button" className="crew-button" disabled={disabled} onClick={() => setParametersOpen(true)}><Settings2 size={16} />Параметри ПБД</button>
+      <button type="button" className="crew-button primary" disabled={disabled || !native || issues.length > 0} title={!native ? "Експорт DOCX доступний у встановленій програмі." : issues[0]} onClick={exportDocument}><Download size={16} />{exporting ? "Збереження…" : "Експорт DOCX"}</button>
+      <span className={`pbd-save-status ${saveStatus === "error" ? "is-error" : ""}`} role="status">{!ready ? "Завантаження…" : loadBlocked ? "Чернетку не відкрито" : !native ? "Вебперегляд · без збереження на диск" : saveStatus === "saving" ? "Збереження…" : saveStatus === "error" ? "Не вдалося зберегти зміни" : "Збережено"}</span>
+      {saveStatus === "error" && !loadBlocked && <button type="button" className="crew-button" onClick={() => void retrySave()}><RefreshCw size={15} />Повторити збереження</button>}
+    </div>
+    {notice && <div className={`pbd-notice ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>{notice.text}{loadBlocked && <button type="button" className="crew-button" onClick={retryLoad}><RefreshCw size={15} />Повторити завантаження</button>}</div>}
+    {!source?.ready && <p className="pbd-notice" role="status">Завантаження даних підрозділу…</p>}
+    {source?.blocked && <p className="pbd-notice" role="alert">Дані підрозділу недоступні. Збережене ПБД залишається окремим документом; вибір нових учасників тимчасово недоступний.</p>}
+    <div className="pbd-narrow-tabs" role="tablist" aria-label="Відображення ПБД"><button role="tab" aria-selected={narrowView === "document"} onClick={() => setNarrowView("document")}><FileText size={15} />Документ</button><button role="tab" aria-selected={narrowView === "editor"} onClick={() => setNarrowView("editor")}><Settings2 size={15} />Заповнення</button></div>
+    <div className={`pbd-layout pbd-show-${narrowView}`}>
+      <section className="pbd-preview-panel" aria-label="Перегляд документа ПБД"><header><span><FileText size={16} />Документ за {pbdDisplayDate(day.date)}{previewBusy && <LoaderCircle className="spin" size={15} aria-label="Оновлення перегляду" />}</span><div className="pbd-preview-actions"><button type="button" className="crew-button icon" title="Скопіювати текст донесення" aria-label="Скопіювати текст донесення" disabled={disabled} onClick={() => void copyDocument()}><Copy size={15} /></button><button type="button" className="crew-button icon" aria-label="Оновити перегляд ПБД" disabled={!native || !ready || loadBlocked} onClick={() => setPreviewAttempt((value) => value + 1)}><RefreshCw size={15} /></button><button type="button" className="crew-button icon" aria-label="Зменшити масштаб ПБД" disabled={zoom <= ZOOM_STEPS[0]} onClick={() => setZoom(ZOOM_STEPS[Math.max(0, ZOOM_STEPS.indexOf(zoom) - 1)])}><Minus size={15} /></button><output aria-label="Масштаб ПБД">{zoom}%</output><button type="button" className="crew-button icon" aria-label="Збільшити масштаб ПБД" disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]} onClick={() => setZoom(ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, ZOOM_STEPS.indexOf(zoom) + 1)])}><Plus size={15} /></button></div></header>
+        {previewError && <p className="pbd-preview-error" role="alert">{previewError} На екрані може залишатися попередня версія.</p>}
+        <div className="pbd-preview-viewport" ref={previewViewportRef}>{native ? <div ref={previewRef} className="pbd-word-preview" style={{ zoom: zoom / 100 } as CSSProperties} /> : <div className="pbd-browser-preview"><p>Текстовий перегляд. Точний Word-перегляд та експорт доступні у встановленій програмі.</p><pre>{pbdDocumentText(day)}</pre></div>}</div>
+      </section>
+      <aside className="pbd-controls" aria-label="Заповнення донесення">
+        {issues.length > 0 && <details className="pbd-validation"><summary>Перед експортом потрібно заповнити · {issues.length}</summary><ul>{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul></details>}
+        <section className="pbd-section pbd-events"><header><div><h3>Події за звітний період</h3><small>До документа входять тільки позначені події.</small></div><button type="button" className="crew-button" disabled={disabled} onClick={() => changeDay((current) => ({ ...current, events: [...current.events, createPbdEvent(current.date)] }))}><Plus size={16} />Подія</button></header>
+          {day.events.map((event, index) => <article className={`pbd-event ${!event.included ? "is-excluded" : ""}`} key={event.id}><header><label className="pbd-check"><input type="checkbox" aria-label={`Включити подію ${index + 1} у ПБД`} checked={event.included} disabled={disabled} onChange={(input) => changeEvent(event.id, { included: input.target.checked })} /><strong>Подія {index + 1}</strong></label><button type="button" className="pbd-icon-danger" aria-label={`Видалити подію ${index + 1}`} disabled={disabled} onClick={() => event.text.trim() || event.participants.length ? setDeleteEventId(event.id) : removeEvent(event.id)}><Trash2 size={16} /></button></header>
+            <div className="pbd-event-time"><label className="pbd-field"><span>Дата події</span><input type="date" aria-label={`Дата події ${index + 1}`} value={event.date} disabled={disabled} onChange={(input) => changeEvent(event.id, { date: input.target.value })} /></label><label className="pbd-field"><span>Час події</span><input type="time" aria-label={`Час події ${index + 1}`} value={event.time} disabled={disabled} onChange={(input) => changeEvent(event.id, { time: input.target.value })} /></label></div>
+            <label className="pbd-field"><span>Зміст події</span><textarea rows={3} aria-label={`Зміст події ${index + 1}`} value={event.text} disabled={disabled} placeholder="Що відбулося за звітний період" onChange={(input) => changeEvent(event.id, { text: input.target.value })} /></label>
+            <div className="pbd-event-people"><button type="button" className="crew-button" disabled={disabled} onClick={() => { setQuery(""); setPeopleEventId(event.id); }}><Users size={15} />Особовий склад · {event.participants.length}</button>{event.participants.map((person) => <span className="pbd-person-chip" key={person.id}><span>{person.fullName}</span><button type="button" aria-label={`Прибрати ${person.fullName} з події`} disabled={disabled} onClick={() => changeEvent(event.id, { participants: event.participants.filter((item) => item.id !== person.id) })}><X size={13} /></button></span>)}</div>
+          </article>)}
+          {!day.events.length && <p className="pbd-empty">Події ще не додані. Додайте подію та за потреби оберіть залучених людей.</p>}
+        </section>
+        <details className="pbd-section"><summary>Таблиця обстрілів · {day.shellings.length}</summary><div className="pbd-section-content"><button type="button" className="crew-button" disabled={disabled} onClick={() => changeDay((current) => ({ ...current, shellings: [...current.shellings, createPbdShelling()] }))}><Plus size={15} />Додати обстріл</button>{day.shellings.map((row, index) => <article className="pbd-shelling" key={row.id}><header><strong>Обстріл {index + 1}</strong><button type="button" className="pbd-icon-danger" aria-label={`Видалити обстріл ${index + 1}`} disabled={disabled} onClick={() => changeDay((current) => ({ ...current, shellings: current.shellings.filter((item) => item.id !== row.id) }))}><Trash2 size={16} /></button></header>{([['time','Час'],['shellingType','Тип обстрілу'],['target','Об’єкт / населений пункт'],['direction','Напрямок та характер'],['response','Вжиті заходи / втрати']] as const).map(([key,label]) => <label className="pbd-field" key={key}><span>{label}</span><input type={key === "time" ? "time" : "text"} aria-label={`${label}, обстріл ${index + 1}`} value={row[key]} disabled={disabled} onChange={(input) => changeDay((current) => ({ ...current, shellings: current.shellings.map((item) => item.id === row.id ? { ...item, [key]: input.target.value } : item) }))} /></label>)}</article>)}</div></details>
+        {PBD_SECTIONS.map((section) => <details className="pbd-section" key={section.id}><summary>{section.title}</summary><div className="pbd-section-content"><PbdFields fields={section.fields} values={day.values} disabled={disabled} onChange={changeValue} /></div></details>)}
+      </aside>
+    </div>
+    {parametersOpen && <EditorDialog title="Параметри ПБД" className="pbd-parameters-modal" showCancel={false} submitLabel="Готово" onClose={() => setParametersOpen(false)} onSubmit={(event) => { event.preventDefault(); setParametersOpen(false); }}><p className="pbd-dialog-help">Реквізити цього донесення зберігаються після кожної зміни. Зміна не переписує документи за інші дати.</p><PbdFields fields={PBD_PARAMETER_FIELDS} values={day.values} disabled={disabled} onChange={changeValue} /></EditorDialog>}
+    {peopleEvent && <EditorDialog title="Особовий склад події" className="pbd-people-modal" showCancel={false} submitLabel="Готово" onClose={() => setPeopleEventId(null)} onSubmit={(event) => { event.preventDefault(); setPeopleEventId(null); }}><p className="pbd-dialog-help">Обираються люди з вкладки «Дані». Їхні ПІБ, звання та посади зберігаються в цій події; зміни довідника не переписують донесення.</p><label className="pbd-people-search"><Search size={16} /><input aria-label="Пошук учасників події" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ПІБ, позивний, посада" /></label><div className="pbd-people-list">{shownPeople.map((person) => <label key={person.id}><input type="checkbox" checked={peopleEvent.participants.some((item) => item.id === person.id)} disabled={disabled} onChange={(input) => changeEvent(peopleEvent.id, { participants: input.target.checked ? [...peopleEvent.participants, { ...person }] : peopleEvent.participants.filter((item) => item.id !== person.id) })} /><span><strong>{person.fullName}{person.callsign ? ` (${person.callsign})` : ""}</strong><small>{[person.rank, person.position, person.unitName].filter(Boolean).join(" · ")}</small></span></label>)}{!shownPeople.length && <p className="pbd-empty">{participants.length ? "За цим запитом людей не знайдено." : "У «Даних» поки немає доступних записів особового складу."}</p>}</div><p className="pbd-dialog-help">Обрано: {peopleEvent.participants.length}. Збережені учасники залишаються в події, навіть якщо їх уже немає у поточному переліку.</p><button type="button" className="crew-button" onClick={() => { setPeopleEventId(null); onOpenData(); }}>Відкрити «Дані»</button></EditorDialog>}
+    {deleteEventId && <EditorDialog title="Видалити подію?" destructive submitLabel="Видалити" onClose={() => setDeleteEventId(null)} onSubmit={(event) => { event.preventDefault(); removeEvent(deleteEventId); }}><p>Подію та її збережений склад буде вилучено з донесення за цю дату. Замість видалення можна зняти галочку включення в документ.</p></EditorDialog>}
+  </section>;
+}

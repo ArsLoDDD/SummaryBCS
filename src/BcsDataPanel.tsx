@@ -327,7 +327,7 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
         </>}
       </div>
       <p className="bcs-data-form-note">Кількість в/с визначає кількість рядків людей у БЧС.{blockEditor.block.kind === "crew" && " Фактична кількість в екіпажі задається окремо."}</p>
-      {blockEditor.block.kind === "crew" && <CrewFlightFields value={blockEditor.flight} sectorOptions={sectorOptions} sectorValue={blockEditor.block.workSector} onSectorChange={(workSector) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, workSector } })} onChange={(flight) => setBlockEditor({ ...blockEditor, flight })} />}
+      {blockEditor.block.kind === "crew" && <CrewFlightFields value={blockEditor.flight} aircraftName={blockEditor.block.uavName} sectorOptions={sectorOptions} sectorValue={blockEditor.block.workSector} onSectorChange={(workSector) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, workSector } })} onChange={(flight) => setBlockEditor({ ...blockEditor, flight })} />}
       {!data.positions.length && <p className="bcs-data-form-note">Позиції додаються в розділі «Позиції».</p>}
       {blockEditor.positionId && positionsById.get(blockEditor.positionId) && <p className="bcs-data-form-note">БРО: {blockEditor.block.bro || "—"}. Сектор роботи: {blockEditor.block.workSector || "—"}.</p>}
     </Modal>}

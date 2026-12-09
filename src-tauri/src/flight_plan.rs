@@ -676,6 +676,30 @@ fn number_cell(column: char, row: usize, value: f64, style: usize) -> String {
     format!(r#"<c r="{column}{row}" s="{style}" t="n"><v>{value}</v></c>"#)
 }
 
+fn wrapped_line_count(text: &str, width: usize) -> usize {
+    text.lines()
+        .map(|line| {
+            let mut lines = 1usize;
+            let mut used = 0usize;
+            for word in line.split_whitespace() {
+                let length = word.chars().count();
+                if used > 0 && used + 1 + length > width {
+                    lines += 1;
+                    used = 0;
+                }
+                if length > width {
+                    lines += (length - 1) / width;
+                    used = (length - 1) % width + 1;
+                } else {
+                    used += usize::from(used > 0) + length;
+                }
+            }
+            lines
+        })
+        .sum::<usize>()
+        .max(1)
+}
+
 fn worksheet(rows: &[ExportRow]) -> String {
     let last = rows.len() + 2;
     let mut xml = format!(
@@ -728,9 +752,9 @@ fn worksheet(rows: &[ExportRow]) -> String {
     xml.push_str("</row>");
     for (offset, data) in rows.iter().enumerate() {
         let row = offset + 3;
-        let line_count = data.values[2]
-            .lines()
-            .count()
+        // Multiple aircraft and serials wrap inside column C. Fixed 90 pt rows
+        // would otherwise hide the user's additional aircraft after export.
+        let line_count = wrapped_line_count(&data.values[2], 22)
             .max(data.values[6].lines().count())
             .max(data.values[11].lines().count())
             .max(3);

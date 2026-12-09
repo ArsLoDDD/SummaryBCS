@@ -1,7 +1,7 @@
 {
   "name": "summary-bcs",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.1.6",
   "type": "module",
   "scripts": {
     "dev": "vite --mode summary",
@@ -15,7 +15,7 @@
     "build:strips": "tsc -b && vite build --mode strips",
     "build:strips-registry": "tsc -b && vite build --mode strips-registry",
     "build:all": "npm run build && npm run build:template && npm run build:editor && npm run build:strips && npm run build:strips-registry",
-    "build:ci": "npm run build && npm run build:editor && npm run build:strips && npm run build:strips-registry",
+    "build:ci": "npm run build && npm run build:editor",
     "preview": "vite preview",
     "tauri": "tauri",
     "app:summary": "npm run tauri:dev:summary",
@@ -48,6 +48,7 @@
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",
     "@tauri-apps/plugin-dialog": "^2.4.0",
+    "docx-preview": "^0.4.0",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"

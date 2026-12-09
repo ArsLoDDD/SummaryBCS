@@ -39,6 +39,11 @@
 .crew-flight-inclusion { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; font-size: 13px; }
 .crew-flight-section { margin-top: 18px; }
 .crew-flight-section h4 { margin: 0 0 12px; color: #344054; font-size: 14px; }
+.flight-aircraft-list { display: grid; gap: 14px; margin-bottom: 12px; }
+.flight-aircraft-item { min-width: 0; padding-bottom: 8px; border-bottom: 1px solid #e4e7ec; }
+.flight-aircraft-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.flight-aircraft-heading h5 { margin: 0; color: #344054; font-size: 13px; }
+.flight-aircraft-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .flight-weather-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .flight-weather-preview, .flight-weather-legacy { margin: 12px 0 0; padding: 12px; background: #f6f8fb; border-radius: 5px; font-size: 13px; color: #344054; line-height: 1.6; overflow-wrap: anywhere; }
 .flight-weather-legacy { background: #fffaeb; color: #7a2e0e; }

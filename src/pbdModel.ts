@@ -1,0 +1,287 @@
+import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
+import { validCrewDate } from "./crewRegister";
+import template from "./pbdTemplate.json";
+
+export interface PbdField { key: string; label: string; multiline?: boolean; numeric?: boolean; required?: boolean }
+export interface PbdSection { id: string; title: string; fields: PbdField[] }
+export interface PbdParticipant { id: string; fullName: string; rank: string; position: string; callsign: string; unitName: string }
+export interface PbdEvent { id: string; date: string; time: string; text: string; included: boolean; participants: PbdParticipant[] }
+export interface PbdShelling { id: string; time: string; shellingType: string; target: string; direction: string; response: string }
+export interface PbdDay { date: string; values: Record<string, string>; events: PbdEvent[]; shellings: PbdShelling[] }
+export interface PbdWorkspaceState { version: 1; selectedDate: string; days: Record<string, PbdDay> }
+export interface PbdBlockLine { text: string; kind: "paragraph" | "item" | "continuation"; bold?: boolean }
+export interface PbdDocument {
+  values: Record<string, string>;
+  shellingRows: Omit<PbdShelling, "id">[];
+  blocks: Record<string, PbdBlockLine[]>;
+}
+
+export const PBD_TEMPLATE_KEYS: readonly string[] = template.keys;
+const templateKeys = new Set(PBD_TEMPLATE_KEYS);
+const field = (key: string, label: string, multiline = true): PbdField => ({ key, label, multiline });
+const number = (key: string, label: string): PbdField => ({ key, label, numeric: true });
+const triples = (prefix: string, categories: [string, string][]): PbdField[] => categories.flatMap(([key, label]) => [
+  number(prefix + key, label + " — всього"),
+  number(prefix + key + "_destroyed", label + " — знищено"),
+  number(prefix + key + "_damaged", label + " — пошкоджено"),
+]).filter((item) => templateKeys.has(item.key));
+
+export const PBD_PARAMETER_FIELDS: PbdField[] = [
+  { key: "recipient", label: "Адресат / повна назва батальйону в родовому відмінку", required: true },
+  { key: "report_number", label: "Номер донесення", required: true },
+  { key: "unit_short_name", label: "Коротка назва підрозділу", required: true },
+  { key: "military_unit_short_name", label: "Військова частина / коротка назва батальйону", required: true },
+  { key: "battalion_short_name", label: "Назва батальйону в тексті завдань" },
+  { key: "ksp_name", label: "Назва КСП" },
+  { key: "ksp_locality", label: "Населений пункт КСП" },
+  { key: "ksp_mgrs", label: "Координати КСП (MGRS)" },
+  { key: "ksp_outskirts", label: "Розташування КСП / околиці" },
+  { key: "signer_position", label: "Посада підписанта", required: true, multiline: true },
+  { key: "signer_rank", label: "Звання підписанта", required: true },
+  { key: "signer_given_name", label: "Ім’я підписанта", required: true },
+  { key: "signer_surname", label: "Прізвище підписанта", required: true },
+  { key: "arm_number", label: "Номер АРМ" },
+];
+
+export const PBD_SECTIONS: PbdSection[] = [
+  { id: "enemy", title: "1. Висновки з оцінки противника", fields: [
+    ...[["personnel", "Особовий склад"], ["irreversible", "Безповоротні втрати"], ["sanitary", "Санітарні втрати"], ["captured", "Полон"]].map(([key, label]) => number("enemy_" + key, label)),
+    ...triples("enemy_", [["ovt", "ОВТ"], ["tanks", "Танки"], ["afv", "ББМ"], ["artillery", "ГіМ"], ["mlrs", "РСЗВ"], ["reb", "РЕБ"], ["vehicles", "Автотранспорт"], ["aircraft", "Літаки / гелікоптери"]]),
+    ...[["uav", "БпЛА — всього"], ["uav_damaged", "БпЛА — пошкоджено"], ["uav_loitering", "Баражуючі боєприпаси"], ["uav_molniya", "Молнія"], ["uav_lancet", "Ланцет"], ["uav_reb", "БпЛА, посаджені РЕБ"]].map(([key, label]) => number("enemy_" + key, label)),
+    ...triples("enemy_", [["command_posts", "Пункти управління"], ["shelters", "Укриття"], ["special_equipment", "Спеціальна техніка"], ["recon_equipment", "Технічні засоби розвідки"], ["uav_control", "Пункти управління БпЛА"], ["communications", "Засоби зв’язку"]]),
+    ...[["ammo_depots", "Склади боєприпасів"], ["fuel_depots", "Склади ПММ"], ["depots_destroyed", "Склади — знищено"], ["depots_damaged", "Склади — пошкоджено"]].map(([key, label]) => number("enemy_" + key, label)),
+  ] },
+  { id: "situation", title: "2. Положення та стан своїх підрозділів", fields: [
+    field("composition_changes", "2.1. Зміни в складі та положенні"),
+    field("force_composition", "2.2. Склад та бойовий порядок"),
+    field("completeness", "Укомплектованість (ОС, АТ, БпАК, ЗББР, ПММ)"),
+    field("positions", "Положення підрозділів"),
+  ] },
+  { id: "actions", title: "3. Хід виконання завдань", fields: [
+    field("enemy_actions", "3.2. Дії противника"),
+    field("assault_actions", "3.3. Дії свого підрозділу"),
+    field("flight_count", "Фраза про кількість польотів за період", false),
+    field("flight_operations", "Польоти / виконання спланованих завдань"),
+    field("command_duties", "Позмінне управління боєм на КСП"),
+    field("guard_duties", "Позмінна охорона та оборона КСП"),
+    field("commissions", "3.4. Робота комісій, робочих та інспекційних груп"),
+    field("fortification", "3.5. Фортифікаційне обладнання"),
+  ] },
+  { id: "dzvin", title: "4. АС «Дзвін»", fields: [field("dzvin", "Стан системи")] },
+  { id: "tasks", title: "5. Завдання на наступну добу", fields: [field("next_tasks", "Заплановані завдання")] },
+  { id: "personnel-losses", title: "6.1. Втрати особового складу", fields: [
+    ...[["total", "Загальні втрати"], ["irreversible", "Безповоротні"], ["combat_irreversible", "Бойові безповоротні"], ["killed", "Загинули"], ["died_from_wounds", "Померли від ран"], ["other", "Інші"], ["temporary", "Тимчасові"], ["combat_temporary", "Бойові тимчасові"], ["wounded", "Санітарні бойові"], ["captured", "Полон"], ["missing", "Зникли безвісти"], ["deserters", "Дезертири"], ["szch", "СЗЧ"]].map(([key, label]) => number("own_personnel_" + key, label)),
+  ] },
+  { id: "equipment-losses", title: "6.2. Втрати ОВТ", fields: [
+    ...[["total", "ОВТ — всього"], ["destroyed", "ОВТ — знищено"], ["lost", "ОВТ — втрачено"], ["damaged", "ОВТ — пошкоджено"]].map(([key, label]) => number("own_equipment_" + key, label)),
+    ...triples("own_", [["tanks", "Танки"], ["afv", "ББМ"], ["artillery", "ГіМ"], ["air_defence", "Засоби ППО"], ["vehicles", "Автотранспорт"], ["reb", "Засоби РЕБ"], ["communications", "Засоби зв’язку"], ["uav", "БпЛА"]]),
+    number("own_uav_lost", "БпЛА — втрачено"),
+    field("equipment_losses_details", "Деталі втрат ОВТ"),
+  ] },
+  { id: "ammunition", title: "7. Витрати боєприпасів", fields: [field("ammunition_expenses", "Боєприпаси, інженерні та авіаційні засоби ураження")] },
+  { id: "problems", title: "8. Проблемні питання", fields: [field("problems", "Проблемні питання")] },
+  { id: "other", title: "9. Інші питання", fields: [field("other_issues", "Інші питання")] },
+];
+
+const fields = [...PBD_PARAMETER_FIELDS, ...PBD_SECTIONS.flatMap((section) => section.fields)];
+const fieldByKey = new Map(fields.map((item) => [item.key, item]));
+const carriedKeys = PBD_PARAMETER_FIELDS.map((item) => item.key).filter((key) => key !== "report_number");
+const specialKeys = new Set(["report_date", "period_start_date", "period_end_date", "period_events", "shelling_rows"]);
+const blockKeys = ["force_composition", "positions", "flight_operations", "command_duties", "guard_duties"] as const;
+const maxTextLength = 32_767;
+const maxEvents = 1_000;
+const maxDays = 4_000;
+const hasUnsafeCharacters = (value: string) => Array.from(value).some((character) => {
+  const code = character.charCodeAt(0);
+  return code < 32 && code !== 9 && code !== 10 && code !== 13;
+});
+const isTime = (value: string) => /^([01]\d|2[0-3]):[0-5]\d$/u.test(value);
+const record = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const invalid = (): never => { throw new Error("Збережений ПБД має невідомий або пошкоджений формат. Початкові дані не перезаписано."); };
+function text(value: unknown): string {
+  if (typeof value !== "string" || value.length > maxTextLength || hasUnsafeCharacters(value)) return invalid();
+  return value;
+}
+function uniqueIds<T extends { id: string }>(items: T[]): T[] {
+  if (new Set(items.map((item) => item.id)).size !== items.length || items.some((item) => !item.id)) return invalid();
+  return items;
+}
+
+export const pbdDisplayDate = (date: string): string => validCrewDate(date) ? date.split("-").reverse().join(".") : date;
+export function shiftPbdDate(date: string, offset: number): string {
+  if (!validCrewDate(date) || !Number.isInteger(offset)) throw new Error("Вкажіть коректну дату ПБД.");
+  const shifted = new Date(date + "T12:00:00Z");
+  shifted.setUTCDate(shifted.getUTCDate() + offset);
+  return shifted.toISOString().slice(0, 10);
+}
+/** Same initial reporting day and 18:01–18:00 period as the original RaportGen. */
+export function initialPbdDate(now = new Date()): string {
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getHours() < 12 ? 1 : 0));
+  return String(day.getFullYear()) + "-" + String(day.getMonth() + 1).padStart(2, "0") + "-" + String(day.getDate()).padStart(2, "0");
+}
+export function pbdPeriod(date: string) {
+  return { startDate: shiftPbdDate(date, -1), startTime: "18:01", endDate: date, endTime: "18:00" };
+}
+function emptyDay(date: string, unitName: string, previous?: PbdDay): PbdDay {
+  if (!validCrewDate(date)) throw new Error("Вкажіть коректну дату ПБД.");
+  const values: Record<string, string> = {};
+  for (const key of carriedKeys) if (previous?.values[key]) values[key] = previous.values[key];
+  values.unit_short_name = unitName.trim() || values.unit_short_name || "";
+  return { date, values, events: [], shellings: [] };
+}
+export function createPbdWorkspace(date = initialPbdDate(), unitName = ""): PbdWorkspaceState {
+  return { version: 1, selectedDate: date, days: { [date]: emptyDay(date, unitName) } };
+}
+export function openPbdDate(state: PbdWorkspaceState, date: string, unitName: string): PbdWorkspaceState {
+  if (!validCrewDate(date)) throw new Error("Вкажіть коректну дату ПБД.");
+  if (state.days[date]) return { ...state, selectedDate: date };
+  if (Object.keys(state.days).length >= maxDays) throw new Error("Досягнуто ліміт збережених дат ПБД.");
+  return { ...state, selectedDate: date, days: { ...state.days, [date]: emptyDay(date, unitName, state.days[state.selectedDate]) } };
+}
+export function updatePbdDay(state: PbdWorkspaceState, update: (day: PbdDay) => PbdDay): PbdWorkspaceState {
+  const current = state.days[state.selectedDate];
+  if (!current) throw new Error("Спочатку оберіть дату ПБД.");
+  const next = update(current);
+  if (next.date !== state.selectedDate) throw new Error("Дата донесення змінюється окремо від його вмісту.");
+  return { ...state, days: { ...state.days, [state.selectedDate]: next } };
+}
+export function createPbdEvent(date: string): PbdEvent {
+  return { id: crypto.randomUUID(), date, time: "", text: "", included: true, participants: [] };
+}
+export function createPbdShelling(): PbdShelling {
+  return { id: crypto.randomUUID(), time: "", shellingType: "", target: "", direction: "", response: "" };
+}
+export function pbdParticipants(data: BcsEditorData): PbdParticipant[] {
+  return editorPersonnelRows(data).filter((row) => row.person.fullName.trim()).map((row) => ({
+    // Never resolve historical selection by a mutable roster-slot address alone.
+    id: row.key + "|" + row.person.fullName.trim(),
+    fullName: row.person.fullName, rank: row.person.rank, position: row.person.position,
+    callsign: row.person.callsign ?? "", unitName: row.block.name,
+  }));
+}
+
+export function restorePbdWorkspace(value: unknown): PbdWorkspaceState {
+  const raw = record(value);
+  const storedDays = record(raw?.days);
+  if (!raw || raw.version !== 1 || typeof raw.selectedDate !== "string" || !validCrewDate(raw.selectedDate)
+    || !storedDays || !Object.keys(storedDays).length || Object.keys(storedDays).length > maxDays
+    || JSON.stringify(raw).length > 16 * 1024 * 1024) return invalid();
+  const days: Record<string, PbdDay> = {};
+  for (const [date, stored] of Object.entries(storedDays)) {
+    const day = record(stored); const storedValues = record(day?.values);
+    if (!validCrewDate(date) || !day || day.date !== date || !storedValues
+      || !Array.isArray(day.events) || day.events.length > maxEvents
+      || !Array.isArray(day.shellings) || day.shellings.length > maxEvents) return invalid();
+    const values: Record<string, string> = {};
+    for (const [key, value] of Object.entries(storedValues)) {
+      if (!fieldByKey.has(key)) return invalid();
+      values[key] = text(value);
+    }
+    const events = uniqueIds(day.events.map((value): PbdEvent => {
+      const event = record(value);
+      if (!event || typeof event.included !== "boolean" || !Array.isArray(event.participants) || event.participants.length > 2_000) return invalid();
+      const participants = uniqueIds(event.participants.map((value): PbdParticipant => {
+        const person = record(value);
+        if (!person) return invalid();
+        return { id: text(person.id), fullName: text(person.fullName), rank: text(person.rank), position: text(person.position), callsign: text(person.callsign), unitName: text(person.unitName) };
+      }));
+      return { id: text(event.id), date: text(event.date), time: text(event.time), text: text(event.text), included: event.included, participants };
+    }));
+    const shellings = uniqueIds(day.shellings.map((value): PbdShelling => {
+      const row = record(value);
+      if (!row) return invalid();
+      return { id: text(row.id), time: text(row.time), shellingType: text(row.shellingType), target: text(row.target), direction: text(row.direction), response: text(row.response) };
+    }));
+    days[date] = { date, values, events, shellings };
+  }
+  if (!days[raw.selectedDate]) return invalid();
+  return { version: 1, selectedDate: raw.selectedDate, days };
+}
+
+/** Never replace a readable draft with data that this same version cannot reopen. */
+export function validatePbdDraftPayload(payload: string): string {
+  if (new TextEncoder().encode(payload).length > 20 * 1024 * 1024) {
+    throw new Error("ПБД перевищує ліміт збереження 20 МБ. Скоротіть завеликі поля; попередню чернетку не змінено.");
+  }
+  restorePbdWorkspace(JSON.parse(payload));
+  return payload;
+}
+
+export function pbdEventPreview(event: PbdEvent): string {
+  const date = validCrewDate(event.date) ? pbdDisplayDate(event.date) + " року" : "";
+  const stamp = [event.time ? event.time + " год" : "", date].filter(Boolean).join(" ");
+  const people = event.participants.map((person) => [person.rank, person.fullName, person.callsign ? "(" + person.callsign + ")" : ""].filter(Boolean).join(" ")).join(";\n");
+  return [stamp, event.text.trim()].filter(Boolean).join(" ") + (people ? "\nЗалучений особовий склад:\n" + people + "." : "");
+}
+function includedEvents(day: PbdDay): PbdEvent[] {
+  return day.events.filter((event) => event.included && (event.text.trim() || event.participants.length))
+    .map((event, index) => ({ event, index }))
+    .sort((left, right) => (left.event.date + "T" + (left.event.time || "23:59")).localeCompare(right.event.date + "T" + (right.event.time || "23:59")) || left.index - right.index)
+    .map(({ event }) => event);
+}
+function lines(value: string): PbdBlockLine[] {
+  let inList = false;
+  return value.split("\n").map((text) => {
+    if (/^\s*[-–]/u.test(text)) inList = true;
+    return { text, kind: inList ? /^\s*[-–]/u.test(text) ? "item" : "continuation" : "paragraph" };
+  });
+}
+export function buildPbdDocument(day: PbdDay): PbdDocument {
+  const values: Record<string, string> = {};
+  for (const key of PBD_TEMPLATE_KEYS) {
+    if (key !== "shelling_rows") values[key] = day.values[key]?.trim() || (fieldByKey.get(key)?.numeric ? "—" : "не заповнено");
+  }
+  values.report_date = pbdDisplayDate(day.date);
+  const period = pbdPeriod(day.date);
+  values.period_start_date = pbdDisplayDate(period.startDate);
+  values.period_end_date = pbdDisplayDate(period.endDate);
+  values.battalion_short_name = day.values.battalion_short_name?.trim() || day.values.military_unit_short_name?.trim() || "не заповнено";
+  values.signer_surname = day.values.signer_surname?.trim().toLocaleUpperCase("uk-UA") || "не заповнено";
+  const events = includedEvents(day);
+  values.period_events = events.map(pbdEventPreview).join("\n\n") || "Події ще не внесено.";
+  const blocks: Record<string, PbdBlockLine[]> = Object.fromEntries(blockKeys.map((key) => [key, lines(values[key])]));
+  blocks.period_events = events.length ? events.flatMap((event) => [...lines("-" + pbdEventPreview(event)), { text: "", kind: "paragraph" as const }]) : lines(values.period_events);
+  const shellingRows = day.shellings.filter((row) => [row.time, row.shellingType, row.target, row.direction, row.response].some((value) => value.trim()))
+    .map(({ time, shellingType, target, direction, response }) => ({ time, shellingType, target, direction, response }));
+  return { values, blocks, shellingRows };
+}
+export function pbdExportIssues(day: PbdDay): string[] {
+  const issues: string[] = [];
+  if (!validCrewDate(day.date)) return ["Вкажіть коректну дату ПБД."];
+  for (const item of PBD_PARAMETER_FIELDS.filter((item) => item.required)) {
+    if (!day.values[item.key]?.trim()) issues.push("Заповніть: " + item.label + ".");
+  }
+  for (const [key, value] of Object.entries(day.values)) {
+    if (value.length > maxTextLength || hasUnsafeCharacters(value)) issues.push("Завеликий або некоректний текст: " + (fieldByKey.get(key)?.label ?? key) + ".");
+    if (fieldByKey.get(key)?.numeric && value.trim() && !/^\d+$/u.test(value.trim())) issues.push("Вкажіть ціле невід’ємне число: " + fieldByKey.get(key)?.label + ".");
+  }
+  const period = pbdPeriod(day.date);
+  day.events.forEach((event, index) => {
+    if (!event.included) return;
+    const prefix = "Подія " + String(index + 1) + ": ";
+    if (!event.text.trim()) issues.push(prefix + "додайте опис або вимкніть включення в донесення.");
+    if (!validCrewDate(event.date)) issues.push(prefix + "вкажіть коректну дату.");
+    if (event.time && !isTime(event.time)) issues.push(prefix + "вкажіть час у форматі ГГ:ХХ.");
+    if (validCrewDate(event.date) && (event.date < period.startDate || event.date > period.endDate
+      || event.time && isTime(event.time) && (event.date + "T" + event.time < period.startDate + "T" + period.startTime || event.date + "T" + event.time > period.endDate + "T" + period.endTime))) {
+      issues.push(prefix + "дата й час не входять у звітний період 18:01–18:00.");
+    }
+    if (event.text.length > maxTextLength || hasUnsafeCharacters(event.text)) issues.push(prefix + "завеликий або некоректний опис.");
+  });
+  return issues;
+}
+export function pbdFileName(day: PbdDay): string {
+  const unit = (day.values.unit_short_name?.trim() || "підрозділ").replace(/[<>:"/\\|?*]|\p{Cc}/gu, "_").replace(/[ .]+$/u, "").slice(0, 100);
+  return "Підсумкове бойове донесення_" + unit + "_" + pbdDisplayDate(day.date) + ".docx";
+}
+/** Plain text of the same template for copy/browser fallback, not a fake Word preview. */
+export function pbdDocumentText(day: PbdDay): string {
+  const document = buildPbdDocument(day);
+  const values = { ...document.values, shelling_rows: document.shellingRows.map((row, index) => [String(index + 1), row.time, row.shellingType, row.target, row.direction, row.response].join("\t")).join("\n") };
+  return template.paragraphs.map((paragraph) => paragraph.replace(/\{\{([a-z_]+)\}\}/gu, (_, key: string) => values[key as keyof typeof values] ?? "")).join("\n");
+}
+
+/** Every real placeholder must be owned by a form field or a derived document value. */
+export function pbdUnmappedTemplateKeys(): string[] {
+  return PBD_TEMPLATE_KEYS.filter((key) => !fieldByKey.has(key) && !specialKeys.has(key));
+}

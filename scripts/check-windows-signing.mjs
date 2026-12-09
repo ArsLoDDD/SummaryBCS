@@ -7,6 +7,7 @@ const tauriDirectory = path.join(projectRoot, "src-tauri");
 const baseConfig = JSON.parse(await readFile(path.join(tauriDirectory, "tauri.conf.json"), "utf8"));
 const signingScript = await readFile(path.join(tauriDirectory, "sign-windows.ps1"), "utf8");
 const workflow = await readFile(path.join(projectRoot, ".github", "workflows", "build-windows.yml"), "utf8");
+const packageJson = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
 const signCommand = baseConfig?.bundle?.windows?.signCommand;
 
 // A GUI EXE has subsystem 2 in both PE32 and PE32+ optional headers.
@@ -163,6 +164,20 @@ if (workflow.includes("tauri.template.conf.json") || workflow.includes("BCSTempl
   fail("варіант «Шаблон» поки не повинен входити до Windows matrix.");
 }
 
+// Paused applications remain available locally, but must not add CI builds or
+// published installers until they are explicitly enabled again.
+const matrix = workflow.match(/matrix:\s*\n\s*include:\s*\n([\s\S]*?)\n {4}steps:/u)?.[1] ?? "";
+const ciApplications = [...matrix.matchAll(/^\s*- app: (.+)$/gmu)].map((match) => match[1].trim());
+if (JSON.stringify(ciApplications) !== JSON.stringify(["Summary", "Editor"])) {
+  fail("Windows matrix наразі повинен містити тільки Summary та Editor.");
+}
+if (workflow.includes("tauri.strips") || /BCS-Windows-Strips|StripsEditor|StripsRegistry/u.test(matrix)) {
+  fail("Strips і Strips Registry тимчасово не повинні збиратися в Actions.");
+}
+if (packageJson.scripts?.["build:ci"] !== "npm run build && npm run build:editor") {
+  fail("build:ci наразі повинен збирати тільки Summary та Editor, без локальних варіантів Strips.");
+}
+
 const configNames = (await readdir(tauriDirectory))
   .filter((name) => /^tauri(?:\.[^.]+)?\.conf\.json$/.test(name) && name !== "tauri.conf.json");
 
@@ -176,5 +191,6 @@ for (const configName of configNames) {
 if (!process.exitCode) {
   console.log(`Windows GUI policy: OK (${rustEntries.size} Rust entry points, 7 PE-header regression checks).`);
   console.log(`Windows signing policy: OK (${configNames.length + 1} Tauri-конфігурації).`);
+  console.log(`Windows CI applications: OK (${ciApplications.join(", ")}).`);
 }
 
