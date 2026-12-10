@@ -1,6 +1,7 @@
 import type { BcsEditorData } from "./bcsEditorData";
 import { validCrewDate } from "./crewRegister";
 import { bcsPaymentPeople } from "./paymentSources";
+import { recordPaymentBcsAccounting, type PaymentBcsAccounting } from "./paymentBcsAccounting";
 
 export interface PaymentBcsLiveSource { date: string; data: BcsEditorData }
 export interface PaymentBcsLiveBinding {
@@ -9,6 +10,7 @@ export interface PaymentBcsLiveBinding {
   paymentDataFingerprint?: string;
   paymentMetadataPending: boolean;
   paymentMetadataCommitReady?: boolean;
+  paymentAccounting?: PaymentBcsAccounting;
 }
 
 /** Presentation, position and aircraft edits are not attendance facts. */
@@ -27,19 +29,20 @@ export function paymentBcsFingerprint(data: BcsEditorData): string {
 
 export const validPaymentBcsFingerprint = (value: unknown): value is string => typeof value === "string" && /^bcs1:(?:0|[1-9]\d{0,8}):[0-9a-f]{16}$/u.test(value);
 
-export function confirmedPaymentBcsBinding(data: BcsEditorData, date: string): PaymentBcsLiveBinding {
+export function confirmedPaymentBcsBinding(data: BcsEditorData, date: string, accounting?: PaymentBcsAccounting): PaymentBcsLiveBinding {
   return {
     paymentDataDate: validCrewDate(date) ? date : undefined,
     paymentLiveData: structuredClone(data),
     paymentDataFingerprint: paymentBcsFingerprint(data),
     paymentMetadataPending: false,
     paymentMetadataCommitReady: false,
+    ...(accounting ? { paymentAccounting: accounting } : {}),
   };
 }
 
 /** A crash during typing may save canonical text before blur. Do not turn it
  * into a payroll identity merely because that draft has been reopened. */
-export function restoredPaymentBcsBinding(data: BcsEditorData, _legacyDate: string | null | undefined, reportDate: string, fingerprint?: string): PaymentBcsLiveBinding {
+export function restoredPaymentBcsBinding(data: BcsEditorData, _legacyDate: string | null | undefined, reportDate: string, fingerprint?: string, accounting?: PaymentBcsAccounting): PaymentBcsLiveBinding {
   const current = paymentBcsFingerprint(data);
   const pending = fingerprint !== undefined && fingerprint !== current;
   return {
@@ -50,12 +53,13 @@ export function restoredPaymentBcsBinding(data: BcsEditorData, _legacyDate: stri
     paymentDataFingerprint: fingerprint ?? current,
     paymentMetadataPending: pending,
     paymentMetadataCommitReady: false,
+    ...(accounting ? { paymentAccounting: accounting } : {}),
   };
 }
 
 /** Restore the selected day only; never expand periods or fill other dates. */
-export function adoptRestoredBcsAttendance(data: BcsEditorData, date: string | null | undefined, reportDate: string, fingerprint?: string): { data: BcsEditorData; binding: PaymentBcsLiveBinding } {
-  return { data, binding: restoredPaymentBcsBinding(data, date, reportDate, fingerprint) };
+export function adoptRestoredBcsAttendance(data: BcsEditorData, date: string | null | undefined, reportDate: string, fingerprint?: string, accounting?: PaymentBcsAccounting): { data: BcsEditorData; binding: PaymentBcsLiveBinding } {
+  return { data, binding: restoredPaymentBcsBinding(data, date, reportDate, fingerprint, accounting) };
 }
 
 /** Date changes reuse only the last committed clone. In-progress text in the
@@ -89,7 +93,9 @@ export function bcsPaymentStatusChanged(before: BcsEditorData, after: BcsEditorD
 export function applyPaymentBcsEdit(binding: PaymentBcsLiveBinding, before: BcsEditorData, after: BcsEditorData, date: string, publish: boolean, forceDay = false): PaymentBcsLiveBinding {
   if (publish) {
     if (!forceDay && before === after && date === binding.paymentDataDate && binding.paymentLiveData && !binding.paymentMetadataPending) return binding;
-    return confirmedPaymentBcsBinding(after, date);
+    const changed = paymentBcsFingerprint(before) !== paymentBcsFingerprint(after);
+    const accounting = changed ? recordPaymentBcsAccounting(binding.paymentAccounting, after, date, before) : binding.paymentAccounting;
+    return confirmedPaymentBcsBinding(after, date, accounting);
   }
   if (paymentBcsFingerprint(before) === paymentBcsFingerprint(after)) return binding;
   return { ...binding, paymentMetadataPending: true, paymentMetadataCommitReady: true };
@@ -98,7 +104,9 @@ export function applyPaymentBcsEdit(binding: PaymentBcsLiveBinding, before: BcsE
 /** Inline text is a draft until blur; typed partial names never become payroll people. */
 export function commitPaymentBcsMetadata(binding: PaymentBcsLiveBinding, data: BcsEditorData, date: string): PaymentBcsLiveBinding {
   if (!binding.paymentMetadataPending || !binding.paymentMetadataCommitReady) return binding;
-  return confirmedPaymentBcsBinding(data, date);
+  const accounting = paymentBcsFingerprint(data) !== binding.paymentDataFingerprint
+    ? recordPaymentBcsAccounting(binding.paymentAccounting, data, date, binding.paymentLiveData) : binding.paymentAccounting;
+  return confirmedPaymentBcsBinding(data, date, accounting);
 }
 
 export function paymentBcsLiveSource(binding: Pick<PaymentBcsLiveBinding, "paymentDataDate" | "paymentLiveData">, ready: boolean, blocked: boolean): PaymentBcsLiveSource | undefined {

@@ -5,6 +5,7 @@ import type { CrewFlightData, FlightPlanByBlock } from "./flightPlan";
 import type { PbdReferenceCompletion, PbdReferenceState, PbdReferenceEdit, PbdReferenceEditResult } from "./pbdReferences";
 import type { BcsPaymentSnapshot } from "./paymentSources";
 import type { PaymentBcsLiveSource } from "./paymentBcsLive";
+import type { PaymentBcsAccounting } from "./paymentBcsAccounting";
 
 export interface SharedEditorBridge {
   unitName: string;
@@ -19,6 +20,7 @@ export interface SharedEditorBridge {
   paymentLiveSource?: PaymentBcsLiveSource;
   /** Committed current roster only; never a dated attendance source. */
   paymentRosterData?: BcsEditorData;
+  paymentAccounting?: PaymentBcsAccounting;
   capturePaymentSnapshot?: () => BcsPaymentSnapshot;
   ready: boolean;
   blocked: boolean;

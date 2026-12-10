@@ -3,6 +3,7 @@ import { crewFlightData, FLIGHT_DATA_LABELS, LEGACY_FLIGHT_STRING_FIELDS, validF
 import { FLIGHT_WEATHER_FIELDS } from "./flightWeather";
 import { validCrewDate } from "./crewRegister";
 import { paymentBcsFingerprint, validPaymentBcsFingerprint } from "./paymentBcsLive";
+import { validPaymentBcsAccounting, type PaymentBcsAccounting } from "./paymentBcsAccounting";
 import { restoreAttendancePeriods, type AttendancePeriod } from "./attendancePeriods";
 import { DEFAULT_BATTALION_HEADING, validBattalionHeading } from "./bcsSettings";
 import {
@@ -19,6 +20,7 @@ export interface WorkspaceDraft {
   /** Absent is a legacy draft; null deliberately has no dated payroll binding. */
   paymentDataDate?: string | null;
   paymentDataFingerprint?: string;
+  paymentAccounting?: PaymentBcsAccounting;
   structureType: StructureType;
   authorizedStrength: number;
   blocks: StructureBlock[];
@@ -53,6 +55,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   if (raw.paymentDataDate !== undefined && raw.paymentDataDate !== null
     && (typeof raw.paymentDataDate !== "string" || !validCrewDate(raw.paymentDataDate))) return null;
   if (raw.paymentDataFingerprint !== undefined && !validPaymentBcsFingerprint(raw.paymentDataFingerprint)) return null;
+  if (raw.paymentAccounting !== undefined && !validPaymentBcsAccounting(raw.paymentAccounting)) return null;
   const knownKinds = new Set(BLOCK_TYPES.map((item) => item.value));
   const seenIds = new Set<string>();
   const blocks: StructureBlock[] = [];
@@ -161,6 +164,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     battalionHeading: typeof raw.battalionHeading === "string" ? raw.battalionHeading : DEFAULT_BATTALION_HEADING,
     paymentDataDate: raw.paymentDataDate === null ? null : typeof raw.paymentDataDate === "string" ? raw.paymentDataDate : validCrewDate(raw.reportDate) ? raw.reportDate : null,
     paymentDataFingerprint: raw.paymentDataFingerprint ?? paymentBcsFingerprint(data),
+    ...(raw.paymentAccounting === undefined ? {} : { paymentAccounting: structuredClone(raw.paymentAccounting) }),
     authorizedStrength: raw.authorizedStrength, ...data, importWarnings, commanderByBlock, flightPlanByBlock,
   };
   return { draft, data };

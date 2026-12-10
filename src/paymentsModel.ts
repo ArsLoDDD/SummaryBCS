@@ -43,7 +43,7 @@ export interface PaymentParameters {
   sectionThreeFirst: string; sectionThreeSecond: string; sectionThreeThird: string;
 }
 export interface PaymentMonth { month: string; people: PaymentPerson[]; parameters: PaymentParameters }
-export interface PaymentsWorkspaceState { version: 1; selectedMonth: string; months: Record<string, PaymentMonth>; bcsSnapshots?: Record<string, BcsPaymentSnapshot> }
+export interface PaymentsWorkspaceState { version: 1; selectedMonth: string; months: Record<string, PaymentMonth>; bcsSnapshots?: Record<string, BcsPaymentSnapshot>; baselineBcsMigration?: 1 }
 export const PAYMENT_OPTIONS: ReadonlyArray<{ value: PaymentStatus; label: string; detail: string; tone: string }> = [
   { value: "БР", label: "БР", detail: "100 тис.", tone: "green" },
   { value: "БР30", label: "БР", detail: "30 тис.", tone: "yellow" },
@@ -190,7 +190,7 @@ function newMonth(month: string, unitName: string, data?: BcsEditorData, previou
   return data ? syncPaymentPeople(result, data) : result;
 }
 export function createPaymentsWorkspace(month = currentPaymentMonth(), unitName = "", data?: BcsEditorData): PaymentsWorkspaceState {
-  return { version: 1, selectedMonth: month, months: { [month]: newMonth(month, unitName, data) } };
+  return { version: 1, selectedMonth: month, months: { [month]: newMonth(month, unitName, data) }, baselineBcsMigration: 1 };
 }
 export function openPaymentsMonth(state: PaymentsWorkspaceState, month: string, unitName = "", data?: BcsEditorData): PaymentsWorkspaceState {
   paymentDays(month);
@@ -286,6 +286,7 @@ function fail(): never { throw new Error("Чернетка виплат має �
 /** Strict restoration: a bad record rejects the whole payload, never silently drops facts. */
 export function restorePaymentsWorkspace(value: unknown): PaymentsWorkspaceState {
   if (!object(value) || value.version !== 1 || !text(value.selectedMonth, 7) || !validPaymentMonth(value.selectedMonth) || !object(value.months)) return fail();
+  if (value.baselineBcsMigration !== undefined && value.baselineBcsMigration !== 1) return fail();
   const entries = Object.entries(value.months);
   if (entries.length < 1 || entries.length > 2412 || !Object.hasOwn(value.months, value.selectedMonth)) return fail();
   const months: Record<string, PaymentMonth> = {};
@@ -339,7 +340,7 @@ export function restorePaymentsWorkspace(value: unknown): PaymentsWorkspaceState
     });
     months[key] = repairPaymentPeople({ month: key, people, parameters: { ...parameters, combatAreas: [...parameters.combatAreas] } as unknown as PaymentParameters });
   }
-  return { version: 1, selectedMonth: value.selectedMonth, months, ...(value.bcsSnapshots === undefined ? {} : { bcsSnapshots: restoreBcsPaymentSnapshots(value.bcsSnapshots) }) };
+  return { version: 1, selectedMonth: value.selectedMonth, months, ...(value.bcsSnapshots === undefined ? {} : { bcsSnapshots: restoreBcsPaymentSnapshots(value.bcsSnapshots) }), ...(value.baselineBcsMigration === undefined ? {} : { baselineBcsMigration: 1 }) };
 }
 export function validatePaymentsDraftPayload(payload: string): string {
   if (new TextEncoder().encode(payload).byteLength > MAX_DRAFT_BYTES) throw new Error("Чернетка виплат перевищує 20 МБ. Зміни ще не збережено.");

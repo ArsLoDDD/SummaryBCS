@@ -2,13 +2,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeEditorData } from "./bcsEditorData";
 import { createBlock, emptyPerson } from "./structure";
 import { createPaymentsWorkspace, effectivePaymentDay, effectivePaymentStatus, openPaymentsMonth, paymentCounts, buildPaymentReport, restorePaymentsWorkspace, setPaymentDays } from "./paymentsModel";
-import { refreshPaymentWorkspace } from "./paymentsWorkspaceState";
+import { refreshPaymentWorkspace as refreshWorkspace } from "./paymentsWorkspaceState";
+import { recordPaymentBcsAccounting, type PaymentBcsAccounting } from "./paymentBcsAccounting";
+let accounting: PaymentBcsAccounting | undefined;
+// These policy tests explicitly commit a BCS roster before each observation.
+const refreshPaymentWorkspace: typeof refreshWorkspace = (state, pbd, today, data) => {
+  if (data) accounting = recordPaymentBcsAccounting(accounting, data, today);
+  return refreshWorkspace(state, pbd, today, data, accounting);
+};
 const day = (date: string) => { vi.setSystemTime(new Date(date + "T12:00:00Z")); return date; };
 function roster(names = ["ПРИКЛАД Іван"], id = "crew") {
   const block = { ...createBlock("crew"), id, slots: Math.max(1, names.length) };
   return normalizeEditorData([block], Object.fromEntries(names.map((fullName, index) => [`${id}:${index}`, { ...emptyPerson(id), fullName, rank: "солдат", location: "ОХ" }])));
 }
-beforeEach(() => { vi.useFakeTimers(); day("2026-12-09"); });
+beforeEach(() => { accounting = undefined; vi.useFakeTimers(); day("2026-12-09"); });
 afterEach(() => vi.useRealTimers());
 describe("forward-only baseline30 policy", () => {
   it("starts today, stays compact and has no attendance proof", () => {

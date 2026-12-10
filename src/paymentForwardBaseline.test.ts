@@ -4,6 +4,7 @@ import { createBlock, emptyPerson } from "./structure";
 import { createPbdWorkspace } from "./pbdModel";
 import { createPaymentsWorkspace, effectivePaymentDay, effectivePaymentStatus, paymentCounts, restorePaymentsWorkspace, setPaymentDays, updatePaymentMonth } from "./paymentsModel";
 import { mergeLivePaymentBcsSource, refreshPaymentWorkspace } from "./paymentsWorkspaceState";
+import { recordPaymentBcsAccounting } from "./paymentBcsAccounting";
 
 function roster() {
   const block = { ...createBlock("companyManagement"), id: "roster", slots: 1 };
@@ -17,7 +18,7 @@ describe("forward-only default and actual BCS status integration", () => {
   it("starts at today without inventing dated BCS or filling old and future blanks", () => {
     const data = roster();
     const initial = createPaymentsWorkspace("2026-12", "УМОВНА РОТА", data);
-    const result = refreshPaymentWorkspace(initial, createPbdWorkspace("2026-12-09"), "2026-12-09", data).state;
+    const result = refreshPaymentWorkspace(initial, createPbdWorkspace("2026-12-09"), "2026-12-09", data, recordPaymentBcsAccounting(undefined, data, "2026-12-09")).state;
     const person = result.months["2026-12"].people[0];
     expect(effectivePaymentStatus(person, "2026-12-08")).toBeUndefined();
     expect(effectivePaymentStatus(person, "2026-12-09")).toBe("30");
@@ -33,7 +34,7 @@ describe("forward-only default and actual BCS status integration", () => {
     const data = updateEditorPerson(roster(), "roster", 0, { location: "ВІДП" });
     let state = createPaymentsWorkspace("2026-12", "УМОВНА РОТА", data);
     state = mergeLivePaymentBcsSource(state, { date: "2026-12-10", data }, new Date());
-    state = refreshPaymentWorkspace(state, createPbdWorkspace("2026-12-09"), "2026-12-09", data).state;
+    state = refreshPaymentWorkspace(state, createPbdWorkspace("2026-12-09"), "2026-12-09", data, recordPaymentBcsAccounting(undefined, data, "2026-12-09")).state;
     expect(effectivePaymentStatus(state.months["2026-12"].people[0], "2026-12-09")).toBe("30");
     state = mergeLivePaymentBcsSource(state, { date: "2026-12-09", data }, new Date());
     state = refreshPaymentWorkspace(state, createPbdWorkspace("2026-12-09"), "2026-12-09", data).state;

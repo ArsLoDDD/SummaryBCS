@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   BLOCK_TYPES,
   LOCATIONS,
+  RANKS,
   QUICK_BLOCK_TYPES,
   STRUCTURE_TYPES,
   createBlock,
@@ -31,6 +32,16 @@ const blocks: StructureBlock[] = [
 ];
 
 describe("structure helpers", () => {
+  it("offers рядовий without replacing existing ranks or rejecting personal data", () => {
+    expect(RANKS).toContain("рядовий");
+    expect(RANKS).toContain("рекрут");
+    expect(RANKS).toContain("солдат");
+    expect(new Set(RANKS).size).toBe(RANKS.length);
+    const person = { ...emptyPerson("crew"), rank: "рядовий", fullName: "ПРИКЛАД Іван", location: "ОХ" };
+    expect(missingRequiredPersonFields(person)).toEqual([]);
+    expect(peopleForExport(blocks, { "crew:0": person })[2].rank).toBe("рядовий");
+  });
+
   it("offers only company and platoon structures", () => {
     expect(STRUCTURE_TYPES.map((item) => item.value)).toEqual(["company", "platoon"]);
   });

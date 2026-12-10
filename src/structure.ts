@@ -123,6 +123,7 @@ export const BCS_HEADERS = bcsSchema.headers;
 
 export const RANKS = [
   "рекрут",
+  "рядовий",
   "солдат",
   "старший солдат",
   "молодший сержант",

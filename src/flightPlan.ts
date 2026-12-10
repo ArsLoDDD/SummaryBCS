@@ -113,6 +113,7 @@ export type FlightSource = Pick<SharedEditorBridge, "unitName" | "reportDate" | 
 
 // The same display rules as RaportGen's flight-plan model, not the BCS functional UAV type.
 const FLIGHT_PLAN_SHORT_RANKS: Record<string, string> = {
+  "рядовий": "ряд.",
   "солдат": "сол.", "старший солдат": "ст. сол.", "молодший сержант": "мол. серж.",
   "сержант": "серж.", "старший сержант": "ст. серж.", "головний сержант": "гол. серж.",
   "штаб-сержант": "штаб-серж.", "майстер-сержант": "майстер-серж.",
@@ -129,7 +130,7 @@ const FLIGHT_PLAN_RANK_GROUPS = [
   ["старший майстер-сержант", "старший майстер-старшина"], ["майстер-сержант", "майстер-старшина"],
   ["штаб-сержант", "штаб-старшина"], ["головний сержант", "головний корабельний старшина"],
   ["старшина"], ["старший сержант", "головний старшина"], ["сержант", "старшина 1 статті"],
-  ["молодший сержант", "старшина 2 статті"], ["старший солдат", "старший матрос"], ["солдат", "матрос"],
+  ["молодший сержант", "старшина 2 статті"], ["старший солдат", "старший матрос"], ["солдат", "матрос", "рядовий"],
 ];
 const flightPlanRankWeight = new Map(FLIGHT_PLAN_RANK_GROUPS.flatMap((group, weight) => group.map((rank) => [rank, weight] as const)));
 const flightPlanRankAliases = new Map(Object.entries(FLIGHT_PLAN_SHORT_RANKS).map(([rank, short]) => [short, rank]));

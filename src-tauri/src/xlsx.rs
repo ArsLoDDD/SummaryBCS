@@ -143,7 +143,7 @@ fn column_index(reference: &str) -> Option<usize> {
             .checked_mul(26)?
             .checked_add((letter.to_ascii_uppercase() as u8 - b'A' + 1) as usize)?;
     }
-    found.then_some(value - 1)
+    found.then(|| value - 1)
 }
 
 fn cell_value(fragment: &str, shared: &[String]) -> String {
@@ -395,6 +395,17 @@ pub fn write_bcs_workbook(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_columns_beyond_z_and_rejects_missing_letters_without_panicking() {
+        assert_eq!(column_index("Z3"), Some(25));
+        assert_eq!(column_index("AA3"), Some(26));
+        assert_eq!(column_index("AI3"), Some(34));
+        assert_eq!(column_index("XFD1"), Some(16383));
+        for reference in ["", "3", "[3", "?1"] {
+            assert_eq!(column_index(reference), None);
+        }
+    }
 
     fn write_test_archive(path: &Path, entries: &[(&str, &[u8])]) {
         let file = File::create(path).unwrap();

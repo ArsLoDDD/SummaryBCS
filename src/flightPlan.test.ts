@@ -239,6 +239,14 @@ describe("shared flight plan", () => {
     cells = projectFlightPlan(value).rows[0].cells;
     expect(cells[5]).toBe("ст. сол. ТЕСТЕНКО (A)");
   });
+  it("includes рядовий in flight-plan personnel without changing the stored rank", () => {
+    const value = source();
+    value.data.peopleBySlot["a:0"].rank = "рядовий";
+    const cells = projectFlightPlan(value).rows[0].cells;
+    expect(cells[5]).toBe("ряд. ТЕСТ A. (A)");
+    expect(value.data.peopleBySlot["a:0"].rank).toBe("рядовий");
+    expect(flightPlanIssues(value)).toEqual([]);
+  });
   it("sorts the displayed crew by rank and name while keeping the selected commander and the BCS slot order unchanged", () => {
     const value = source();
     const block = { ...value.data.blocks[0], slots: 5 };

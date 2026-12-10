@@ -29,8 +29,9 @@ const SUMMARY_UAV_TYPES: [&str; 7] = [
     "ФПВ",
     "ФПВ Перехоплювач",
 ];
-const RANKS: [&str; 18] = [
+const RANKS: [&str; 19] = [
     "рекрут",
+    "рядовий",
     "солдат",
     "старший солдат",
     "молодший сержант",
@@ -638,8 +639,16 @@ fn esc(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn column(index: usize) -> char {
-    (b'A' + index as u8) as char
+fn column(mut index: usize) -> String {
+    let mut letters = Vec::new();
+    loop {
+        letters.push((b'A' + (index % 26) as u8) as char);
+        if index < 26 {
+            break;
+        }
+        index = index / 26 - 1;
+    }
+    letters.into_iter().rev().collect()
 }
 
 fn text_cell(column_index: usize, row: usize, value: &str, style: usize) -> String {
@@ -831,7 +840,7 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             index + 1
         ));
     }
-    sheet.push_str("<col min=\"17\" max=\"23\" width=\"0\" hidden=\"1\" customWidth=\"1\"/></cols><sheetData><row r=\"1\" ht=\"18\" customHeight=\"1\">");
+    sheet.push_str(&format!("<col min=\"17\" max=\"{}\" width=\"0\" hidden=\"1\" customWidth=\"1\"/></cols><sheetData><row r=\"1\" ht=\"18\" customHeight=\"1\">", (16 + RANKS.len()).max(23)));
     sheet.push_str(&text_cell(
         0,
         1,
@@ -849,7 +858,13 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
     ));
     sheet.push_str(&text_cell(16, 1, "__BCS_BATTALION_HEADING_V1", 0));
     sheet.push_str(&text_cell(17, 1, &request.battalion_heading, 0));
-    sheet.push_str("</row><row r=\"2\" ht=\"44.25\" customHeight=\"1\"/><row r=\"4\" ht=\"30\" customHeight=\"1\">");
+    sheet.push_str("</row><row r=\"2\" ht=\"44.25\" customHeight=\"1\"/><row r=\"3\">");
+    // The full rank list exceeds Excel's 255-character inline limit. Keep it
+    // on the existing sheet, entirely outside the visible/printed A:P area.
+    for (index, rank) in RANKS.iter().enumerate() {
+        sheet.push_str(&text_cell(16 + index, 3, rank, 0));
+    }
+    sheet.push_str("</row><row r=\"4\" ht=\"30\" customHeight=\"1\">");
     for (index, header) in schema.headers.iter().enumerate() {
         sheet.push_str(&text_cell(index, 4, header, 3));
         merges.push(format!("{}4:{}5", column(index), column(index)));
@@ -1040,11 +1055,11 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             "Оберіть тип БпАК зі списку.",
         )?);
     }
-    validations.push(inline_data_validation(
+    validations.push(data_validation(
         &format!("L7:L{data_end}"),
-        RANKS.iter().copied(),
+        &format!("$Q$3:${}$3", column(16 + RANKS.len() - 1)),
         "Оберіть військове звання зі списку.",
-    )?);
+    ));
     validations.push(inline_data_validation(
         &format!("O7:O{data_end}"),
         schema.locations.iter().map(String::as_str),
@@ -1077,19 +1092,22 @@ fn inline_data_validation<'a>(
     }
 
     // Excel limits a literal data-validation list (including its surrounding
-    // quotes) to 255 UTF-16 code units. Keeping the values inline removes the
-    // need for a separate lookup worksheet or workbook-level defined names.
+    // quotes) to 255 UTF-16 code units. Longer lists use a same-sheet range.
     let formula = format!("\"{}\"", values.join(","));
     if formula.encode_utf16().count() > 255 {
         return Err("Випадаючий список перевищує обмеження Excel у 255 символів.".into());
     }
 
-    Ok(format!(
+    Ok(data_validation(cells, &formula, error))
+}
+
+fn data_validation(cells: &str, formula: &str, error: &str) -> String {
+    format!(
         "<dataValidation type=\"list\" allowBlank=\"1\" showErrorMessage=\"1\" errorStyle=\"stop\" errorTitle=\"Недопустиме значення\" error=\"{}\" sqref=\"{}\"><formula1>{}</formula1></dataValidation>",
         esc(error),
         esc(cells),
-        esc(&formula),
-    ))
+        esc(formula),
+    )
 }
 
 fn countifs_formula(data_end: usize, extra_pairs: &[(&str, &str)], exclude_absent: bool) -> String {
@@ -1645,6 +1663,21 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn worksheet_columns_continue_past_z_for_hidden_rank_values() {
+        for (index, expected) in [
+            (0, "A"),
+            (25, "Z"),
+            (26, "AA"),
+            (34, "AI"),
+            (701, "ZZ"),
+            (702, "AAA"),
+            (16383, "XFD"),
+        ] {
+            assert_eq!(column(index), expected);
+        }
+    }
+
     fn summary_value(xml: &str, label: &str) -> i64 {
         let marker = format!(">{}</t>", esc(label));
         let label_at = xml
@@ -1702,7 +1735,7 @@ mod tests {
     }
 
     #[test]
-    fn exports_blank_template_with_inline_validations_and_formulas() {
+    fn exports_blank_template_with_validations_and_formulas() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("template.xlsx");
         export_template(TemplateRequest {
@@ -1741,6 +1774,10 @@ mod tests {
         assert!(sheet.contains("Літаковий Ударний"));
         assert!(sheet.contains("ПТЗ Новостав"));
         assert!(sheet.contains("старший майстер-сержант"));
+        assert!(sheet.contains("<formula1>$Q$3:$AI$3</formula1>"));
+        for (index, rank) in RANKS.iter().enumerate() {
+            assert!(sheet.contains(&text_cell(16 + index, 3, rank, 0)));
+        }
         assert!(!sheet.contains("<formula1>CrewStatuses</formula1>"));
         assert!(!sheet.contains("<formula1>UavTypes</formula1>"));
         assert!(!sheet.contains("<formula1>Locations</formula1>"));
@@ -1765,7 +1802,7 @@ mod tests {
         assert!(styles.contains("<fgColor rgb=\"FFFDEADA\"/><bgColor rgb=\"FFFDEADA\"/>"));
         assert!(!styles.contains("<fgColor rgb=\"FFD7E48D\"/><bgColor rgb=\"FF000000\"/>"));
         assert!(!sheet.contains("ТЕСТОВИЙ ПІДРОЗДІЛ (Рота)"));
-        assert!(sheet.contains("<col min=\"17\" max=\"23\" width=\"0\" hidden=\"1\""));
+        assert!(sheet.contains("<col min=\"17\" max=\"35\" width=\"0\" hidden=\"1\""));
         assert!(sheet.contains("<mergeCell ref=\"A7:A9\"/>"));
         assert!(sheet.contains("<c r=\"A8\" s=\"171\""));
         assert!(sheet.contains("<c r=\"J9\" s=\"171\""));
@@ -2259,7 +2296,9 @@ mod tests {
         let schema = schema().unwrap();
         assert!(inline_data_validation("A1", CREW_STATUSES.iter().copied(), "Помилка").is_ok());
         assert!(inline_data_validation("A1", UAV_TYPES.iter().copied(), "Помилка").is_ok());
-        assert!(inline_data_validation("A1", RANKS.iter().copied(), "Помилка").is_ok());
+        // The complete ranks are retained as a range rather than truncated or
+        // emitted as an inline list that Excel would reject.
+        assert!(inline_data_validation("A1", RANKS.iter().copied(), "Помилка").is_err());
         assert!(inline_data_validation(
             "A1",
             schema.locations.iter().map(String::as_str),
@@ -2300,6 +2339,36 @@ mod tests {
         assert!(sheet.contains("ІВАНОВ Іван Іванович"));
         assert!(sheet.contains("<t xml:space=\"preserve\">=НЕ ФОРМУЛА</t>"));
         assert!(sheet.contains("<c r=\"F7\" s=\"171\"><v>4</v></c>"));
+    }
+
+    #[test]
+    fn new_rank_survives_filled_bcs_export_and_reimport_without_hidden_lookup_people() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rank.xlsx");
+        let mut people = complete_people();
+        people[2].rank = "рядовий".into();
+        export_filled(FilledBcsRequest {
+            unit_name: "ТЕСТОВИЙ ПІДРОЗДІЛ".into(),
+            report_date: "08.10.2026".into(),
+            structure_type: StructureType::Company,
+            authorized_strength: 5,
+            blocks: blocks(),
+            people,
+            output_path: path.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        let imported =
+            crate::editor_import::import_bcs_editor(path.to_string_lossy().into_owned()).unwrap();
+        let imported = serde_json::to_value(imported).unwrap();
+        let people = imported["peopleBySlot"].as_object().unwrap();
+        assert_eq!(people.len(), 5);
+        assert_eq!(
+            people
+                .values()
+                .find(|person| person["fullName"] == "ІВАНОВ Три")
+                .unwrap()["rank"],
+            "рядовий"
+        );
     }
 
     #[test]

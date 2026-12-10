@@ -25,6 +25,7 @@ import { completePbdReferenceData, editPbdReferenceData, type PbdReferenceComple
 import { clampNumberStepperValue, parseNumberStepperInput } from "./numberStepper";
 import { currentBcsPaymentDate, snapshotBcsPayments, type BcsPaymentSnapshot } from "./paymentSources";
 import { adoptRestoredBcsAttendance, applyPaymentBcsEdit, commitPaymentBcsMetadata, confirmedPaymentBcsBinding, paymentBcsLiveSource, rebindPaymentBcsDate, type PaymentBcsLiveBinding } from "./paymentBcsLive";
+import { emptyPaymentBcsAccounting, recordPaymentBcsAccounting } from "./paymentBcsAccounting";
 import {
   BCS_HEADERS,
   BLOCK_TYPES,
@@ -234,6 +235,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     data: normalizeEditorData(createDefaultCompanyBlocks(), {}),
     commanderByBlock: {},
     paymentMetadataPending: false,
+    paymentAccounting: emptyPaymentBcsAccounting(),
   }));
   const { data: editorData, commanderByBlock } = core;
   const changeReportDate = useCallback((date: string) => {
@@ -375,22 +377,22 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     const snapshot = snapshotBcsPayments(current.date, current.data, "confirmed");
     setPaymentSnapshot(snapshot);
     setCore((previous) => previous.data === current.data
-      ? { ...previous, ...confirmedPaymentBcsBinding(current.data, current.date) }
+      ? { ...previous, ...confirmedPaymentBcsBinding(current.data, current.date, previous.paymentAccounting) }
       : previous);
     return snapshot;
   }, [isEditor, draftReady, draftLoadBlocked]);
   const draftPayload = useMemo(() => JSON.stringify({
-    version: 1, unitName, battalionHeading, reportDate, paymentDataDate: core.paymentDataDate ?? null, paymentDataFingerprint: core.paymentDataFingerprint, structureType, authorizedStrength,
+    version: 1, unitName, battalionHeading, reportDate, paymentDataDate: core.paymentDataDate ?? null, paymentDataFingerprint: core.paymentDataFingerprint, paymentAccounting: core.paymentAccounting, structureType, authorizedStrength,
     blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock,
-  } satisfies WorkspaceDraft), [unitName, battalionHeading, reportDate, core.paymentDataDate, core.paymentDataFingerprint, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock]);
+  } satisfies WorkspaceDraft), [unitName, battalionHeading, reportDate, core.paymentDataDate, core.paymentDataFingerprint, core.paymentAccounting, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock]);
   latestDraftPayload.current = draftPayload;
   const paymentLiveSource = useMemo(() => isEditor ? paymentBcsLiveSource({ paymentDataDate: core.paymentDataDate, paymentLiveData: core.paymentLiveData }, draftReady, draftLoadBlocked) : undefined,
     [isEditor, core.paymentDataDate, core.paymentLiveData, draftReady, draftLoadBlocked]);
   const sharedState = useMemo<SharedEditorBridge>(() => ({
-    unitName, reportDate, data: editorData, commanderByBlock, flightPlanByBlock, setCrewFlightData, completePbdReferences, editPbdReferences, paymentSnapshot, capturePaymentSnapshot, paymentLiveSource, paymentRosterData: core.paymentRosterData,
+    unitName, reportDate, data: editorData, commanderByBlock, flightPlanByBlock, setCrewFlightData, completePbdReferences, editPbdReferences, paymentSnapshot, capturePaymentSnapshot, paymentLiveSource, paymentRosterData: core.paymentRosterData, paymentAccounting: core.paymentAccounting,
     ready: draftReady, blocked: draftLoadBlocked, busy,
     setUnitName, setReportDate: changeReportDate,
-  }), [unitName, reportDate, editorData, commanderByBlock, draftReady, draftLoadBlocked, busy, flightPlanByBlock, setCrewFlightData, completePbdReferences, editPbdReferences, paymentSnapshot, capturePaymentSnapshot, paymentLiveSource, core.paymentRosterData, changeReportDate]);
+  }), [unitName, reportDate, editorData, commanderByBlock, draftReady, draftLoadBlocked, busy, flightPlanByBlock, setCrewFlightData, completePbdReferences, editPbdReferences, paymentSnapshot, capturePaymentSnapshot, paymentLiveSource, core.paymentRosterData, core.paymentAccounting, changeReportDate]);
   useEffect(() => {
     onSharedState?.(sharedState);
   }, [onSharedState, sharedState]);
@@ -427,7 +429,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     setReportDate(draft.reportDate);
     setStructureType(draft.structureType);
     setAuthorizedStrength(draft.authorizedStrength);
-    const restored = adoptRestoredBcsAttendance(data, draft.paymentDataDate, draft.reportDate, draft.paymentDataFingerprint);
+    const restored = adoptRestoredBcsAttendance(data, draft.paymentDataDate, draft.reportDate, draft.paymentDataFingerprint, draft.paymentAccounting ?? emptyPaymentBcsAccounting());
     setCore({ data: restored.data, commanderByBlock: reconcileCrewCommanders(data, restored.data, draft.commanderByBlock ?? {}), ...restored.binding, ...(!restored.binding.paymentMetadataPending ? { paymentRosterData: restored.data } : {}) });
     setImportWarnings(draft.importWarnings ?? []);
     setFlightPlanByBlock(draft.flightPlanByBlock ?? {});
@@ -640,9 +642,12 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
         await saveQueue.flush();
       }
       const backupPath = await invoke<string | null>("backup_workspace_draft", { variant });
-      await saveQueue.enqueue(JSON.stringify(restored.draft));
+      // An explicit dated workbook import is a committed BCS, unlike ordinary
+      // startup restoration of an old draft whose first edit date is unknown.
+      const imported = { ...restored, draft: { ...restored.draft, paymentAccounting: recordPaymentBcsAccounting(core.paymentAccounting, restored.data, restored.draft.reportDate) } };
+      await saveQueue.enqueue(JSON.stringify(imported.draft));
       await saveQueue.flush();
-      applyRestoredWorkspace(restored);
+      applyRestoredWorkspace(imported);
       setDraftLoadBlocked(false);
       setDraftReady(true);
       setDraftStatus("saved");
@@ -723,7 +728,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
       }
       if (isEditor && reportDateRef.current === exportedDate) {
         setCore((current) => current.data === exportedData
-          ? { ...current, ...confirmedPaymentBcsBinding(exportedData, exportedDate) }
+          ? { ...current, ...confirmedPaymentBcsBinding(exportedData, exportedDate, current.paymentAccounting) }
           : current);
       }
     } catch (cause) {

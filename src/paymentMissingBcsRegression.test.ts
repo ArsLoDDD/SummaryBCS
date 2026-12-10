@@ -41,6 +41,7 @@ function sourceBridge(data: ReturnType<typeof persistedBcs>["data"], binding: Pa
     unitName: "УМОВНА РОТА", reportDate, data, commanderByBlock: {},
     ready: true, blocked: false, busy: false,
     paymentLiveSource: paymentBcsLiveSource(binding, true, false), paymentRosterData: data,
+    paymentAccounting: binding.paymentAccounting,
     setUnitName: () => undefined, setReportDate: () => undefined,
   };
 }
@@ -101,7 +102,9 @@ describe("saved BCS cannot disappear behind baseline 30", () => {
     const unbound: PaymentBcsLiveBinding = { paymentMetadataPending: false };
     const initial = resolvePaymentWorkspace(savedPayments(data), createPbdWorkspace(TODAY), TODAY, sourceBridge(data, unbound), new Date()).state;
     const previousPersonId = initial.months["2026-12"].people[0].id;
-    expect(paymentCellLabel(initial.months["2026-12"].people[0], TODAY)).toBe("30");
+    // Opening Payments with an untouched, unbound roster is not the first BCS
+    // edit. An obsolete generated result cannot activate baseline accounting.
+    expect(paymentCellLabel(initial.months["2026-12"].people[0], TODAY)).toBe("");
 
     const editedData = updateEditorPerson(data, "current-roster", 0, { location: "ВІДП" });
     const editedBinding = applyPaymentBcsEdit(unbound, data, editedData, TODAY, true);
@@ -110,6 +113,7 @@ describe("saved BCS cannot disappear behind baseline 30", () => {
     const person = calculated.months["2026-12"].people[0];
     expect(paymentCellLabel(person, TODAY)).toBe("ВІДП");
     expect(effectivePaymentDay(person, TODAY)).toMatchObject({ source: "bcs", bcsLocation: "ВІДП" });
+    expect(person.baseline30Windows).toEqual([{ from: TODAY, through: TODAY }]);
     expect(calculated.months["2026-12"].people).toHaveLength(1);
     expect(person.id).toBe(previousPersonId);
     expect(restorePaymentsWorkspace(JSON.parse(JSON.stringify(calculated)))).toEqual(calculated);
