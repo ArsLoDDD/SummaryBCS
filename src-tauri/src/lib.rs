@@ -1,10 +1,15 @@
+mod archive_io;
 mod bcs;
 mod bcs_rules;
 mod crew_register;
 mod draft;
+mod editor_archive;
+mod editor_archive_excel;
 mod editor_import;
 mod flight_plan;
 mod generator;
+mod journal;
+mod journal_archive;
 mod manual_document;
 mod manual_text_cells;
 mod payments;
@@ -40,6 +45,70 @@ fn export_flight_plan(request: flight_plan::FlightPlanRequest) -> Result<String,
 }
 
 #[tauri::command]
+async fn journal_render_day(sheet: journal::JournalSheet) -> Result<Vec<u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || journal::render(&sheet))
+        .await
+        .map_err(|_| "Не вдалося створити перегляд ЖБД.".to_string())?
+}
+
+async fn archive_task<T: Send + 'static>(
+    run: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(run)
+        .await
+        .map_err(|_| "Не вдалося завершити роботу з архівом.".to_string())?
+}
+
+#[tauri::command]
+async fn editor_archive_init(
+    app: tauri::AppHandle,
+    date: String,
+) -> Result<editor_archive::Location, String> {
+    archive_task(move || {
+        let location = editor_archive::location(&app)?;
+        editor_archive::initialize(&location.path, &date)?;
+        Ok(location)
+    })
+    .await
+}
+#[tauri::command]
+async fn editor_archive_open(app: tauri::AppHandle) -> Result<(), String> {
+    archive_task(move || editor_archive::open(&editor_archive::location(&app)?.path)).await
+}
+#[tauri::command]
+async fn editor_settings_read(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    archive_task(move || editor_archive::read_settings(&editor_archive::location(&app)?.path)).await
+}
+#[tauri::command]
+async fn editor_settings_write(app: tauri::AppHandle, payload: String) -> Result<(), String> {
+    archive_task(move || {
+        editor_archive::write_settings(&editor_archive::location(&app)?.path, &payload)
+    })
+    .await
+}
+#[tauri::command]
+async fn editor_archive_latest_bcs(
+    app: tauri::AppHandle,
+) -> Result<Option<editor_import::ImportedEditorWorkspace>, String> {
+    archive_task(move || editor_archive_excel::latest_bcs(&editor_archive::location(&app)?.path))
+        .await
+}
+#[tauri::command]
+async fn editor_archive_write(
+    app: tauri::AppHandle,
+    item: editor_archive::Document,
+) -> Result<(), String> {
+    archive_task(move || editor_archive::archive(&editor_archive::location(&app)?.path, item)).await
+}
+#[tauri::command]
+async fn journal_save_as(sheet: journal::JournalSheet, output_path: String) -> Result<(), String> {
+    archive_task(move || {
+        editor_archive::save_journal_as(std::path::Path::new(&output_path), &sheet)
+    })
+    .await
+}
+
+#[tauri::command]
 fn pbd_render_document(document: pbd::PbdDocument) -> Result<Vec<u8>, String> {
     pbd::render_document(document)
 }
@@ -61,10 +130,19 @@ async fn manual_document_import(
 #[tauri::command]
 async fn manual_document_builtin(
     template_id: String,
-) -> Result<manual_document::ImportedManualDocument, String> {
-    tauri::async_runtime::spawn_blocking(move || manual_document::builtin_document(template_id))
-        .await
-        .map_err(|_| "Не вдалося відкрити вбудований Word-шаблон.".to_string())?
+    previous: Option<Vec<u8>>,
+) -> Result<Option<manual_document::ImportedManualDocument>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if previous
+            .as_deref()
+            .is_some_and(|bytes| !manual_document::is_outdated_builtin_form(bytes))
+        {
+            return Ok(None);
+        }
+        manual_document::builtin_document(template_id).map(Some)
+    })
+    .await
+    .map_err(|_| "Не вдалося відкрити вбудований Word-шаблон.".to_string())?
 }
 
 #[tauri::command]
@@ -295,6 +373,14 @@ pub fn run() {
             import_bcs_files,
             export_summary,
             export_flight_plan,
+            journal_render_day,
+            editor_archive_init,
+            editor_archive_open,
+            editor_settings_read,
+            editor_settings_write,
+            editor_archive_latest_bcs,
+            editor_archive_write,
+            journal_save_as,
             pbd_render_document,
             pbd_export_document,
             manual_document_import,

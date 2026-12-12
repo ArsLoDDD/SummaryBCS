@@ -1,3 +1,4 @@
+import { restoreJournalSheets, type JournalSheet } from "./journalSheet";
 import { restoreJournal, type JournalEntry } from "./documentJournalModel";
 import { suggestedBrTitle } from "./brNaming";
 import { BR_ACKNOWLEDGEMENTS_MARKER, BR_FORM_MARKERS, BR_FORM_SECTION_MARKERS, formatBrAcknowledgements, isBrFormTemplate, restoreBrAcknowledgements, type BrAcknowledgement } from "./brFormModel";
@@ -17,7 +18,7 @@ export interface BrDocument {
   acknowledgements?: BrAcknowledgement[];
   sectionThreeBlocks?: BrSectionThreeBlock[];
 }
-export interface BrWorkspaceState { version: 1; selectedId: string | null; documents: BrDocument[]; journal?: JournalEntry[]; initialized?: boolean }
+export interface BrWorkspaceState { version: 1; selectedId: string | null; documents: BrDocument[]; journal?: JournalEntry[]; journalSheets?: Record<string, JournalSheet>; journalFolder?: string; initialized?: boolean }
 export interface ManualParagraphEdit { id: string; text: string }
 export const BR_MAX_DRAFT_BYTES = 20 * 1024 * 1024;
 export const BR_MAX_TEMPLATE_BYTES = 4 * 1024 * 1024;
@@ -181,6 +182,13 @@ export function brFileName(document: BrDocument): string {
   return `${truncateUtf8(reserved ? "_" + title : title || "БР", 250 - byteLength(suffix))}${suffix}`;
 }
 /** Strict loader: no invalid paragraph or duplicate record is silently discarded. */
+function journalFolder(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || !safeText(value, 4096) || /[\r\n\t]/u.test(value)) {
+    return fail("Некоректний шлях до папки ЖБД.");
+  }
+  return value;
+}
+
 export function restoreBrWorkspace(value: unknown): BrWorkspaceState {
   if (!object(value) || value.version !== 1 || !Array.isArray(value.documents) || value.documents.length > 100
     || value.initialized !== undefined && typeof value.initialized !== "boolean") return fail();
@@ -202,7 +210,9 @@ export function restoreBrWorkspace(value: unknown): BrWorkspaceState {
   });
   const selectedId = value.selectedId === undefined ? documents[0]?.id ?? null : value.selectedId;
   if (selectedId !== null && (typeof selectedId !== "string" || !seen.has(selectedId)) || documents.length && selectedId === null) return fail("Не знайдено вибраний документ.");
-  const result: BrWorkspaceState = { version: 1, selectedId: selectedId as string | null, documents, ...(value.journal === undefined ? {} : { journal: restoreJournal(value.journal) }), ...(value.initialized === undefined ? {} : { initialized: value.initialized }) };
+  const result: BrWorkspaceState = { version: 1, selectedId: selectedId as string | null, documents, ...(value.journalSheets === undefined ? {} : { journalSheets: restoreJournalSheets(value.journalSheets) }),
+    ...(value.journalFolder === undefined ? {} : { journalFolder: journalFolder(value.journalFolder) }),
+    ...(value.journal === undefined ? {} : { journal: restoreJournal(value.journal) }), ...(value.initialized === undefined ? {} : { initialized: value.initialized }) };
   if (byteLength(JSON.stringify(result)) > BR_MAX_DRAFT_BYTES) return fail("Обсяг чернетки перевищує 20 МБ.");
   return result;
 }
@@ -218,6 +228,8 @@ export function serializeBrWorkspace(workspace: BrWorkspaceState): string {
   if (workspace.documents.length > 100) throw new Error("У БР можна зберігати не більше 100 чернеток. Експортуйте або видаліть непотрібну чернетку.");
   if (workspace.documents.length && !workspace.documents.some((document) => document.id === workspace.selectedId)) return fail("Не знайдено вибраний документ.");
   restoreJournal(workspace.journal);
+  restoreJournalSheets(workspace.journalSheets);
+  if (workspace.journalFolder !== undefined) journalFolder(workspace.journalFolder);
   for (const document of workspace.documents) {
     restoreTitleOptions(document);
     if (!safeText(document.title, 512)) return fail("Назва файла завелика або містить недопустимі символи.");

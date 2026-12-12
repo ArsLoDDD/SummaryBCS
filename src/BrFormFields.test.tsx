@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import BrFormFields, { type BrFormFieldsProps } from "./BrFormFields";
 import CustomSelect from "./CustomSelect";
+import BrAcknowledgementPicker from "./BrAcknowledgementPicker";
 
 type ControlProps = { children?: ReactNode; "aria-label"?: string; onChange?: (event: { target: { value: string } }) => void; onClick?: () => void; disabled?: boolean };
 function elements(node: ReactNode): ReactElement<ControlProps>[] {
@@ -143,11 +144,16 @@ describe("manual administrative BR form", () => {
   });
   it("renders a supplied people picker in the acknowledgements section only", () => {
     const value = props();
-    value.acknowledgementPicker = <button type="button">Зі списку осіб</button>;
+    value.personnel = { blocks: [], positions: [], peopleBySlot: {}, positionByBlock: {} };
+    value.sectionThreeBlocks = [];
+    value.onSectionThreeChange = vi.fn(() => true);
+    value.acknowledgementPicker = <BrAcknowledgementPicker active disabled={false} current={[]}
+      data={value.personnel} onChange={() => true} />;
     const markup = renderToStaticMarkup(createElement(BrFormFields, value));
     const [issuer, acknowledgements] = markup.split('aria-label="Ознайомлені"');
-    expect(issuer).not.toContain("Зі списку осіб");
-    expect(acknowledgements).toContain("Зі списку осіб");
+    expect(issuer).toContain("Додати блок");
+    expect(issuer).not.toContain("Додати до ознайомлення");
+    expect(acknowledgements.match(/Додати до ознайомлення/gu)).toHaveLength(1);
   });
   it("respects disabled inputs/actions and the limit of 30 manual signers", () => {
     const value = props(); value.disabled = true; value.acknowledgements = [{ id: "a", position: "", rank: "", fullName: "" }];

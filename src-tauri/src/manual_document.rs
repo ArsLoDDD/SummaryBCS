@@ -1,4 +1,4 @@
-//! Local manual editing of a DOCX. The public editor ships only a blank form.
+//! Local manual editing of a DOCX. Only the unfilled standard form ships with the editor.
 use quick_xml::{events::Event, name::ResolveResult, reader::NsReader, Reader, XmlVersion};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,6 +10,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
+
+#[path = "../form_style.rs"]
+mod form_style;
 
 const MAX_TEMPLATE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PART_BYTES: usize = 8 * 1024 * 1024;
@@ -929,6 +932,14 @@ fn align_builtin_signer_row(source: &str) -> Result<String, String> {
     ))
 }
 
+// A manual line break in a justified paragraph stretches the preceding line
+// across the page. Keep manual lines as Word paragraphs on the standard form.
+fn render_form_lines(index: usize, text: &str) -> String {
+    text.split('\n')
+        .map(|line| form_style::paragraph(index, line))
+        .collect()
+}
+
 fn render_builtin_acknowledgements(
     xml: &str,
     paragraph: &ParsedParagraph,
@@ -971,15 +982,33 @@ fn fix_legacy_form_notice(template: &[u8], parts: &mut [PackagePart]) -> Result<
     Ok(true)
 }
 
+// The previous builds used the same 29 paragraph IDs. Only exact previous bundles
+// opt into the corrected wording. Never match on the filename or a heading.
+pub fn is_outdated_builtin_form(template: &[u8]) -> bool {
+    matches!(
+        format!("{:x}", Sha256::digest(template)).as_str(),
+        "63be61ec626508d8e24ebaaeb0763b6d723da60fe971973d5451c62f59e7fd5c"
+            | "464cb4eddcba7f273e73ac56a1668b22fac971ede7d4cec789c2427a8cb2a41b"
+            | "8827d9a643fa3d47f4eca1d4bc23e1a8f43563dbf49a20add278454169398016"
+            | "b22fd32d65641bc6dc6f9943ca587d3a746dd8bbe3357846910df5a72351d32e"
+    )
+}
+
 pub fn render_document(
     template: Vec<u8>,
     edits: Vec<ManualParagraphEdit>,
 ) -> Result<Vec<u8>, String> {
+    let template = if is_outdated_builtin_form(&template) {
+        BUILTIN_FORM.to_vec()
+    } else {
+        template
+    };
     let mut parts = read_package(&template)?;
     let legacy_form = fix_legacy_form_notice(&template, &mut parts)?;
     // Preserve signature alignment in drafts created by the earlier desktop preview.
+    let standard = template == BUILTIN_FORM;
     let built_in = legacy_form
-        || template == BUILTIN_FORM
+        || standard
         || format!("{:x}", Sha256::digest(&template))
             == "d97f6bbbf51a3289283a9e5c2df74d45d25d5c5a35158133d2b7c1892e01d242";
     let body = parts
@@ -1014,7 +1043,9 @@ pub fn render_document(
         let text = edit.text.replace("\r\n", "\n").replace('\r', "\n");
         let original = paragraph.text();
         if original != text {
-            let rendered = if built_in && original.trim() == "{{Ознайомлені}}" {
+            let rendered = if standard || (built_in && original.trim() == "{{Розділ 3}}") {
+                render_form_lines(index.ok_or_else(problem)?, &text)
+            } else if built_in && original.trim() == "{{Ознайомлені}}" {
                 render_builtin_acknowledgements(xml, paragraph, &text)?
             } else {
                 let rendered = edited_paragraph(xml, paragraph, &text)?;
@@ -1235,7 +1266,7 @@ mod tests {
     }
 
     #[test]
-    fn public_form_contains_only_the_document_and_running_header() {
+    fn public_form_contains_only_the_document_layout_and_running_header() {
         let parts = read_package(BUILTIN_FORM).unwrap();
         let names: Vec<_> = parts.iter().map(|part| part.name.as_str()).collect();
         assert_eq!(
@@ -1245,6 +1276,8 @@ mod tests {
                 "_rels/.rels",
                 "word/_rels/document.xml.rels",
                 "word/document.xml",
+                "word/styles.xml",
+                "word/settings.xml",
                 "word/header-br-form-default.xml",
                 "word/header-br-form-first.xml",
             ]
@@ -1326,7 +1359,132 @@ mod tests {
             part_text("word/header-br-form-default.xml").contains("Для службового користування")
         );
         assert!(!part_text("word/header-br-form-first.xml").contains("Для службового користування"));
-        assert!(document.paragraphs[16].text.is_empty());
+        let paragraphs = &document.paragraphs;
+        for (index, prefix) in [
+            (1, "Прим.№1"),
+            (5, "БОЙОВЕ РОЗПОРЯДЖЕННЯ {{Чия БР}}"),
+            (7, "1. КОРОТКІ ВИСНОВКИ"),
+            (10, "2. ОБ’ЄКТИ"),
+            (13, "3. БОЙОВЕ ЗАВДАННЯ"),
+            (16, "Звертаю увагу на персональну відповідальність"),
+            (18, "4. ЗАВДАННЯ СУСІДАМ"),
+            (21, "5. ТЕРМІНИ ГОТОВНОСТІ."),
+        ] {
+            assert!(paragraphs[index].text.starts_with(prefix), "p:{index}");
+        }
+        assert!(paragraphs[16]
+            .text
+            .ends_with("Дисциплінарного статуту Збройних Сил України."));
+        assert!(!is_outdated_builtin_form(BUILTIN_FORM));
+    }
+
+    #[test]
+    fn standard_form_sets_layout_explicitly_even_on_blank_lines() {
+        let xml = body(BUILTIN_FORM);
+        let rows = parse_paragraphs(&xml).unwrap();
+        let right = [0];
+        let left = [
+            1, 2, 4, 6, 9, 12, 15, 17, 18, 20, 21, 23, 24, 25, 26, 27, 28,
+        ];
+        for (i, p) in rows.iter().enumerate() {
+            let row = &xml[p.range.clone()];
+            let alignment = if right.contains(&i) {
+                "right"
+            } else if left.contains(&i) {
+                "left"
+            } else {
+                "both"
+            };
+            let size = if i < 2 || p.text().is_empty() {
+                "24"
+            } else {
+                "28"
+            };
+            assert_eq!(row.matches("<w:jc ").count(), 1);
+            assert!(
+                row.contains(&format!(r#"<w:jc w:val="{alignment}"/>"#)),
+                "alignment p:{i}"
+            );
+            assert_eq!(
+                row.matches(&format!(r#"<w:sz w:val="{size}"/>"#)).count(),
+                2,
+                "size p:{i}"
+            );
+            assert_eq!(row.matches(r#"<w:b w:val="0"/>"#).count(), 2);
+            assert!(!row.contains("<w:b/>"));
+            assert!(row.contains(r#"w:ascii="Times New Roman""#));
+            assert!(row.contains(r#"w:before="0" w:after="0" w:line="240" w:lineRule="auto""#));
+            assert!(row.contains(r#"<w:pStyle w:val="BrFormBody"/>"#));
+        }
+        assert!(xml[rows[1].range.clone()].contains(r#"w:firstLine="6521""#));
+        for i in [8, 11, 14, 16, 19, 22] {
+            let row = &xml[rows[i].range.clone()];
+            if i != 14 {
+                assert!(row.contains(r#"w:firstLine="708""#));
+            }
+            assert_eq!(row.contains(r#"w:right="-108""#), !matches!(i, 14 | 16));
+        }
+    }
+
+    #[test]
+    fn standard_multiline_edits_keep_indents_and_never_stretch_short_lines() {
+        let xml = body(
+            &render_document(
+                BUILTIN_FORM.to_vec(),
+                vec![
+                    edit("p:8", "Рядок А\r\nРядок Б"),
+                    edit("p:25", "секретар\tОлена ЗРАЗОК"),
+                    edit("p:28", "Діловод\nсекретар\tМарія ТЕСТ"),
+                ],
+            )
+            .unwrap(),
+        );
+        assert!(!xml.contains("<w:br/>"));
+        let rows = parse_paragraphs(&xml).unwrap();
+        for p in &rows[8..10] {
+            assert!(xml[p.range.clone()].contains(r#"w:right="-108" w:firstLine="708""#));
+        }
+        assert_eq!(xml.matches(r#"w:val="BrFormSignature""#).count(), 2);
+        for i in [26, 30] {
+            let row = &xml[rows[i].range.clone()];
+            assert_eq!(row.matches("<w:jc ").count(), 1);
+            assert!(row.contains(r#"<w:jc w:val="left"/>"#));
+            assert!(row.contains(r#"w:val="right" w:pos="9600""#));
+        }
+    }
+
+    #[test]
+    fn standard_notice_follows_the_last_block_and_can_be_edited() {
+        let export = |edits| body(&render_document(BUILTIN_FORM.to_vec(), edits).unwrap());
+        let xml = export(vec![edit("p:14", "3.1. Опис\n3.1.1. Звірити копії.")]);
+        let pos = |s: &str| xml.find(s).unwrap();
+        assert!(pos("3.1.1. Звірити") < pos("Звертаю увагу"));
+        assert!(pos("Звертаю увагу") < pos("4. ЗАВДАННЯ"));
+        assert_eq!(xml.matches("Звертаю увагу").count(), 1);
+        let edited = export(vec![edit("p:16", "Редакція автора")]);
+        assert!(edited.contains("Редакція автора"));
+        assert!(!edited.contains("Звертаю увагу"));
+    }
+
+    #[test]
+    fn numbered_section_uses_individual_indented_paragraphs() {
+        let rendered = render_document(
+            BUILTIN_FORM.to_vec(),
+            vec![edit(
+                "p:14",
+                "Вступ\n3.1. Перевірка\n3.1.1. Опис & копія\nДодаток",
+            )],
+        )
+        .unwrap();
+        let xml = body(&rendered);
+        let rows = parse_paragraphs(&xml).unwrap();
+        for (i, row) in rows[14..18].iter().enumerate() {
+            let source = &xml[row.range.clone()];
+            assert!(source.contains("w:firstLine=") && source.contains("w:lineRule=\"auto\""));
+            assert_eq!(source.contains("<w:b/>"), i == 1);
+            assert_eq!(source.contains("<w:keepNext/>"), i == 1);
+        }
+        assert_eq!(rows[16].text(), "3.1.1. Опис & копія");
     }
 
     #[test]

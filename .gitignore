@@ -13,3 +13,6 @@ tmp/
 
 # Local reference documents stay outside the public editor build.
 src-tauri/resources/br-*-template.docx
+
+# Runtime archives and their settings stay on the local machine.
+Редактор Підрозділу/

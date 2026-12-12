@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BR_ACKNOWLEDGEMENTS_MARKER, BR_FORM_SECTION_MARKERS, isBrFormTemplate, restoreBrAcknowledgements } from "./brFormModel";
-import { applyBrAdministrativeDefaults, brAdministrativeDefaults } from "./brRequisites";
+import { applyBrAdministrativeDefaults, brAdministrativeDefaults, createNewBrDraft } from "./brRequisites";
 import { buildBrParagraphEdits, createBrDocument, duplicateBrDocument, restoreBrWorkspace, serializeBrWorkspace } from "./brModel";
 
 const now = new Date("2026-12-11T09:10:00Z");
@@ -16,6 +16,16 @@ const entries = [{ id: "a", position: "Посада 1", rank: "Звання 1", 
   { id: "b", position: "Посада 2", rank: "", fullName: "Приклад 2" }];
 
 describe("manual BR form", () => {
+  it("initializes the editable recipient only for a new built-in document", async () => {
+    const imported = { fileName: "Форма.docx", bytes: [80, 75, 3, 4], paragraphs: fixture().template.paragraphs };
+    const doc = await createNewBrDraft(null, async () => imported, now);
+    expect(doc.fieldValues["{{Кому адресована БР}}"]).toBe("Командирам 1 та 2 взводу");
+    expect(doc.fieldValues).not.toHaveProperty("{{Номер БР}}");
+    doc.fieldValues["{{Кому адресована БР}}"] = "";
+    const restored = restoreBrWorkspace({ version: 1, documents: [doc], selectedId: doc.id });
+    expect(restored.documents[0].fieldValues["{{Кому адресована БР}}"]).toBe("");
+    expect(applyBrAdministrativeDefaults(fixture(), {}).fieldValues).not.toHaveProperty("{{Кому адресована БР}}");
+  });
   it("inherits shared metadata; only issuance role and full unit names render uppercase", () => {
     const defaults = brAdministrativeDefaults({ unitName: "Умовна", battalionHeading: "Старшої організації",
       documentRequisites: { brIssuer: "керівника", unitFullName: "Мала організація", seniorUnitShortName: "СО",

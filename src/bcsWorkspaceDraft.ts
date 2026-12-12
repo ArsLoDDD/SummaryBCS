@@ -20,6 +20,8 @@ export interface WorkspaceDraft {
   battalionHeadingConfigured?: boolean;
   documentRequisites?: DocumentRequisites;
   reportDate: string;
+  /** Absent in legacy drafts. Retain their chosen day on the first open. */
+  followToday?: boolean;
   /** Absent is a legacy draft; null deliberately has no dated payroll binding. */
   paymentDataDate?: string | null;
   paymentDataFingerprint?: string;
@@ -57,6 +59,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   if (raw.battalionHeading !== undefined && !validBattalionHeading(raw.battalionHeading)) return null;
   if (raw.battalionHeadingConfigured !== undefined && typeof raw.battalionHeadingConfigured !== "boolean") return null;
   if (raw.documentRequisites !== undefined && !validDocumentRequisites(raw.documentRequisites)) return null;
+  if (raw.followToday !== undefined && typeof raw.followToday !== "boolean") return null;
   if (raw.paymentDataDate !== undefined && raw.paymentDataDate !== null
     && (typeof raw.paymentDataDate !== "string" || !validCrewDate(raw.paymentDataDate))) return null;
   if (raw.paymentDataFingerprint !== undefined && !validPaymentBcsFingerprint(raw.paymentDataFingerprint)) return null;
@@ -168,6 +171,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   }
   const draft: WorkspaceDraft = {
     version: 1, unitName: raw.unitName, reportDate: raw.reportDate, structureType,
+    ...(raw.followToday === undefined ? {} : { followToday: raw.followToday }),
     battalionHeading: typeof raw.battalionHeading === "string" ? raw.battalionHeading : DEFAULT_BATTALION_HEADING,
     battalionHeadingConfigured: isConfiguredBattalionHeading(raw.battalionHeading, raw.battalionHeadingConfigured),
     documentRequisites: restoreDocumentRequisites(raw.documentRequisites),

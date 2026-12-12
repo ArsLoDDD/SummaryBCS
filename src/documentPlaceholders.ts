@@ -1,3 +1,4 @@
+import { localityListPattern, positionExamplePattern } from "./documentPlaceFields";
 import { isolateRecordFooter } from "./personRecords";
 import { rosterPattern, withoutExampleUnit } from "./rosterPattern";
 import { defaultSampleDates } from "./sampleCalendar";
@@ -65,6 +66,10 @@ function samplesInText(text: string) {
 }
 
 export function spreadsheetPattern(text: string): string {
+  return positionExamplePattern(compilePattern(localityListPattern(text)));
+}
+
+function compilePattern(text: string): string {
   if (/(?:тест|\{\{|\(\s*5\s*руба)/iu.test(text)) text = withoutExampleUnit(text);
   if (!/тест|назва/iu.test(text)) return isolateRecordFooter(rosterPattern(text));
   // Protect existing markers while numbering sample names across the entire cell.

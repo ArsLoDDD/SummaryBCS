@@ -51,7 +51,7 @@ export function applyBrAdministrativeDefaults(document: BrDocument, defaults: Re
   return Object.keys(additions).length ? { ...document, fieldValues: { ...document.fieldValues, ...additions } } : document;
 }
 
-/** Called only after «Новий БР». The bundled file supplies Word layout, not content. */
+/** Called only after «Новий БР». Never apply the example addressee to saved or imported documents. */
 export async function createNewBrDraft(
   source: BrAdministrativeSource | null, load: () => Promise<ImportedManualDocument>, now = new Date(),
 ): Promise<BrDocument> {
@@ -59,6 +59,7 @@ export async function createNewBrDraft(
   // cannot alter this document's historical administrative copy.
   const defaults = brAdministrativeDefaults(source, now);
   const imported = await load();
-  const document = applyBrAdministrativeDefaults(createBrDocument(imported, now), defaults);
+  const document = applyBrAdministrativeDefaults(createBrDocument(imported, now), isBrFormTemplate(imported.paragraphs)
+    ? { "{{Кому адресована БР}}": "Командирам 1 та 2 взводу", ...defaults } : defaults);
   return refreshBrTitle({ ...document, title: "БР", sectionThreeBlocks: [], ...(isBrFormTemplate(document.template.paragraphs) ? { autoTitle: true } : {}) });
 }

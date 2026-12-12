@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { createBrWorkspace, restoreBrWorkspace, serializeBrWorkspace, validateBrDraftPayload } from "./brModel";
 import DocumentJournal, { type DocumentJournalProps } from "./DocumentJournal";
+import { createJournalSheet } from "./journalSheet";
 import {
   filterJournal, journalDate, JOURNAL_LIMIT, JOURNAL_TEXT_LIMIT,
   restoreJournal, updateJournal, type JournalEntry,
@@ -106,4 +107,51 @@ it("indexes a historical place name independently from the text and rejects mixe
   for (const place of [null, {}, { kind: "other", name: "Зразок" }, { kind: "area", name: " " }, { kind: "position", name: "X", area: "Y" }]) {
     expect(() => restoreJournal([{ ...entry, place }])).toThrow();
   }
+});
+
+describe("daily journal screen", () => {
+  const daily = () => ({ native: true, reports: null, onEdit: vi.fn(() => true), onSaveAs: vi.fn(), onOpenFolder: vi.fn() });
+
+  it("opens a linked day directly, next to its preview, without changing a document or opening a dialog", () => {
+    const value = props();
+    const actions = daily();
+    const markup = renderToStaticMarkup(<DocumentJournal {...value} initialReference={{ pbdDate: entry.date }}
+      daily={{ ...actions, status: <span>Збережено в архів</span> }} />);
+    for (const label of ["Попередня дата ЖБД", "Наступна дата ЖБД", 'value="' + entry.date + '"',
+      "Запис &amp; &lt;текст&gt;", "Відкрити папку", "Зберегти як…", "Перегляд Word", "Збережено в архів"]) {
+      expect(markup).toContain(label);
+    }
+    expect(markup).not.toContain(plain.text);
+    for (const label of ['role="dialog"', "Сформувати ЖБД", "Вибрати папку", "Зберегти чернетку", "Зберегти день і книгу"]) {
+      expect(markup).not.toContain(label);
+    }
+    expect(value.onChange).not.toHaveBeenCalled();
+    expect(actions.onEdit).not.toHaveBeenCalled();
+    expect(actions.onSaveAs).not.toHaveBeenCalled();
+    expect(actions.onOpenFolder).not.toHaveBeenCalled();
+  });
+
+  it("previews the seven defaults with correct numbering, without writing anything on navigation", () => {
+    const actions = daily();
+    const markup = renderToStaticMarkup(<DocumentJournal {...props()} entries={[]} daily={actions} />);
+    expect(markup.match(/>Без змін\.<\/textarea>/gu)).toHaveLength(4);
+    expect(markup.match(/>Відсутні\.<\/textarea>/gu)).toHaveLength(3);
+    expect(markup.match(/<small>З шаблону<\/small>/gu)).toHaveLength(7);
+    expect(markup).toMatch(/<strong>10\.1 [\s\S]+<strong>10\.2\. [\s\S]+<strong>10\.3\. /u);
+    expect(markup).not.toContain("<strong>9.1");
+    expect(markup).toContain("Оновити перегляд Word");
+    expect(actions.onEdit).not.toHaveBeenCalled();
+    expect(actions.onSaveAs).not.toHaveBeenCalled();
+  });
+
+  it("does not start a Word preview or enable saving when all sections were manually cleared", () => {
+    const sheet = createJournalSheet(entry.date);
+    sheet.manual = Object.keys(sheet.fields);
+    for (const id of sheet.manual) sheet.fields[id] = "";
+    const markup = renderToStaticMarkup(<DocumentJournal {...props()} entries={[]} initialReference={{ pbdDate: entry.date }}
+      daily={{ ...daily(), sheets: { [entry.date]: sheet } }} />);
+    expect(markup).toContain("Заповніть хоча б один пункт");
+    expect(markup).toMatch(/class="crew-button primary" disabled=""/u);
+    expect(markup).not.toContain("Оновити перегляд Word");
+  });
 });

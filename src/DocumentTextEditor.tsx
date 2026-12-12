@@ -1,3 +1,7 @@
+import { localityFields, localityRows } from "./documentPlaceFields";
+import { editableDocumentText } from "./editableDocumentText";
+import DocumentLocalities from "./DocumentLocalities";
+import { notifyTransient } from "./notifications";
 import { changePersonParagraph, personRecords, resizePersonRecords } from "./personRecords";
 import { useMemo, useRef, useState } from "react";
 import { Braces, Check, Save, Pencil } from "lucide-react";
@@ -16,7 +20,7 @@ import { useBrTextCatalogState } from "./brTextCatalogWorkspace";
 import {
   changeNameFormat, currentNameFormat, nameFormats, toggleHoursPattern,
   documentFieldCaption, documentFieldNames, editDocumentText, fieldMarker, fillDocumentText, missingFields,
-  patchDocumentText, personFields, presentFields, personRequirements, restoreDocumentFill, textKeys,
+  patchDocumentText, personFields, presentFields, personRequirements, restoreDocumentFill, textKeys, withPositionFields,
   type DocumentField, type DocumentFill, type FieldText,
 } from "./documentTextFields";
 import "./DocumentTextEditor.css";
@@ -26,7 +30,7 @@ interface Props {
   id: string; label: string; value: FieldText; max: number; data?: BcsEditorData; selectedDate?: string;
   disabled: boolean; onChange: (next: FieldText) => void; source?: PatternSource;
 }
-const others: DocumentField[] = ["area", "locality", "coordinates", "person", "profile", "roster", "hours", "rank", "job", "unit", "office", "vehicle", "plate"];
+const others: DocumentField[] = ["area", "locality", "localities", "coordinates", "person", "profile", "roster", "hours", "rank", "job", "unit", "office", "vehicle", "plate"];
 const shortcuts: DocumentField[] = ["crew", "position", "name"];
 function DirectorySelect({ rows, selected, disabled, label, onChange, onManualChange }: {
   rows: DirectoryName[]; selected?: DirectoryName; disabled: boolean; label: string;
@@ -52,12 +56,12 @@ function DirectorySelect({ rows, selected, disabled, label, onChange, onManualCh
   </div>;
 }
 
-export default function DocumentTextEditor({ value, source, data, id, label, max, disabled, onChange, selectedDate }: Props) {
+export default function DocumentTextEditor({ value: savedValue, source, data, id, label, max, disabled, onChange, selectedDate }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
-  const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [saved, setSaved] = useState("");
   const { savePattern, saving, catalog } = useBrTextCatalogState();
+  const value = useMemo(() => editableDocumentText(savedValue, max, data), [savedValue, max, data]);
   const fill = value.fill ?? { pattern: value.text };
   const { pattern } = fill;
   const keys = useMemo(() => presentFields(pattern), [pattern]);
@@ -88,17 +92,18 @@ export default function DocumentTextEditor({ value, source, data, id, label, max
   function apply(update: () => FieldText) {
     if (locked) return;
     try {
-      const next = update();
+      const next = editableDocumentText(update(), max, data);
       // A manually added row may be incomplete while the user is typing.
       if (next.fill && (!next.fill.times || validHours(next.fill.times)) && !next.fill.people?.some((row) => !row.name.trim())
         && !next.fill.additional?.some((row) => !row.name.trim())) restoreDocumentFill(next.fill, next.text, max);
-      onChange(next); setError(""); setConfirm(false);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "Не вдалося змінити поле."); }
+      onChange(next); setConfirm(false);
+    } catch (failure) { notifyTransient("error", failure instanceof Error ? failure.message : "Не вдалося змінити поле."); }
   }
   function choose(patch: Partial<DocumentFill>) {
     apply(() => {
       const next = { ...fill, ...patch };
       if (sections && patch.people) next.pattern = resizePersonRecords(pattern, fill.people ?? [], patch.people, initial);
+      if (patch.position && patch.coordinates !== undefined) next.pattern = withPositionFields(next.pattern);
       return fillDocumentText(next, max);
     });
   }
@@ -131,8 +136,8 @@ export default function DocumentTextEditor({ value, source, data, id, label, max
     if (!source || !savePattern || locked) return;
     try {
       await savePattern(source.id, source.column, saved || source.original, pattern);
-      setSaved(pattern); setConfirm(false); setError("");
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "Не вдалося зберегти шаблон."); }
+      setSaved(pattern); setConfirm(false);
+    } catch (failure) { notifyTransient("error", failure instanceof Error ? failure.message : "Не вдалося зберегти шаблон."); }
   }
   return <div className="dt-editor">
     <textarea ref={input} id={id} rows={Math.min(8, Math.max(3, Math.ceil(value.text.length / 80)))} maxLength={max}
@@ -163,7 +168,9 @@ export default function DocumentTextEditor({ value, source, data, id, label, max
           if (fill.position && !fill.position.id.startsWith("manual-")) choosePosition(position);
           else choose({ position });
         }} />}
-      {textKeys.filter((key) => keys.includes(key)).map((key) =>
+      {textKeys.filter((key) => keys.includes(key)).map((key) => key === "localities" ?
+        <DocumentLocalities key={key} rows={localityRows(fill.localities, fill.localityCount)} max={max} disabled={locked}
+          onChange={(rows) => choose(localityFields(rows))} /> :
         <label className="dt-select" key={key}><span>{key === "area" ? "Район вручну" : documentFieldCaption(pattern, key)}</span>
           <input type="text" aria-label={documentFieldCaption(pattern, key) + " у тексті"} value={fill[key] ?? ""} disabled={locked} maxLength={250}
             onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }}
@@ -222,6 +229,5 @@ export default function DocumentTextEditor({ value, source, data, id, label, max
       <div><button type="button" disabled={locked} onClick={() => setConfirm(false)}>Скасувати</button>
         <button type="button" disabled={locked} onClick={() => void store()}>Оновити шаблон</button></div>
     </div>}
-    {error && <div className="br-section-three-picker-error" role="alert">{error}</div>}
   </div>;
 }

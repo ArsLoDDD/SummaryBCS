@@ -137,13 +137,13 @@ describe("manual section-three block dialog", () => {
     const picker: BrSectionThreeTextPicker = {
       load: vi.fn(), render: vi.fn((props) => createElement("button", { type: "button", "aria-label": "Обрати збережений текст", disabled: props.disabled, onClick: () => props.onSelect(text) }, "Обрати")),
     };
-    const tree = BrSectionThreeTextPickerView({ picker, disabled: false, error: "Текст не доданий: перевищено ліміт.", onSelect, onManual });
+    const tree = BrSectionThreeTextPickerView({ picker, disabled: false, onSelect, onManual });
     expect(picker.load).not.toHaveBeenCalled();
     control(tree, "Обрати збережений текст")?.props.onClick?.(); expect(onSelect).toHaveBeenCalledExactlyOnceWith(text);
     control(tree, "Порожній пункт")?.props.onClick?.(); expect(onManual).toHaveBeenCalledOnce();
-    const markup = renderToStaticMarkup(tree); expect(markup).toContain('role="alert"'); expect(markup).toContain("перевищено ліміт");
+    const markup = renderToStaticMarkup(tree); expect(markup).not.toContain('role="alert"');
     expect(markup).not.toContain('role="dialog"');
-    const locked = BrSectionThreeTextPickerView({ picker, disabled: true, error: "", onSelect, onManual });
+    const locked = BrSectionThreeTextPickerView({ picker, disabled: true, onSelect, onManual });
     const lockedControls = elements(locked).filter((element) => element.type === "button");
     expect(lockedControls.every((element) => element.props.disabled)).toBe(true);
     lockedControls.forEach((element) => element.props.onClick?.());

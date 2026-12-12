@@ -1,3 +1,4 @@
+import { journalDocument, type JournalSheet } from "./journalSheet";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FileText, LoaderCircle, Minus, Plus, RefreshCw } from "lucide-react";
@@ -7,9 +8,38 @@ import type { ManualParagraphEdit } from "./brModel";
 const ZOOM = [50, 60, 70, 80, 90, 100, 110, 125, 150];
 const message = (failure: unknown) => typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "Не вдалося оновити документ.";
 
+function formatBrPreview(root: HTMLElement) {
+  for (const row of root.querySelectorAll<HTMLParagraphElement>("p.manual-docx_brformbody, p.manual-docx_brformsignature")) {
+    // docx-preview sets the run size, but bases empty lines and the paragraph's minimum height on the parent font.
+    const size = row.querySelector<HTMLSpanElement>(":scope > span")?.style.fontSize;
+    if (size) row.style.fontSize = size;
+    if (!row.classList.contains("manual-docx_brformsignature")) continue;
+    const tabs = row.querySelectorAll<HTMLSpanElement>(".manual-docx-tab-stop");
+    if (tabs.length !== 1) continue;
+    // Preserve each run's formatting. Keep the tab attached for docx-preview's delayed measurements,
+    // but let CSS position the name in points, independently of the zoom at measurement time.
+    const tab = tabs[0];
+    const rank = document.createElement("span");
+    const name = document.createElement("span");
+    const range = document.createRange();
+    range.selectNodeContents(row);
+    range.setEndBefore(tab);
+    rank.append(range.cloneContents());
+    range.selectNodeContents(row);
+    range.setStartAfter(tab);
+    name.append(range.cloneContents());
+    tab.hidden = true;
+    row.replaceChildren(rank, tab, name);
+    row.classList.add("manual-signature-row");
+  }
+}
+
+const noTemplate: number[] = [];
+const noEdits: ManualParagraphEdit[] = [];
+
 /** Read-only Word canvas. Template/edits are inputs; this component never saves data. */
-export default function ManualDocumentPreview({ template, edits, active, native, documentId, plainText = "" }: {
-  template: number[]; edits: ManualParagraphEdit[]; active: boolean; native: boolean; documentId: string; plainText?: string;
+export default function ManualDocumentPreview({ template = noTemplate, edits = noEdits, active, native, documentId, plainText = "", journalSheet }: {
+  template?: number[]; edits?: ManualParagraphEdit[]; journalSheet?: JournalSheet; active: boolean; native: boolean; documentId: string; plainText?: string;
 }) {
   const [zoom, setZoom] = useState(80);
   const [attempt, setAttempt] = useState(0);
@@ -38,11 +68,11 @@ export default function ManualDocumentPreview({ template, edits, active, native,
       shownId.current = documentId;
       if (viewportRef.current) { viewportRef.current.scrollTop = 0; viewportRef.current.scrollLeft = 0; }
     }
-    if (!active || !native || !template.length) { setBusy(false); return; }
+    if (!active || !native || (!template.length && !journalSheet)) { setBusy(false); return; }
     let disposed = false;
     const timer = window.setTimeout(() => {
       setBusy(true);
-      void invoke<number[]>("manual_document_render", { template, edits }).then(async (bytes) => {
+      void (journalSheet ? invoke<number[]>("journal_render_day", { sheet: journalDocument(journalSheet) }) : invoke<number[]>("manual_document_render", { template, edits })).then(async (bytes) => {
         if (disposed || generation.current !== current) return;
         const { renderAsync } = await import("docx-preview");
         if (disposed || generation.current !== current) return;
@@ -52,6 +82,7 @@ export default function ManualDocumentPreview({ template, edits, active, native,
           renderFooters: true, renderAltChunks: false, useBase64URL: true, experimental: true,
         });
         if (disposed || generation.current !== current || !contentRef.current) return;
+        formatBrPreview(staging);
         const viewport = viewportRef.current;
         const top = viewport?.scrollTop ?? 0; const left = viewport?.scrollLeft ?? 0;
         contentRef.current.replaceChildren(...staging.childNodes);
@@ -64,7 +95,7 @@ export default function ManualDocumentPreview({ template, edits, active, native,
       }).finally(() => { if (!disposed && generation.current === current) setBusy(false); });
     }, 300);
     return () => { disposed = true; window.clearTimeout(timer); };
-  }, [template, edits, active, native, documentId, attempt]);
+  }, [template, edits, active, native, documentId, attempt, journalSheet]);
   const stepZoom = (direction: -1 | 1) => setZoom((value) => ZOOM[Math.max(0, Math.min(ZOOM.length - 1, ZOOM.indexOf(value) + direction))]);
   return <section className="manual-preview-panel" aria-label="Перегляд Word">
     <header><span><FileText size={16} />Word{busy && <LoaderCircle className="spin" size={15} aria-label="Оновлення перегляду" />}{stale && <small role="status">Перегляд не оновлено</small>}</span>

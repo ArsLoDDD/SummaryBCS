@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import "./bcsData.css";
 
-export function EditorDialog({ title, children, onClose, onSubmit, submitLabel = "Зберегти", submitDisabled = false, destructive = false, showCancel = true, showSubmit = true, closeOnBackdrop = true, className = "" }: {
-  title: string; children: ReactNode; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+export function EditorDialog({ title, children, secondaryActions, onClose, onSubmit, submitLabel = "Зберегти", submitDisabled = false, destructive = false, showCancel = true, showSubmit = true, closeOnBackdrop = true, className = "" }: {
+  title: string; children: ReactNode; secondaryActions?: ReactNode; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   submitLabel?: string; submitDisabled?: boolean; destructive?: boolean; showCancel?: boolean; showSubmit?: boolean; closeOnBackdrop?: boolean; className?: string;
 }) {
   const titleId = useId();
@@ -49,6 +49,7 @@ export function EditorDialog({ title, children, onClose, onSubmit, submitLabel =
       <div className="bcs-data-modal-heading"><h3 id={titleId}>{title}</h3><button type="button" className="bcs-data-icon-button" onClick={onClose} aria-label="Закрити"><X size={20} /></button></div>
       <div className="bcs-data-modal-content">{children}</div>
       {(showCancel || showSubmit) && <div className="bcs-data-modal-actions">
+        {secondaryActions}
         {showCancel && <button type="button" className="bcs-data-button" onClick={onClose}>Скасувати</button>}
         {showSubmit && <button type="submit" disabled={submitDisabled} className={`bcs-data-button ${destructive ? "bcs-data-button-danger" : "bcs-data-button-primary"}`}>{submitLabel}</button>}
       </div>}

@@ -8,7 +8,11 @@ import BcsDataPanel, { type BcsDataTab } from "./BcsDataPanel";
 import ReportDateControl from "./ReportDateControl";
 import { DEFAULT_BATTALION_HEADING, validBattalionHeading } from "./bcsSettings";
 import { isConfiguredBattalionHeading, restoreDocumentRequisites, type DocumentRequisites } from "./documentRequisites";
-import { TransientNotification } from "./notifications";
+import { notifyTransient, TransientNotification } from "./notifications";
+import { archiveDocument, enqueueArchive } from "./editorArchive";
+import { readArchiveSettings, writeArchiveSettings, type EditorArchiveSettings } from "./editorArchiveSettings";
+import { journalDate } from "./documentDate";
+import { validCrewDate } from "./crewRegister";
 import { EditorDialog } from "./EditorDialog";
 import {
   normalizeEditorData,
@@ -25,7 +29,7 @@ import { crewFlightData, type CrewFlightData, type FlightPlanByBlock } from "./f
 import { completePbdReferenceData, editPbdReferenceData, type PbdReferenceCompletion, type PbdReferenceState, type PbdReferenceEdit, type PbdReferenceEditResult } from "./pbdReferences";
 import { clampNumberStepperValue, parseNumberStepperInput } from "./numberStepper";
 import { currentBcsPaymentDate, snapshotBcsPayments, type BcsPaymentSnapshot } from "./paymentSources";
-import { adoptRestoredBcsAttendance, applyPaymentBcsEdit, commitPaymentBcsMetadata, confirmedPaymentBcsBinding, paymentBcsLiveSource, rebindPaymentBcsDate, type PaymentBcsLiveBinding } from "./paymentBcsLive";
+import { adoptRestoredBcsAttendance, applyPaymentBcsEdit, commitPaymentBcsMetadata, confirmedPaymentBcsBinding, paymentBcsFingerprint, paymentBcsLiveSource, rebindPaymentBcsDate, type PaymentBcsLiveBinding } from "./paymentBcsLive";
 import { emptyPaymentBcsAccounting, recordPaymentBcsAccounting } from "./paymentBcsAccounting";
 import {
   BCS_HEADERS,
@@ -232,7 +236,11 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     setBattalionHeading(value);
     setBattalionHeadingConfigured(true);
   }, []);
-  const [reportDate, setReportDate] = useState(tomorrow);
+  const [reportDate, setReportDate] = useState(() => isEditor ? journalDate() : tomorrow());
+  const [followToday, setFollowToday] = useState(isEditor);
+  // undefined disables the mirror after a read error. null means no file yet.
+  const previousSettings = useRef<string | null | undefined>(undefined);
+  const fromArchivedWorkbook = useRef(false);
   const reportDateRef = useRef(reportDate);
   reportDateRef.current = reportDate;
   const externalBusyRef = useRef(externalBusy);
@@ -251,12 +259,13 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     // The selected BCS day is its sole reporting date. Rebind only the last
     // committed data; text currently being typed must not become a new person.
     reportDateRef.current = date;
+    setFollowToday(isEditor && date === journalDate());
     setReportDate(date);
     setCore((current) => {
       const binding = rebindPaymentBcsDate(current, date);
       return binding === current ? current : { ...current, ...binding };
     });
-  }, []);
+  }, [isEditor]);
   const [flightPlanByBlock, setFlightPlanByBlock] = useState<FlightPlanByBlock>({});
   const setCrewFlightData = useCallback((id: string, patch: Partial<CrewFlightData>) => {
     setFlightPlanByBlock((current) => ({ ...current, [id]: { ...crewFlightData(current[id]), ...patch } }));
@@ -395,9 +404,10 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     return snapshot;
   }, [isEditor, draftReady, draftLoadBlocked]);
   const draftPayload = useMemo(() => JSON.stringify({
-    version: 1, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate, paymentDataDate: core.paymentDataDate ?? null, paymentDataFingerprint: core.paymentDataFingerprint, paymentAccounting: core.paymentAccounting, structureType, authorizedStrength,
+    version: 1, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate,
+    ...(isEditor ? { followToday } : {}), paymentDataDate: core.paymentDataDate ?? null, paymentDataFingerprint: core.paymentDataFingerprint, paymentAccounting: core.paymentAccounting, structureType, authorizedStrength,
     blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock,
-  } satisfies WorkspaceDraft), [unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate, core.paymentDataDate, core.paymentDataFingerprint, core.paymentAccounting, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock]);
+  } satisfies WorkspaceDraft), [isEditor, followToday, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate, core.paymentDataDate, core.paymentDataFingerprint, core.paymentAccounting, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock]);
   latestDraftPayload.current = draftPayload;
   const paymentLiveSource = useMemo(() => isEditor ? paymentBcsLiveSource({ paymentDataDate: core.paymentDataDate, paymentLiveData: core.paymentLiveData }, draftReady, draftLoadBlocked) : undefined,
     [isEditor, core.paymentDataDate, core.paymentLiveData, draftReady, draftLoadBlocked]);
@@ -436,19 +446,31 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     ...LOCATIONS.map((value) => ({ value, label: value })),
     ...[...new Set(people.map((person) => person.location).filter((value) => value && !LOCATIONS.includes(value)))].map((value) => ({ value, label: `${value} (невідоме значення)`, disabled: true })),
   ];
-  const applyRestoredWorkspace = useCallback(({ draft, data }: RestoredWorkspace) => {
+  const applySettings = useCallback((draft: EditorArchiveSettings) => {
     setUnitName(draft.unitName);
     setBattalionHeading(draft.battalionHeading ?? DEFAULT_BATTALION_HEADING);
     setBattalionHeadingConfigured(isConfiguredBattalionHeading(draft.battalionHeading, draft.battalionHeadingConfigured));
     setDocumentRequisites(restoreDocumentRequisites(draft.documentRequisites));
-    setReportDate(draft.reportDate);
+  }, []);
+  const applyRestoredWorkspace = useCallback(({ draft, data }: RestoredWorkspace) => {
+    applySettings(draft);
+    const today = journalDate();
+    // Infer the mode of a legacy draft without changing the date it saved.
+    const follows = isEditor && validCrewDate(draft.reportDate) && draft.reportDate <= today
+      && (draft.followToday ?? draft.reportDate === today);
+    setFollowToday(follows);
+    setReportDate(follows ? today : draft.reportDate);
     setStructureType(draft.structureType);
     setAuthorizedStrength(draft.authorizedStrength);
-    const restored = adoptRestoredBcsAttendance(data, draft.paymentDataDate, draft.reportDate, draft.paymentDataFingerprint, draft.paymentAccounting ?? emptyPaymentBcsAccounting());
+    // If the calendar advanced without an attendance edit, retain the last
+    // confirmed day across further restarts. Legacy bindings stay unchanged.
+    const attendanceDay = follows && draft.followToday && draft.paymentDataDate && draft.paymentDataDate < draft.reportDate
+      ? draft.paymentDataDate : draft.reportDate;
+    const restored = adoptRestoredBcsAttendance(data, draft.paymentDataDate, attendanceDay, draft.paymentDataFingerprint, draft.paymentAccounting ?? emptyPaymentBcsAccounting());
     setCore({ data: restored.data, commanderByBlock: reconcileCrewCommanders(data, restored.data, draft.commanderByBlock ?? {}), ...restored.binding, ...(!restored.binding.paymentMetadataPending ? { paymentRosterData: restored.data } : {}) });
     setImportWarnings(draft.importWarnings ?? []);
     setFlightPlanByBlock(draft.flightPlanByBlock ?? {});
-  }, []);
+  }, [applySettings, isEditor]);
 
   function changeTableZoom(direction: -1 | 1) {
     const currentIndex = TABLE_ZOOM_STEPS.findIndex((value) => value === tableZoom);
@@ -467,17 +489,47 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
       return;
     }
     setDraftReady(false);
+    previousSettings.current = undefined;
+    fromArchivedWorkbook.current = false;
     let disposed = false;
     void invoke<string | null>("load_workspace_draft", { variant })
-      .then((payload) => {
+      .then(async (payload) => {
         if (disposed) return;
-        if (!payload) {
-          if (loadAttempt > 0) throw new Error("Збережену чернетку не знайдено. Можна імпортувати БЧС із файла.");
-          return;
+        if (payload === null && loadAttempt > 0) throw new Error("Збережену чернетку не знайдено. Можна імпортувати БЧС із файла.");
+        // A damaged draft must never be mistaken for a new profile. Restore
+        // the day's workbook only when there is no encrypted draft at all.
+        let raw: WorkspaceDraft | undefined;
+        if (payload !== null) raw = JSON.parse(payload);
+        else if (isEditor) {
+          const imported = await invoke<Record<string, unknown> | null>("editor_archive_latest_bcs");
+          if (disposed) return;
+          if (imported !== null) {
+            const recovered = restoreWorkspaceDraft({ ...imported, importWarnings: imported.warnings });
+            if (!recovered) throw new Error("Не вдалося відновити останню таблицю БЧС з архіву.");
+            // The last confirmed roster on a new profile is empty. Reading
+            // an archived sheet is not an explicit confirmation of attendance.
+            const today = journalDate();
+            raw = { ...recovered.draft, reportDate: today, followToday: true, paymentDataDate: null,
+              paymentDataFingerprint: paymentBcsFingerprint(normalizeEditorData([], {})) };
+            fromArchivedWorkbook.current = recovered.draft.reportDate === today;
+          }
         }
-        const restored = restoreWorkspaceDraft(JSON.parse(payload));
-        if (!restored) throw new Error("Збережені дані мають невідомий або пошкоджений формат.");
-        applyRestoredWorkspace(restored);
+        const restored = raw === undefined ? null : restoreWorkspaceDraft(raw);
+        if (raw !== undefined && !restored) throw new Error("Збережені дані мають невідомий або пошкоджений формат.");
+        if (isEditor) {
+          try {
+            const previous = await invoke<string | null>("editor_settings_read");
+            if (disposed) return;
+            const settings = readArchiveSettings(previous, raw ?? { unitName: "" }, payload !== null);
+            previousSettings.current = previous;
+            if (restored) restored.draft = { ...restored.draft, ...settings };
+            else applySettings(settings);
+          } catch (cause) {
+            if (disposed) return;
+            notifyTransient("warning", "Резервне збереження налаштувань призупинено. " + messageFrom(cause));
+          }
+        }
+        if (restored) applyRestoredWorkspace(restored);
         setDraftLoadBlocked(false);
       })
       .catch((cause) => {
@@ -492,7 +544,60 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     return () => {
       disposed = true;
     };
-  }, [tauriAvailable, variant, applyRestoredWorkspace, loadAttempt]);
+  }, [tauriAvailable, variant, isEditor, applyRestoredWorkspace, applySettings, loadAttempt]);
+
+  const archiveReady = tauriAvailable && isEditor && draftReady && !draftLoadBlocked;
+  useEffect(() => {
+    if (!archiveReady || previousSettings.current === undefined) return;
+    const settings = { unitName, battalionHeading, battalionHeadingConfigured, documentRequisites };
+    enqueueArchive("settings", async () => {
+      const before = previousSettings.current;
+      if (before === undefined) return;
+      const payload = writeArchiveSettings(settings, before);
+      if (payload === before) return;
+      await invoke<void>("editor_settings_write", { payload });
+      previousSettings.current = payload;
+    });
+  }, [archiveReady, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites]);
+
+  useEffect(() => {
+    if (!archiveReady || !followToday) return;
+    function synchronizeDay() {
+      if (busyRef.current || externalBusyRef.current) return;
+      const next = journalDate();
+      // Do not rebind attendance or move a manually selected historical date.
+      if (next > reportDateRef.current) {
+        reportDateRef.current = next;
+        setReportDate(next);
+      }
+    }
+    const timer = window.setInterval(synchronizeDay, 30_000);
+    window.addEventListener("focus", synchronizeDay);
+    document.addEventListener("visibilitychange", synchronizeDay);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", synchronizeDay);
+      document.removeEventListener("visibilitychange", synchronizeDay);
+    };
+  }, [archiveReady, followToday]);
+
+  const archiveInput = useMemo(() => ({
+    unitName: unitName.trim(), structureType, authorizedStrength, blocks: exportBlocks, people, heading: battalionHeading,
+  }), [unitName, structureType, authorizedStrength, exportBlocks, people, battalionHeading]);
+  const lastArchiveInput = useRef<typeof archiveInput | null>(null);
+  useEffect(() => {
+    if (!archiveReady) return;
+    const changed = lastArchiveInput.current !== null && lastArchiveInput.current !== archiveInput;
+    lastArchiveInput.current = archiveInput;
+    // Opening an existing workbook or browsing other dates must not replace
+    // an archived day with a freshly rendered copy of another day's data.
+    if (fromArchivedWorkbook.current) { fromArchivedWorkbook.current = false; return; }
+    if (!changed && reportDate !== journalDate()) return;
+    if (exportUnavailableReason || !validCrewDate(reportDate)) return;
+    const { heading, ...request } = archiveInput;
+    archiveDocument("bcs:" + reportDate, { kind: "bcs", date: reportDate, heading,
+      request: { ...request, reportDate: formatReportDateForExport(reportDate) } });
+  }, [archiveReady, archiveInput, exportUnavailableReason, reportDate]);
 
   useEffect(() => {
     if (!tauriAvailable || !draftReady || draftLoadBlocked) return;
@@ -769,7 +874,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
 
   if (isEditor) {
     return (
-      <main className="app-shell workspace-shell editor-sheet-shell" onBlurCapture={(event) => {
+      <main className="app-shell workspace-shell editor-sheet-shell" data-view={currentView} onBlurCapture={(event) => {
         if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) commitPaymentMetadata();
       }}>
         {transientFeedback}

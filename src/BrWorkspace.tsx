@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createJournalSheet, editJournalSheet, journalDocument, type JournalSheet } from "./journalSheet";
+import { archiveDocument, openArchiveFolder } from "./editorArchive";
+import { brArchiveDate, changedJournalDays, type JournalInputs } from "./documentArchive";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { CopyPlus, Download, FileText, LoaderCircle, Plus, RefreshCw, Search, Trash2, Upload } from "lucide-react";
@@ -6,7 +9,7 @@ import CustomSelect from "./CustomSelect";
 import BrTextPicker, { BrTextCatalogBrowser } from "./BrTextPicker";
 import BrFormFields from "./BrFormFields";
 import BrTitleBar from "./BrTitleBar";
-import BrAcknowledgementPicker, { appendAcknowledgements } from "./BrAcknowledgementPicker";
+import BrAcknowledgementPicker from "./BrAcknowledgementPicker";
 import DocumentJournal from "./DocumentJournal";
 import { brReview } from "./brReview";
 import { displayCrewDate } from "./crewRegister";
@@ -22,7 +25,7 @@ import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClos
 import {
   brDocumentMarkers, brFileName, brMarkerLabel, brSectionThreeTarget, buildBrParagraphEdits, createBrDocument, createBrLiteralInsertion, createBrWorkspace,
   decodeManualDocumentBytes, duplicateBrDocument, refreshBrTitle, restoreBrWorkspace, serializeBrWorkspace, validateBrDraftPayload,
-  type BrDocument, type BrWorkspaceState, type ImportedManualDocument,
+  type BrDocument, type BrTemplate, type BrWorkspaceState, type ImportedManualDocument,
 } from "./brModel";
 import { applyBrAdministrativeDefaults, brAdministrativeDefaults, createNewBrDraft } from "./brRequisites";
 import "./crewRegister.css";
@@ -36,8 +39,47 @@ export async function readBrWorkspace(load: () => Promise<string | null>): Promi
   return payload === null ? createBrWorkspace() : restoreBrWorkspace(JSON.parse(payload));
 }
 
+// Use the corrected template for preview, paragraph editing and export. Keep
+// the original bytes and paragraph table together in the saved workspace.
+export async function brLayoutUpdates(workspace: BrWorkspaceState, resolve: (previous: number[]) => Promise<ImportedManualDocument | null>) {
+  const updates = new Map<string, BrTemplate>();
+  const checked = new Set<string>();
+  for (const { template } of workspace.documents) {
+    if (template.paragraphs.length !== 29 || !template.paragraphs[7].text.startsWith("1.")
+      || checked.has(template.contentBase64)) continue;
+    checked.add(template.contentBase64);
+    // The native resolver verifies the complete DOCX digest, including its styles.
+    const replacement = await resolve(decodeManualDocumentBytes(template));
+    if (replacement) updates.set(template.contentBase64, createBrDocument(replacement).template);
+  }
+  return updates;
+}
+
+export function brLayoutForDisplay(document: BrDocument, updates: ReadonlyMap<string, BrTemplate>): BrDocument {
+  const template = updates.get(document.template.contentBase64);
+  return template ? { ...document, template } : document;
+}
+
+interface LoadedBrWorkspace {
+  restored: BrWorkspaceState;
+  layouts: Map<string, BrTemplate>;
+}
+
+async function loadBrDocuments(): Promise<LoadedBrWorkspace> {
+  const restored = await readBrWorkspace(() => invoke<string | null>("load_workspace_draft", { variant: VARIANT }));
+  try {
+    const layouts = await brLayoutUpdates(restored, (previous) =>
+      invoke<ImportedManualDocument | null>("manual_document_builtin", { templateId: "form", previous }));
+    return { restored, layouts };
+  } catch {
+    notifyTransient("error", "Не вдалося оновити макет БР. Відкрито збережений шаблон.");
+    return { restored, layouts: new Map() };
+  }
+}
+
 interface BrWorkspaceProps {
   source: SharedEditorBridge | null;
+  archiveReports?: PbdWorkspaceState | null;
   active?: boolean;
   onOpenCatalogSettings?: () => void;
   onOpenSignerSettings?: () => void;
@@ -49,7 +91,7 @@ interface BrWorkspaceProps {
   };
   onCreateJournalEntry?: (brId: string) => void;
 }
-export default function BrWorkspace({ source, active = true, onOpenCatalogSettings, onOpenSignerSettings, journal, onCreateJournalEntry }: BrWorkspaceProps) {
+export default function BrWorkspace({ source, archiveReports, active = true, onOpenCatalogSettings, onOpenSignerSettings, journal, onCreateJournalEntry }: BrWorkspaceProps) {
   const native = nativeAvailable();
   const texts = useBrTextCatalogState();
   const [workspace, setWorkspace] = useState(createBrWorkspace);
@@ -73,12 +115,14 @@ export default function BrWorkspace({ source, active = true, onOpenCatalogSettin
   const payloadRef = useRef(JSON.stringify(workspace));
   const dirtyRef = useRef(false);
   const readyRef = useRef(ready); const blockedRef = useRef(blocked);
-  const readPromise = useRef<Promise<BrWorkspaceState> | null>(null);
+  const readPromise = useRef<Promise<LoadedBrWorkspace> | null>(null);
+  const [layouts, setLayouts] = useState(() => new Map<string, BrTemplate>());
   const operation = useRef<Promise<void> | null>(null);
   const saveGeneration = useRef(0);
   workspaceRef.current = workspace; readyRef.current = ready; blockedRef.current = blocked;
   const saveQueue = useMemo(() => new WorkspaceSaveQueue((payload) => invoke<void>("save_workspace_draft", { variant: VARIANT, payload: validateBrDraftPayload(payload) })), []);
-  const selected = workspace.documents.find((document) => document.id === workspace.selectedId);
+  const stored = workspace.documents.find((document) => document.id === workspace.selectedId);
+  const selected = useMemo(() => stored && brLayoutForDisplay(stored, layouts), [stored, layouts]);
   const issues = useMemo(() => selected ? brReview(selected, workspace.documents) : [], [selected, workspace.documents]);
   const shared = source?.ready && !source.blocked ? source : null;
   const documentOptions = useMemo(() => {
@@ -138,12 +182,12 @@ export default function BrWorkspace({ source, active = true, onOpenCatalogSettin
   useEffect(() => {
     if (!native || readyRef.current) return;
     let disposed = false;
-    if (!readPromise.current) readPromise.current = readBrWorkspace(() => invoke<string | null>("load_workspace_draft", { variant: VARIANT }));
-    void readPromise.current.then((restored) => {
+    if (!readPromise.current) readPromise.current = loadBrDocuments();
+    void readPromise.current.then(({ restored, layouts }) => {
       if (disposed) return;
       payloadRef.current = serializeBrWorkspace(restored);
       workspaceRef.current = restored;
-      setWorkspace(restored); setBlocked(false); setSaveStatus("saved");
+      setLayouts(layouts); setWorkspace(restored); setBlocked(false); setSaveStatus("saved");
     }).catch((failure: unknown) => {
       if (disposed) return;
       setBlocked(true); notifyTransient("error", `${errorMessage(failure)} Чернетку БР не перезаписано.`);
@@ -174,11 +218,11 @@ export default function BrWorkspace({ source, active = true, onOpenCatalogSettin
     });
   }, [blockPending, native]);
 
-  function commit(next: BrWorkspaceState) {
+  const commit = useCallback((next: BrWorkspaceState) => {
     const payload = serializeBrWorkspace(next);
     dirtyRef.current = true;
     workspaceRef.current = next; payloadRef.current = payload; setWorkspace(next);
-  }
+  }, []);
   function changeDocument(update: (document: BrDocument) => BrDocument): boolean {
     const current = workspaceRef.current.documents.find(({ id }) => id === selected?.id);
     if (disabled || !current || workspaceRef.current.selectedId !== current.id) return false;
@@ -301,6 +345,78 @@ export default function BrWorkspace({ source, active = true, onOpenCatalogSettin
   const saveIndicator = <div className={saveStatus === "error" ? "br-save-status is-error" : "br-save-status"}><span role="status">{!ready ? "Завантаження…" : blocked ? "Дані не відкрито" : !native ? "Вебперегляд · без збереження на диск" : saveStatus === "error" ? "Зміни ще не збережено" : saveStatus === "saving" ? "Збереження…" : "Збережено"}</span>
       {blocked && <button type="button" className="crew-button" onClick={retryLoad}><RefreshCw size={15} />Повторити завантаження</button>}
       {saveStatus === "error" && !blocked && <button type="button" className="crew-button" onClick={() => void retrySave()}><RefreshCw size={15} />Повторити збереження</button>}</div>;
+  const reports = archiveReports ?? journal?.reports;
+  const previousDays = useRef<JournalInputs | undefined>(undefined);
+  const previousDocuments = useRef<readonly BrDocument[]>([]);
+  useEffect(() => {
+    if (!ready || blocked || !native) return;
+    const last = new Set(previousDocuments.current);
+    previousDocuments.current = workspace.documents;
+    for (const doc of workspace.documents) {
+      if (last.has(doc)) continue;
+      const date = brArchiveDate(doc);
+      if (!date) continue;
+      const display = brLayoutForDisplay(doc, layouts);
+      archiveDocument("br:" + doc.id, () => ({
+        kind: "br", id: doc.id, date, title: brFileName(display),
+        template: decodeManualDocumentBytes(display.template), edits: buildBrParagraphEdits(display),
+      }));
+    }
+  }, [blocked, layouts, native, ready, workspace.documents]);
+
+  useEffect(() => {
+    if (!ready || blocked || !reports) return;
+    const inputs = { days: reports.days, entries: workspace.journal, sheets: workspace.journalSheets,
+      unit: shared?.unitName, settings: shared?.documentRequisites };
+    try {
+      const changes = changedJournalDays(previousDays.current, inputs);
+      const sheets = { ...inputs.sheets };
+      let updated = false;
+      for (const sheet of changes) {
+        // Untouched automatic sheets can always be reconstructed. Don't duplicate
+        // thousands of reports inside the encrypted manual editor workspace.
+        if (sheets[sheet.date] && sheets[sheet.date] !== sheet) {
+          sheets[sheet.date] = sheet;
+          updated = true;
+        }
+        if (native && sheet.title.trim() && Object.values(sheet.fields).some((value) => value.trim())) {
+          archiveDocument("journal:" + sheet.date, () => ({ kind: "journal", sheet: journalDocument(sheet) }));
+        }
+      }
+      if (updated) commit({ ...workspaceRef.current, journalSheets: sheets });
+      previousDays.current = updated ? { ...inputs, sheets } : inputs;
+    } catch (failure) { notifyTransient("error", errorMessage(failure)); }
+  }, [blocked, commit, native, ready, reports, shared?.documentRequisites, shared?.unitName, workspace.journal, workspace.journalSheets]);
+
+  function changeJournalDay(sheet: JournalSheet) {
+    if (disabled) return false;
+    const current = workspaceRef.current;
+    try {
+      const original = createJournalSheet(sheet.date, reports?.days[sheet.date], current.journal, shared?.unitName, shared?.documentRequisites);
+      const next = editJournalSheet(current.journalSheets?.[sheet.date], sheet, original);
+      commit({ ...current, journalSheets: { ...current.journalSheets, [sheet.date]: next } });
+      return true;
+    } catch (failure) { notifyTransient("error", errorMessage(failure)); return false; }
+  }
+
+  function saveJournalAs(sheet: JournalSheet) {
+    if (!native || disabled || operation.current) return;
+    const pending = trackWorkspaceOperation(operation, async () => {
+      setBusy(true);
+      try {
+        const path = await save({ title: "Зберегти копію ЖБД", defaultPath: "ЖБД " + displayCrewDate(sheet.date) + ".docx",
+          filters: [{ name: "Документ Word", extensions: ["docx"] }] });
+        if (!path) return;
+        await saveQueue.enqueue(payloadRef.current);
+        await saveQueue.flush();
+        await invoke<void>("journal_save_as", { sheet: journalDocument(sheet), outputPath: /\.docx$/iu.test(path) ? path : path + ".docx" });
+        notifyTransient("success", "Копію ЖБД збережено.");
+      } catch (failure) { notifyTransient("error", errorMessage(failure)); throw failure; }
+      finally { setBusy(false); }
+    });
+    void pending.catch(() => undefined);
+  }
+
   function renderJournal() {
     if (!journal) return null;
     if (!ready || blocked) return <section className="jbd-workspace"><header><h2>ЖБД</h2>{saveIndicator}</header></section>;
@@ -309,6 +425,8 @@ export default function BrWorkspace({ source, active = true, onOpenCatalogSettin
       return { value: date, label: ["ПБД", number && "№" + number, displayCrewDate(date)].filter(Boolean).join(" ") };
     });
     return <DocumentJournal onOpenCatalogSettings={onOpenCatalogSettings} directory={shared?.data} unitName={shared?.unitName} office={shared?.documentRequisites?.brKspName} entries={workspace.journal ?? []}
+      daily={{ native, sheets: workspace.journalSheets, reports: journal.reports,
+        settings: shared?.documentRequisites, onEdit: changeJournalDay, onSaveAs: saveJournalAs, onOpenFolder: openArchiveFolder }}
       positions={shared?.data.positions.map(({ id, name }) => ({ id, name }))} initialReference={journal.initialReference}
       disabled={disabled} status={saveIndicator} brOptions={documentOptions} pbdOptions={pbdOptions}
       onOpenBr={(id) => { if (selectDocument(id)) journal.onOpenBr(); }}
@@ -356,10 +474,7 @@ export default function BrWorkspace({ source, active = true, onOpenCatalogSettin
                 <BrTextCatalogBrowser {...catalogProps} disabled={pickerDisabled || catalogProps.disabled}
                   inline onInsertText={onSelect} render={(fields) => fields} />,
               } : undefined}
-              onSectionThreeChange={(sectionThreeBlocks, additions) => changeDocument((document) => ({
-                ...document, sectionThreeBlocks,
-                ...(additions ? { acknowledgements: appendAcknowledgements(document.acknowledgements ?? [], additions) } : {}),
-              }))}
+              onSectionThreeChange={(sectionThreeBlocks) => changeDocument((document) => ({ ...document, sectionThreeBlocks }))}
               onFieldChange={(marker, value) => changeDocument((document) => ({ ...document, fieldValues: { ...document.fieldValues, [marker]: value } }))}
               onAcknowledgementsChange={(acknowledgements) => changeDocument((document) => ({ ...document, acknowledgements }))} />
               : markers.length ? <div className="br-fields">{markers.map((marker) => <label className="br-field" key={marker}><span>{brMarkerLabel(marker)}</span><textarea aria-label={brMarkerLabel(marker)} rows={2} value={selected.fieldValues[marker] ?? ""} disabled={disabled} onChange={(event) => changeDocument((document) => ({ ...document, fieldValues: { ...document.fieldValues, [marker]: event.target.value } }))} /></label>)}</div>

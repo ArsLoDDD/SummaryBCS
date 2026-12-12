@@ -15,7 +15,7 @@ pub struct ImportedEditorWorkspace {
     unit_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     battalion_heading: Option<String>,
-    report_date: String,
+    pub(crate) report_date: String,
     structure_type: String,
     authorized_strength: u32,
     blocks: Vec<ImportedBlock>,

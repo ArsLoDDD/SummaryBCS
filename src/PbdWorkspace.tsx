@@ -1,3 +1,5 @@
+import { archiveDocument } from "./editorArchive";
+import { hasReportContent } from "./documentArchive";
 import { editReportFragments } from "./reportFragments";
 import ReportTextPicker from "./ReportTextPicker";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -122,6 +124,17 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   const day = workspace.days[workspace.selectedDate];
   const builtDocument = useMemo(() => buildPbdDocument(day), [day]);
   const issues = useMemo(() => pbdExportIssues(day), [day]);
+  const archivedDays = useRef<Record<string, PbdDay>>({});
+  useEffect(() => {
+    if (!native || !ready || loadBlocked) return;
+    const before = archivedDays.current;
+    archivedDays.current = workspace.days;
+    for (const current of Object.values(workspace.days)) {
+      if (before[current.date] === current) continue;
+      if (!hasReportContent(current)) continue;
+      archiveDocument("pbd:" + current.date, () => ({ kind: "pbd", date: current.date, document: buildPbdDocument(current) }));
+    }
+  }, [native, ready, loadBlocked, workspace.days]);
   const period = pbdPeriod(workspace.selectedDate);
   const participants = useMemo(() => source?.ready && !source.blocked ? pbdParticipants(source.data) : [], [source]);
   const shownPeople = useMemo(() => filterPbdParticipants(participants, query), [participants, query]);

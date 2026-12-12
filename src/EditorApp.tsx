@@ -1,3 +1,4 @@
+import EditorArchiveControl from "./EditorArchiveControl";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -78,6 +79,7 @@ export default function EditorApp() {
         <button role="tab" aria-selected={tab === "jbd"} onClick={() => openJournal()}>ЖБД</button>
         <button role="tab" aria-selected={tab === "payments"} onClick={() => setTab("payments")}>Виплати</button>
         <button role="tab" aria-selected={tab === "data"} onClick={() => setTab("data")}>Дані</button>
+        <EditorArchiveControl />
       </nav>
       <header className="editor-data-transfer-header" hidden={tab !== "data"}>
         <h2>Дані</h2>
@@ -95,7 +97,7 @@ export default function EditorApp() {
           linkedDate={reportLink} onLinkHandled={clearReportLink} onCreateJournalEntry={(pbdDate) => openJournal({ pbdDate })} />
       </div>
       <div className="editor-document-body" role="tabpanel" hidden={tab !== "br" && tab !== "jbd"}>
-        <BrWorkspace source={source} active={tab === "br"} onCreateJournalEntry={(brId) => openJournal({ brId })}
+        <BrWorkspace archiveReports={pbdSource} source={source} active={tab === "br"} onCreateJournalEntry={(brId) => openJournal({ brId })}
           journal={tab === "jbd" ? { initialReference: journalReference, reports: pbdSource,
             onOpenBr: () => setTab("br"), onOpenPbd: (date) => { setReportLink(date); setTab("pbd"); } } : undefined}
           onOpenCatalogSettings={openSettings} onOpenSignerSettings={openSettings} />

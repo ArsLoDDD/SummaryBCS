@@ -27,7 +27,7 @@ export interface BrFormFieldsProps {
   disabled: boolean;
   onFieldChange: (key: string, value: string) => void;
   onAcknowledgementsChange: (next: BrAcknowledgement[]) => void;
-  onSectionThreeChange?: (next: BrSectionThreeBlock[], additions?: BrAcknowledgement[]) => boolean;
+  onSectionThreeChange?: (next: BrSectionThreeBlock[]) => boolean;
   sectionThreeTextPicker?: BrSectionThreeTextPicker;
   active?: boolean;
 }
@@ -82,7 +82,7 @@ export default function BrFormFields({
     </div>
     <div className="br-form-sections">{BR_FORM_SECTION_MARKERS.map((key, index) => <div className="br-form-section" key={key}>
       <label className="br-field"><span>Розділ {index + 1}</span><textarea aria-label={`Розділ ${index + 1}`} rows={3} value={values[key] ?? ""} disabled={disabled} onChange={(event) => field(key, event.target.value)} /></label>
-      {index === 2 && sectionThreeBlocks && onSectionThreeChange && <BrSectionThreeFields unitName={values["КОРОТКА_НАЗВА_ПІДРОЗДІЛУ"] || unitName} office={values["{{Назва КСП}}"]} onBlockPending={onBlockPending} personnel={personnel} acknowledgements={acknowledgements} blocks={sectionThreeBlocks} disabled={disabled} onChange={onSectionThreeChange} textPicker={sectionThreeTextPicker} active={active} />}
+      {index === 2 && sectionThreeBlocks && onSectionThreeChange && <BrSectionThreeFields unitName={values["КОРОТКА_НАЗВА_ПІДРОЗДІЛУ"] || unitName} office={values["{{Назва КСП}}"]} onBlockPending={onBlockPending} personnel={personnel} blocks={sectionThreeBlocks} disabled={disabled} onChange={onSectionThreeChange} textPicker={sectionThreeTextPicker} active={active} />}
     </div>)}</div>
     {issuerFields.length > 0 && <section className="br-form-acknowledgements" aria-label="Підписант БР">
       <header>

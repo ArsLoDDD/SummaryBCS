@@ -1,3 +1,4 @@
+import { notifyTransient } from "./notifications";
 import { useMemo, useState } from "react";
 import { Users } from "lucide-react";
 import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
@@ -36,16 +37,14 @@ interface Props {
   current: readonly BrAcknowledgement[];
   disabled: boolean;
   active: boolean;
-  label?: string;
   onChange: (next: BrAcknowledgement[]) => boolean;
 }
 
-export default function BrAcknowledgementPicker({ data, current, disabled, active, onChange, label = "Вибрати з особового складу" }: Props) {
+export default function BrAcknowledgementPicker({ data, current, disabled, active, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const [crewId, setCrewId] = useState("");
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Profile[]>([]);
-  const [error, setError] = useState("");
   const profiles = useMemo(() => open ? acknowledgementProfiles(data, crewId) : [], [open, data, crewId]);
   const crews = useMemo(() => data.blocks.filter((block) => block.kind === "crew" && block.name.trim()), [data.blocks]);
   const inList = (profile: Profile) => current.some((item) => sameSignerProfile(item, profile));
@@ -56,10 +55,10 @@ export default function BrAcknowledgementPicker({ data, current, disabled, activ
     return terms.every((term) => label.includes(term));
   });
   const capacity = BR_ACKNOWLEDGEMENTS_LIMIT - current.length;
-  function close() { setOpen(false); setCrewId(""); setQuery(""); setPicked([]); setError(""); }
+  function close() { setOpen(false); setCrewId(""); setQuery(""); setPicked([]); }
   return <>
     <button type="button" className="crew-button" disabled={disabled || capacity <= 0} onClick={() => setOpen(true)}>
-      <Users size={15} aria-hidden="true" />{label}
+      <Users size={15} aria-hidden="true" />Додати до ознайомлення
     </button>
     {open && active && <EditorDialog title="Особи для ознайомлення" className="br-people-dialog" onClose={close}
       submitLabel={'Додати · ' + picked.length} submitDisabled={disabled || !picked.length || picked.length > capacity}
@@ -68,12 +67,12 @@ export default function BrAcknowledgementPicker({ data, current, disabled, activ
         if (disabled || !picked.length || picked.length > capacity) return;
         if (picked.some((profile) => !profiles.some((row) => sameSignerProfile(row, profile)))) {
           setPicked(picked.filter((profile) => profiles.some((row) => sameSignerProfile(row, profile))));
-          setError("Довідник змінився. Повторно виберіть оновлені записи."); return;
+          notifyTransient("error", "Довідник змінився. Повторно виберіть оновлені записи."); return;
         }
         try {
           if (onChange(appendAcknowledgements(current, picked))) close();
-          else setError("Не вдалося додати список. Зміни ще не збережено.");
-        } catch { setError("Перевірте довжину ПІБ, звання й посади в довіднику."); }
+          else notifyTransient("error", "Не вдалося додати список. Зміни ще не збережено.");
+        } catch { notifyTransient("error", "Перевірте довжину ПІБ, звання й посади в довіднику."); }
       }}>
       {crews.length > 0 && <div className="br-group-picker">
         <CustomSelect ariaLabel="Джерело списку ознайомлення" value={crewId} disabled={disabled} portal
@@ -82,7 +81,7 @@ export default function BrAcknowledgementPicker({ data, current, disabled, activ
           }))]}
           onChange={(id) => {
             if (id === crewId) return;
-            setCrewId(id); setQuery(""); setError("");
+            setCrewId(id); setQuery("");
             const people = id ? acknowledgementProfiles(data, id).filter((profile) => !inList(profile)) : [];
             setPicked(people.length > capacity ? [] : people);
           }} />
@@ -98,7 +97,6 @@ export default function BrAcknowledgementPicker({ data, current, disabled, activ
           return <label key={JSON.stringify(profile)}>
             <input type="checkbox" checked={added || checked} disabled={disabled || added || (!checked && picked.length >= capacity)}
               onChange={() => {
-                setError("");
                 setPicked(checked ? picked.filter((item) => !sameSignerProfile(item, profile)) : [...picked, profile]);
               }} />
             <span><strong>{profile.fullName}</strong><small>{[profile.rank, profile.position, added ? "Вже додано" : ""].filter(Boolean).join(" · ")}</small></span>
@@ -106,7 +104,6 @@ export default function BrAcknowledgementPicker({ data, current, disabled, activ
         })}
         {!results.length && <p className="br-muted">{profiles.length ? "Збігів немає." : crewId ? "В екіпажі немає записів із ПІБ." : "Заповніть ПІБ у вкладці «Дані»."}</p>}
       </div>
-      {error && <p role="alert" className="br-form-warning">{error}</p>}
     </EditorDialog>}
   </>;
 }

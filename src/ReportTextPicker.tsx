@@ -1,3 +1,5 @@
+import { editableDocumentText } from "./editableDocumentText";
+import { TransientNotification } from "./notifications";
 import { registerWorkspaceFlush } from "./workspaceClose";
 import { validCrewDate } from "./crewRegister";
 import { writeReportFragment, type ReportFragment } from "./reportFragments";
@@ -100,7 +102,7 @@ export default function ReportTextPicker({ value, column, disabled, onChange, da
         aria-label={"Редагувати задачу " + (index + 1) + " · " + label} title={"Редагувати задачу · " + label} onClick={() => {
           const initial = { text, fill };
           setOpen(true);
-          setDraft({ label, index, initial, value: initial });
+          setDraft({ label, index, initial, value: editableDocumentText(initial, limit, data) });
         }}><Pencil size={14} aria-hidden="true" /><span>{label}</span></button>)}
     {open && !draft && <BrTextCatalogBrowser inline catalog={texts} documentLabel={documentLabel}
       selectedDate={selectedDate} textLimit={limit} disabled={busy} loading={status === "loading" || status === "idle"}
@@ -129,7 +131,7 @@ export default function ReportTextPicker({ value, column, disabled, onChange, da
       <DocumentTextEditor id={id} label={"Фрагмент " + documentLabel} value={draft.value} data={data}
         source={draft.source} selectedDate={selectedDate} disabled={busy} max={limit} onChange={(value) => setDraft({ ...draft, value })} />
       {draft.note && <small className="br-muted">Примітка · {draft.note}</small>}
-      {result?.error && <p className="br-form-warning" role="alert">{result.error}</p>}
+      {result?.error && <TransientNotification kind="error" message={result.error} />}
     </EditorDialog>}
     {discard && <EditorDialog key="discard" title="Відкинути зміни в задачі?" className="editor-confirm-dialog" destructive
       submitLabel="Відкинути" onClose={() => setDiscard(null)}

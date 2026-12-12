@@ -1,8 +1,8 @@
+import { editableDocumentText } from "./editableDocumentText";
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from "lucide-react";
 import { EditorDialog } from "./EditorDialog";
-import BrAcknowledgementPicker from "./BrAcknowledgementPicker";
-import type { BrAcknowledgement } from "./brFormModel";
+import { notifyTransient } from "./notifications";
 import DocumentTextEditor, { type PatternSource } from "./DocumentTextEditor";
 import { newSpreadsheetPattern, spreadsheetPattern } from "./documentPlaceholders";
 import { startDocumentText, missingFields } from "./documentTextFields";
@@ -17,11 +17,10 @@ import "./BrSectionThreeFields.css";
 export interface BrSectionThreeFieldsProps {
   blocks: readonly BrSectionThreeBlock[];
   disabled: boolean;
-  onChange: (blocks: BrSectionThreeBlock[], additions?: BrAcknowledgement[]) => boolean;
+  onChange: (blocks: BrSectionThreeBlock[]) => boolean;
   personnel?: BcsEditorData;
   unitName?: string; office?: string;
   onBlockPending?: (pending: boolean) => void;
-  acknowledgements?: readonly BrAcknowledgement[];
   textPicker?: BrSectionThreeTextPicker;
   active?: boolean;
 }
@@ -38,9 +37,13 @@ const equalBlocks = (left: BrSectionThreeBlock, right: BrSectionThreeBlock) => l
   && left.items.length === right.items.length && left.items.every((item, index) => item.id === right.items[index].id && item.text === right.items[index].text && item.label === right.items[index].label
     && JSON.stringify(item.fill) === JSON.stringify(right.items[index].fill));
 
-export function createBrSectionThreeDraft(block?: BrSectionThreeBlock): BrSectionThreeDraft {
-  return block ? { block: cloneBlock(block), original: cloneBlock(block) }
-    : { block: { id: globalThis.crypto.randomUUID(), text: "", items: [] }, original: null };
+export function createBrSectionThreeDraft(block?: BrSectionThreeBlock, data?: BcsEditorData): BrSectionThreeDraft {
+  if (!block) return { block: { id: globalThis.crypto.randomUUID(), text: "", items: [] }, original: null };
+  const draft = cloneBlock(block);
+  draft.items = draft.items.map((item) => ({
+    ...item, ...editableDocumentText(item, BR_SECTION_THREE_TEXT_LIMIT, data),
+  }));
+  return { block: draft, original: cloneBlock(block) };
 }
 export function isBrSectionThreeDraftDirty(draft: BrSectionThreeDraft): boolean {
   return draft.original ? !equalBlocks(draft.block, draft.original) : draft.block.text.length > 0 || draft.block.items.length > 0;
@@ -152,12 +155,11 @@ export function BrSectionThreeBlockFields({ block, blockIndex, disabled, onChang
 }
 
 /** A single dialog subview; the reusable picker supplies literal text only. */
-export function BrSectionThreeTextPickerView({ picker, disabled, error, onSelect, onManual, onBack }: {
-  picker: BrSectionThreeTextPicker; disabled: boolean; error: string; onSelect: (text: string, label?: string, sourceId?: string) => void; onManual: () => void; onBack?: () => void;
+export function BrSectionThreeTextPickerView({ picker, disabled, onSelect, onManual, onBack }: {
+  picker: BrSectionThreeTextPicker; disabled: boolean; onSelect: (text: string, label?: string, sourceId?: string) => void; onManual: () => void; onBack?: () => void;
 }) {
   return <div className="br-section-three-picker">
     <div className="br-section-three-picker-body">{picker.render({ disabled, onSelect: (...args) => { if (!disabled) onSelect(...args); } })}</div>
-    {error && <p className="br-section-three-picker-error" role="alert">{error}</p>}
     <div className="br-section-three-picker-actions">
       {onBack && <button type="button" className="crew-button br-section-three-quiet" onClick={onBack}>До блоку</button>}
       <button type="button" className="crew-button br-section-three-quiet" aria-label="Порожній пункт" disabled={disabled} onClick={() => { if (!disabled) onManual(); }}>Вписати вручну</button>
@@ -166,15 +168,13 @@ export function BrSectionThreeTextPickerView({ picker, disabled, error, onSelect
 }
 
 /** Each editable block owns an independent set of field snapshots. */
-export default function BrSectionThreeFields({ blocks, disabled, onChange, textPicker, active = true, personnel, unitName, office, onBlockPending, acknowledgements = [] }: BrSectionThreeFieldsProps) {
+export default function BrSectionThreeFields({ blocks, disabled, onChange, textPicker, active = true, personnel, unitName, office, onBlockPending }: BrSectionThreeFieldsProps) {
   const [sources, setSources] = useState<Record<string, PatternSource>>({});
-  const [additions, setAdditions] = useState<BrAcknowledgement[]>([]);
   const [draft, setDraft] = useState<BrSectionThreeDraft | null>(null);
   const [discard, setDiscard] = useState(false);
   const [deleting, setDeleting] = useState<BrSectionThreeBlock | null>(null);
   const [picking, setPicking] = useState(false);
   const [focusId, setFocusId] = useState("");
-  const [saveError, setSaveError] = useState("");
   useEffect(() => {
     if (!focusId || !active || picking) return;
     const frame = requestAnimationFrame(() => {
@@ -185,13 +185,12 @@ export default function BrSectionThreeFields({ blocks, disabled, onChange, textP
     });
     return () => cancelAnimationFrame(frame);
   }, [active, picking, focusId]);
-  const pending = !!draft && (additions.length > 0 || isBrSectionThreeDraftDirty(draft));
+  const pending = !!draft && isBrSectionThreeDraftDirty(draft);
   useEffect(() => {
     onBlockPending?.(pending);
     return () => onBlockPending?.(false);
   }, [pending, onBlockPending]);
-  const [pickerError, setPickerError] = useState("");
-  const backToBlock = () => { setPicking(false); setPickerError(""); };
+  const backToBlock = () => setPicking(false);
   const close = () => {
     if (discard) { setDiscard(false); return; }
     if (picking) { backToBlock(); return; }
@@ -202,24 +201,24 @@ export default function BrSectionThreeFields({ blocks, disabled, onChange, textP
   const cannotAdd = Boolean(draft && !draft.original && blocks.length >= BR_SECTION_THREE_BLOCK_LIMIT);
   const openPicker = () => {
     if (disabled || !draft || !textPicker || draft.block.items.length >= BR_SECTION_THREE_ITEM_LIMIT) return;
-    setPickerError(""); setPicking(true);
+    setPicking(true);
     try { textPicker.load(); }
-    catch { setPickerError("Не вдалося відкрити збережені тексти. Можна додати порожній пункт і ввести текст вручну."); }
+    catch { notifyTransient("error", "Не вдалося відкрити збережені тексти. Можна додати порожній пункт і ввести текст вручну."); }
   };
   const selectText = (text: string, label?: string, sourceId?: string) => {
     if (disabled || !draft || !picking) return;
     if (text.length > BR_SECTION_THREE_TEXT_LIMIT || spreadsheetPattern(text).length > BR_SECTION_THREE_TEXT_LIMIT) {
-      setPickerError(`Текст містить понад ${BR_SECTION_THREE_TEXT_LIMIT} символів і не доданий. Оберіть інший текст або введіть пункт вручну.`); return;
+      notifyTransient("error", `Текст містить понад ${BR_SECTION_THREE_TEXT_LIMIT} символів і не доданий. Оберіть інший текст або введіть пункт вручну.`); return;
     }
     const next = appendBrSectionThreeItem(draft.block, text, label, unitName, office);
-    if (!next) { setPickerError(`Можна додати до ${BR_SECTION_THREE_ITEM_LIMIT} пунктів у блок.`); return; }
+    if (!next) { notifyTransient("error", `Можна додати до ${BR_SECTION_THREE_ITEM_LIMIT} пунктів у блок.`); return; }
     const itemId = next.items.at(-1)!.id;
     if (sourceId) setSources((previous) => ({ ...previous, [itemId]: { id: sourceId, column: "text", original: text } }));
-    setFocusId(itemId); setSaveError(""); setDraft({ ...draft, block: next }); backToBlock();
+    setFocusId(itemId); setDraft({ ...draft, block: next }); backToBlock();
   };
   return <>
     <BrSectionThreeBlockList blocks={blocks} disabled={disabled || Boolean(draft || deleting)}
-      onAdd={() => { setSaveError(""); setAdditions([]); setSources({}); setDraft(createBrSectionThreeDraft()); }} onEdit={(block) => { setSaveError(""); setAdditions([]); setSources({}); setDraft(createBrSectionThreeDraft(block)); }}
+      onAdd={() => { setSources({}); setDraft(createBrSectionThreeDraft()); }} onEdit={(block) => { setSources({}); setDraft(createBrSectionThreeDraft(block, personnel)); }}
       onDelete={(block) => {
         if (block.text.length || block.items.length) { setDeleting(block); return; }
         onChange(blocks.filter((entry) => entry.id !== block.id));
@@ -233,29 +232,14 @@ export default function BrSectionThreeFields({ blocks, disabled, onChange, textP
         if (discard) { setDiscard(false); setDraft(null); return; }
         if (disabled || cannotAdd) return;
         const issue = blockIssue(draft.block);
-        if (issue) { setSaveError(issue); return; }
-        if (commitBrSectionThreeDraft(blocks, draft, (next) => onChange(next, additions.length ? additions : undefined))) setDraft(null);
-        else setSaveError("Не вдалося зберегти блок. Перевірте обсяг тексту та чи не змінено блок в іншому вікні.");
+        if (issue) { notifyTransient("error", issue); return; }
+        if (commitBrSectionThreeDraft(blocks, draft, onChange)) setDraft(null);
+        else notifyTransient("error", "Не вдалося зберегти блок. Перевірте обсяг тексту та чи не змінено блок в іншому вікні.");
       }}>
       {discard ? <p>Зміни в цьому блоці ще не збережено. Відкинути їх?</p> : picking && textPicker
-        ? <BrSectionThreeTextPickerView picker={textPicker} disabled={disabled || draft.block.items.length >= BR_SECTION_THREE_ITEM_LIMIT} error={pickerError} onSelect={selectText} onManual={() => selectText("")} onBack={backToBlock} />
-        : <><BrSectionThreeBlockFields personnel={personnel} sources={sources} onFocusItem={setFocusId} block={draft.block} blockIndex={draftIndex} disabled={disabled} onAddItem={textPicker ? openPicker : undefined}
-          onChange={(block) => { setSaveError(""); setDraft((current) => current ? { ...current, block } : current); }} />
-          {personnel && draft.block.items.length > 0 && <div className="br-block-readers">
-            <BrAcknowledgementPicker active={active} disabled={disabled} label="Додати до ознайомлення" data={personnel}
-              current={[...acknowledgements, ...additions]} onChange={(next) => {
-                setAdditions(next.slice(acknowledgements.length)); return true;
-              }} />
-            {additions.length > 0 && <div className="br-readers-list">
-              <small>Після збереження блоку до списку «Ознайомлені» у БР буде додано {additions.length}.</small>
-              {additions.map((entry) => <button type="button" key={entry.id} disabled={disabled}
-                title={entry.position} aria-label={"Прибрати зі списку " + entry.fullName}
-                onClick={() => setAdditions(additions.filter((item) => item.id !== entry.id))}>
-                {[entry.rank, entry.fullName].filter(Boolean).join(" ")} ×
-              </button>)}
-            </div>}
-          </div>}
-          {saveError && <p className="br-section-three-picker-error" role="alert">{saveError}</p>}</>}
+        ? <BrSectionThreeTextPickerView picker={textPicker} disabled={disabled || draft.block.items.length >= BR_SECTION_THREE_ITEM_LIMIT} onSelect={selectText} onManual={() => selectText("")} onBack={backToBlock} />
+        : <BrSectionThreeBlockFields personnel={personnel} sources={sources} onFocusItem={setFocusId} block={draft.block} blockIndex={draftIndex} disabled={disabled} onAddItem={textPicker ? openPicker : undefined}
+          onChange={(block) => setDraft((current) => current ? { ...current, block } : current)} />}
     </EditorDialog>}
     {active && deleting && <EditorDialog title="Видалити блок?" className="editor-confirm-dialog" destructive submitLabel="Видалити"
       submitDisabled={disabled} onClose={() => setDeleting(null)} onSubmit={(event) => {

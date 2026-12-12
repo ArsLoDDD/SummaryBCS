@@ -1,8 +1,9 @@
+import JournalDayEditor, { type DailyJournal } from "./JournalDayEditor";
 import { editReportFragments } from "./reportFragments";
 import type { BcsEditorData } from "./bcsEditorData";
 import ReportTextPicker from "./ReportTextPicker";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowUpRight, BookOpen, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, BookOpen, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import CustomSelect, { type CustomSelectOption } from "./CustomSelect";
 import { registerWorkspaceFlush } from "./workspaceClose";
 import { EditorDialog } from "./EditorDialog";
@@ -29,6 +30,7 @@ export interface DocumentJournalProps {
   onOpenPbd: (date: string) => void;
   initialReference?: References;
   status?: ReactNode;
+  daily?: DailyJournal;
 }
 
 const pageSize = 40;
@@ -44,12 +46,20 @@ function optionsWithClear(options: Options, value: string | undefined, empty: st
 }
 
 /** Only the user creates entries. Document links open the explicitly selected source. */
-export default function DocumentJournal({ entries, brOptions, pbdOptions, positions = [], directory, unitName, office, disabled, onChange, onOpenCatalogSettings, onOpenBr, onOpenPbd, initialReference, status }: DocumentJournalProps) {
+export default function DocumentJournal({ entries, brOptions, pbdOptions, positions = [], directory, unitName, office, disabled, onChange, onOpenCatalogSettings, onOpenBr, onOpenPbd, initialReference, status, daily }: DocumentJournalProps) {
+  const [dayDate, setDayDate] = useState(() => {
+    const linked = initialReference?.pbdDate;
+    const selected = daily?.reports?.selectedDate;
+    if (linked && validCrewDate(linked)) return linked;
+    return selected && validCrewDate(selected) ? selected : journalDate();
+  });
+  const [showEntries, setShowEntries] = useState(Boolean(initialReference?.brId));
   const [date, setDate] = useState("");
+  const entryDate = date || (daily ? dayDate : "");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const full = entries.length >= JOURNAL_LIMIT;
-  const [draft, setDraft] = useState<Draft | null>(() => initialReference && !full ? newDraft("", initialReference) : null);
+  const [draft, setDraft] = useState<Draft | null>(() => initialReference && !(daily && initialReference.pbdDate) && !full ? newDraft(daily ? dayDate : "", initialReference) : null);
   const [deleting, setDeleting] = useState<JournalEntry | null>(null);
   const [discard, setDiscard] = useState(false);
   const [error, setError] = useState("");
@@ -81,6 +91,7 @@ export default function DocumentJournal({ entries, brOptions, pbdOptions, positi
     if (!updated) { setError("Перелік записів змінився. Відкрийте запис знову."); return; }
     if (!onChange(updated)) { setError("Не вдалося зберегти зміни. Спробуйте ще раз."); return; }
     if (next) {
+      if (daily) setDayDate(next.date);
       const isSaved = (entry: JournalEntry) => entry.id === next.id;
       let index = filterJournal(updated, date, query, brNames, pbdNames).findIndex(isSaved);
       if (index < 0) {
@@ -91,30 +102,38 @@ export default function DocumentJournal({ entries, brOptions, pbdOptions, positi
     }
     close();
   }
+  if (daily && !showEntries) {
+    return <JournalDayEditor key={dayDate} {...daily} entries={entries} unitName={unitName} disabled={locked}
+      date={dayDate} onDate={setDayDate} onOpenPbd={onOpenPbd} status={daily.status ?? status}
+      onShowEntries={() => { setDate(dayDate); setQuery(""); setPage(0); setShowEntries(true); }} />;
+  }
   return <section className="editor-document-body jbd-workspace" aria-label="Журнал документів">
     <header className="journal-toolbar">
-      <h2>ЖБД</h2>
+      {daily ? <button className="crew-button" type="button" disabled={locked}
+        onClick={() => { if (validCrewDate(date)) setDayDate(date); setShowEntries(false); }}>
+        <ArrowLeft size={16} />До ЖБД за {displayCrewDate(validCrewDate(date) ? date : dayDate)}
+      </button> : <h2>ЖБД</h2>}
       <label className="bcs-data-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Пошук у ЖБД"
         placeholder="Текст або назва документа" value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} /></label>
       <label className="journal-date">Дата<input type="date" aria-label="Дата записів ЖБД" min="2000-01-01" max="2200-12-31"
         value={date} onChange={(event) => { setDate(event.target.value); setPage(0); }} /></label>
       {(query || date) && <button className="text-button" type="button" onClick={resetFilters}>Скинути</button>}
       <span className="journal-count" role="status">{query || date ? results.length + " з " : ""}{entries.length} у журналі</span>
-      {status}
+      {daily?.status ?? status}
       <ReportTextPicker data={directory} unitName={unitName} office={office} column="jbdText"
-        value="" date={date} disabled={locked || full} onOpenSettings={onOpenCatalogSettings}
+        value="" date={entryDate} disabled={locked || full} onOpenSettings={onOpenCatalogSettings}
         onChange={(text, fragments) => {
-          const fresh = newDraft(date);
+          const fresh = newDraft(entryDate);
           setDraft({ ...fresh, entry: { ...fresh.entry, text, fragments } });
         }} />
       <button type="button" className="bcs-data-button bcs-data-button-primary" disabled={locked || full}
-        onClick={() => setDraft(newDraft(date))}><Plus size={16} aria-hidden="true" />Додати запис</button>
+        onClick={() => setDraft(newDraft(entryDate))}><Plus size={16} aria-hidden="true" />Додати запис</button>
     </header>
     {full && <div className="bcs-storage-warning" role="status">Досягнуто ліміту записів ЖБД ({JOURNAL_LIMIT}).</div>}
     <div className="journal-scroll" key={currentPage}>
       {results.length === 0 ? <div className="journal-empty"><BookOpen size={28} aria-hidden="true" />
-        <strong>{entries.length ? "Записів за цим запитом немає" : "У журналі ще немає записів"}</strong>
-        {!entries.length && <span>Додайте текст і за потреби виберіть БР або ПБД.</span>}
+        <strong>{entries.length ? "Записів за цим запитом немає" : daily ? "Окремих записів ще немає" : "У журналі ще немає записів"}</strong>
+        {!entries.length && <span>{daily ? "Записи за вибрану дату можна переглянути в пункті 6.2 ЖБД." : "Додайте текст і за потреби виберіть БР або ПБД."}</span>}
       </div> : <ol className="journal-list">{results.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((entry) => {
         const br = entry.brId && brNames.get(entry.brId);
         const pbd = entry.pbdDate && pbdNames.get(entry.pbdDate);

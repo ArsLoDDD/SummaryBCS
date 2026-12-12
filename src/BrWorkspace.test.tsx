@@ -1,8 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import BrWorkspace, { readBrWorkspace } from "./BrWorkspace";
-import { createBrDocument, createBrWorkspace } from "./brModel";
+import { describe, expect, it, vi } from "vitest";
+import BrWorkspace, { brLayoutForDisplay, brLayoutUpdates, readBrWorkspace } from "./BrWorkspace";
+import { buildBrParagraphEdits, createBrDocument, createBrWorkspace, serializeBrWorkspace } from "./brModel";
 import ManualDocumentPreview from "./ManualDocumentPreview";
 
 describe("manual BR workspace", () => {
@@ -14,6 +14,34 @@ describe("manual BR workspace", () => {
     document.fieldValues["{{Назва}}"] = "Введено користувачем";
     const state = { ...createBrWorkspace(), selectedId: document.id, documents: [document] };
     expect(await readBrWorkspace(async () => JSON.stringify(state))).toEqual(state);
+  });
+  it("restores the full layout for verified old forms only and keeps each draft intact", async () => {
+    const paragraphs = Array.from({ length: 29 }, (_, i) => ({ id: "p:" + i, text: "" }));
+    paragraphs[5].text = "БР №{{Номер БР}}"; paragraphs[7].text = "1.";
+    const input = { fileName: "Форма.docx", bytes: [80, 75, 3, 4, 1], paragraphs };
+    const older = createBrDocument(input);
+    older.fieldValues["{{Номер БР}}"] = "17";
+    const manual = createBrDocument(input);
+    manual.paragraphEdits = { "p:5": "Назва автора", "p:7": "", "p:16": "Примітка автора" };
+    const custom = createBrDocument({ ...input, bytes: [80, 75, 3, 4, 2] });
+    const saved = { ...createBrWorkspace(), documents: [older, manual, custom], selectedId: older.id };
+    const before = serializeBrWorkspace(saved);
+    const replacement = structuredClone(input);
+    replacement.bytes[4] = 3;
+    replacement.paragraphs[5].text = "БОЙОВЕ РОЗПОРЯДЖЕННЯ №{{Номер БР}}";
+    replacement.paragraphs[7].text = "1. Назва";
+    replacement.paragraphs[16].text = "Постійний текст";
+    const resolve = vi.fn(async (bytes: number[]) => bytes[4] === 1 ? replacement : null);
+    const updates = await brLayoutUpdates(saved, resolve);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    const view = brLayoutForDisplay(older, updates);
+    expect(buildBrParagraphEdits(view)).toContainEqual({ id: "p:5", text: "БОЙОВЕ РОЗПОРЯДЖЕННЯ №17" });
+    expect(view.template.paragraphs[16].text).toBe("Постійний текст");
+    expect(buildBrParagraphEdits(brLayoutForDisplay(manual, updates))).toEqual([
+      { id: "p:5", text: "Назва автора" }, { id: "p:7", text: "" }, { id: "p:16", text: "Примітка автора" },
+    ]);
+    expect(brLayoutForDisplay(custom, updates)).toBe(custom);
+    expect(serializeBrWorkspace(saved)).toBe(before);
   });
   it("does not replace corrupt or inaccessible drafts with empty documents", async () => {
     for (const payload of ["", "not JSON", "{}", '{"version":99,"documents":[]}']) await expect(readBrWorkspace(async () => payload)).rejects.toThrow();

@@ -6,6 +6,7 @@ import BcsWorkspace from "./BcsWorkspace";
 describe("separate data and BCS workspaces", () => {
   it("does not show BCS parameters or its export actions in Data", () => {
     const markup = renderToStaticMarkup(createElement(BcsWorkspace, { variant: "editor", view: "data" }));
+    expect(markup).toContain('data-view="data"');
     expect(markup).not.toContain('class="bcs-main-fields"');
     expect(markup).not.toContain("Дата БЧС");
     expect(markup).not.toContain("Імпортувати БЧС");
@@ -18,6 +19,7 @@ describe("separate data and BCS workspaces", () => {
 
   it("keeps the BCS sheet, date, parameters and Excel export in BCS", () => {
     const markup = renderToStaticMarkup(createElement(BcsWorkspace, { variant: "editor", view: "bcs" }));
+    expect(markup).toContain('data-view="bcs"');
     expect(markup).toContain('class="bcs-main-fields"');
     expect(markup).toContain("Дата БЧС");
     expect(markup).toContain('aria-label="Попередня дата БЧС"');

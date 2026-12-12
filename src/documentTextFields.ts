@@ -1,10 +1,11 @@
+import { DEFAULT_LOCALITY_COUNT, localityFields, localityListPattern, localityRows, positionExamplePattern } from "./documentPlaceFields";
 import { personRecords, resizePersonRecords } from "./personRecords";
 import { attendanceText, defaultHours, hoursError, validHours, type AttendanceHours } from "./attendanceHours";
 import { isValidAttachedFrom } from "./structure";
 import type { DirectoryName, DirectoryPerson } from "./documentDirectory";
 
 export const textFieldNames = {
-  area: "Район", locality: "Населений пункт", coordinates: "Координати", unit: "Підрозділ", office: "Назва КСП",
+  area: "Район", locality: "Населений пункт", localities: "Населені пункти", coordinates: "Координати", unit: "Підрозділ", office: "Назва КСП",
   vehicle: "Автомобіль", plate: "Номер авто",
   title1: "Назва 1", title2: "Назва 2", title3: "Назва 3", title4: "Назва 4",
   extra1: "Значення 1", extra2: "Значення 2", extra3: "Значення 3", extra4: "Значення 4",
@@ -21,6 +22,7 @@ export const documentFieldNames = {
 export type DocumentField = keyof typeof documentFieldNames;
 export interface DocumentFill extends Partial<Record<TextKey, string>> {
   pattern: string;
+  localityCount?: number;
   crew?: DirectoryName;
   position?: DirectoryName;
   people?: DirectoryPerson[];
@@ -58,6 +60,48 @@ function occurrences(pattern: string): Occurrence[] {
   }
   return matches;
 }
+/** Expand older position-only patterns on selection, never while restoring a saved document. */
+export function withPositionCoordinates(pattern: string): string {
+  pattern = positionExamplePattern(pattern);
+  const fields = occurrences(pattern);
+  const place = fields.find(({ field }) => field === "position");
+  if (!place || fields.some(({ field }) => field === "coordinates")) return pattern;
+  const end = place.end + (/^[ \t]*[»”"]/u.exec(pattern.slice(place.end))?.[0].length ?? 0);
+  return pattern.slice(0, end) + " (" + fieldMarker("coordinates") + ")" + pattern.slice(end);
+}
+
+/** Keep the linked locality separate from a free list of names. */
+export function withPositionFields(pattern: string): string {
+  pattern = withPositionCoordinates(pattern);
+  const fields = occurrences(pattern);
+  const place = fields.find(({ field }) => field === "position");
+  if (!place || fields.some(({ field }) => field === "locality")) return pattern;
+  let end = place.end + (/^[ \t]*[»”"]/u.exec(pattern.slice(place.end))?.[0].length ?? 0);
+  const coordinates = fields.find((item) => item.field === "coordinates" && item.start >= end);
+  if (coordinates && /^[ \t\u00a0]*\(?[ \t]*$/u.test(pattern.slice(end, coordinates.start))) {
+    end = coordinates.end + (/^[ \t]*\)/u.exec(pattern.slice(coordinates.end))?.[0].length ?? 0);
+  }
+  return pattern.slice(0, end) + ", н. п. " + fieldMarker("locality") + pattern.slice(end);
+}
+
+/** Translate a numbered list in a working copy, preserving its entered values.
+ * Numbered fields used elsewhere in the text retain their original meaning. */
+export function editablePlaceList(fill: DocumentFill): DocumentFill {
+  const pattern = localityListPattern(fill.pattern);
+  if (!presentFields(pattern).includes("localities")) return fill;
+  const existing = localityRows(fill.localities, fill.localityCount);
+  if (pattern === fill.pattern) {
+    return existing.length ? fill : { ...fill, localityCount: DEFAULT_LOCALITY_COUNT };
+  }
+  const before = occurrences(fill.pattern);
+  const after = occurrences(pattern);
+  const slots = ["extra1", "extra2", "extra3", "extra4"] as const;
+  const values = slots.filter((key) => before.filter((item) => item.field === key).length
+    > after.filter((item) => item.field === key).length).map((key) => fill[key] ?? "");
+  const rows = [...existing, ...values];
+  return { ...fill, pattern, ...(rows.length ? localityFields(rows) : { localityCount: DEFAULT_LOCALITY_COUNT }) };
+}
+
 export function presentFields(pattern: string): DocumentField[] {
   return [...new Set(occurrences(pattern).map(({ field }) => field))];
 }
@@ -136,10 +180,12 @@ export function startDocumentText(pattern: string, limit: number, unitName?: str
   if (personRecords(pattern)) pattern = resizePersonRecords(pattern, [], []);
   if (pattern.length > limit) return { text: pattern };
   const times = date ? defaultHours(date) : undefined;
-  try { return fillDocumentText({ ...makeSpreadsheetFill(pattern, unitName, office), times }, limit); }
+  try { return fillDocumentText(editablePlaceList({ ...makeSpreadsheetFill(pattern, unitName, office), times }), limit); }
   catch { return fillDocumentText({ pattern, times }, limit); }
 }
 function displayValue(fill: DocumentFill, field: DocumentField, index?: number): string {
+  if (field === "localities") return localityRows(fill.localities, fill.localityCount)
+    .map((value, i) => value.trim() || "{{НП " + (i + 1) + "}}").join(", ");
   if (field === "additional") return displayValue({ pattern: "", people: fill.additional }, "person");
   if (field === "crew" || field === "position") return fill[field]?.name.trim() ?? "";
   if (!personFields.includes(field)) return fill[field as TextKey]?.trim() || "";
@@ -168,6 +214,13 @@ export function missingFields(fill: DocumentFill): string[] {
     if (error) missing.add(error);
   }
   for (const { field, index } of occurrences(fill.pattern)) {
+    if (field === "localities" && fill.localityCount !== undefined) {
+      const rows = localityRows(fill.localities, fill.localityCount);
+      const empty = rows.flatMap((row, i) => row.trim() ? [] : [i + 1]);
+      if (empty.length === rows.length) missing.add("Населені пункти");
+      else if (empty.length) missing.add("НП " + empty.join(", "));
+      continue;
+    }
     if (!displayValue(fill, field, index)) missing.add(index === undefined ? documentFieldCaption(fill.pattern, field) : "Особа " + (index + 1));
   }
   if (fill.people?.some((row) => !row.name.trim())) missing.add("ПІБ");
@@ -222,6 +275,12 @@ export function fillDocumentText(input: DocumentFill, max: number): FieldText {
   const keys = presentFields(input.pattern);
   if (!keys.length) return { text: input.pattern };
   const fill: DocumentFill = { pattern: input.pattern };
+  if (keys.includes("localities") && input.localityCount !== undefined) {
+    if (!Number.isSafeInteger(input.localityCount) || input.localityCount < 1 || input.localityCount > max) {
+      throw new Error("Вкажіть додатну цілу кількість населених пунктів у межах розміру тексту.");
+    }
+    fill.localityCount = input.localityCount;
+  }
   if (keys.some((key) => timeFields.includes(key))) {
     const { date, start, end, repeats } = input.times ?? defaultHours();
     fill.times = { date, start, end, repeats };
@@ -280,11 +339,19 @@ function validName(v: unknown, personal = false): boolean {
 }
 export function restoreDocumentFill(value: unknown, text: string, max: number): DocumentFill {
   const invalid = () => new Error("Пошкоджено поля шаблону. Дані не змінено.");
-  if (!record(value) || Object.keys(value).some((k) => !["pattern", "crew", "position", "people", "additional", "times", ...textKeys].includes(k))
+  if (!record(value) || Object.keys(value).some((k) => !["pattern", "crew", "position", "people", "additional", "times", "localityCount", ...textKeys].includes(k))
     || typeof value.pattern !== "string" || value.pattern.length > max || /[\p{Cc}\p{Cs}\ufffe\uffff]/u.test(value.pattern.replace(/[\r\n\t]/gu, ""))
+    || (value.localityCount !== undefined && (typeof value.localityCount !== "number" || !Number.isSafeInteger(value.localityCount)
+      || value.localityCount < 1 || value.localityCount > max
+      || (typeof value.localities === "string" && value.localities.split("\n").length > value.localityCount)))
     || (value.times !== undefined && !validHours(value.times))
     || (value.crew !== undefined && !validName(value.crew)) || (value.position !== undefined && !validName(value.position))
-    || textKeys.some((key) => value[key] !== undefined && !singleLine(value[key], 250))
+    || textKeys.some((key) => {
+      const raw = value[key];
+      if (raw === undefined) return false;
+      if (key !== "localities") return !singleLine(raw, 250);
+      return typeof raw !== "string" || raw.length > max || !singleLine(raw.replace(/[\r\n]/gu, ""), max);
+    })
     || [value.people, value.additional].some((rows) => rows !== undefined &&
       (!Array.isArray(rows) || !rows.length || rows.length > 100 || !Array.from(rows).every((p) => validName(p, true))
         || new Set(rows.map((p) => p.id)).size !== rows.length))) throw invalid();

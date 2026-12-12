@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   documentFieldNames, editDocumentText, fieldMarker, fillDocumentText, missingFields,
-  patchDocumentText, presentFields, restoreDocumentFill, type DocumentField, type DocumentFill,
+  patchDocumentText, presentFields, withPositionCoordinates, restoreDocumentFill, type DocumentField, type DocumentFill,
 } from "./documentTextFields";
 
 const limit = 4000;
@@ -151,4 +151,16 @@ it("keeps earlier fields after the DOM normalizes Excel line endings", () => {
 it("does not silently omit a missing rank when the combined field was requested", () => {
   const value = fillDocumentText({ pattern: "{{Звання і ПІБ}}", people: [{ ...people[0], rank: "" }] }, limit);
   expect(missingFields(value.fill!)).toEqual(["Звання і ПІБ"]);
+});
+
+it("adds the linked field once to an older position pattern and respects its closing quote", () => {
+  const plain = "Зала «{{Позиція}}», {{Населений пункт}}.";
+  const expanded = withPositionCoordinates(plain);
+  expect(expanded).toBe("Зала «{{Позиція}}» ({{Координати}}), {{Населений пункт}}.");
+  expect(withPositionCoordinates(expanded)).toBe(expanded);
+  expect(withPositionCoordinates("{{MGRS}} / {{Позиція}}")).toBe("{{MGRS}} / {{Позиція}}");
+  expect(withPositionCoordinates("{{Район}}")).toBe("{{Район}}");
+  const value = fillDocumentText({ pattern: expanded, position, locality: "Місто", coordinates: "ТЕСТ-01" }, limit);
+  expect(value.text).toBe("Зала «Канцелярія» (ТЕСТ-01), Місто.");
+  expect(restoreDocumentFill(value.fill, value.text, limit)).toEqual(value.fill);
 });

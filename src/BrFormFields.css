@@ -28,7 +28,3 @@
 .br-group-picker { display: flex; align-items: center; gap: 12px; }
 .br-group-picker .custom-select { flex: 1; min-width: 0; }
 .br-group-picker > span { font-size: 12px; color: #526583; }
-.br-block-readers { border-top: 1px solid #e0e6ef; padding-top: 12px; margin-top: 12px; }
-.br-readers-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
-.br-readers-list small { width: 100%; color: #475467; line-height: 1.5; }
-.br-readers-list button { border: 1px solid #cddaf7; color: #194694; background: #eff5ff; font-size: 12px; padding: 6px 9px; border-radius: 5px; cursor: pointer; overflow-wrap: anywhere; }

@@ -1,3 +1,5 @@
+import { archiveDocument } from "./editorArchive";
+import { journalDate } from "./documentDate";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -69,6 +71,16 @@ export default function SharedCrewRegister({ source, onOpenData }: {
   const issues = useMemo(() => source?.ready && !source.blocked ? flightPlanIssues(source) : [], [source]);
   const unavailable = !source || !source.ready || source.blocked;
   const exportError = flightDocument ? issues[0] ?? "" : "Дочекайтеся завантаження спільних даних.";
+  const priorArchive = useRef({ date: "", content: "" });
+  useEffect(() => {
+    if (!native || !source?.ready || source.blocked || source.busy || !flightDocument || exportError) return;
+    const { reportDate, ...body } = flightDocument;
+    const current = JSON.stringify(body);
+    const prior = priorArchive.current;
+    priorArchive.current = { date: reportDate, content: current };
+    if (prior.content === current && (reportDate === prior.date || reportDate !== journalDate())) return;
+    archiveDocument("plan:" + reportDate, { kind: "plan", date: reportDate, request: flightDocument });
+  }, [native, source, flightDocument, exportError]);
   const zoomIndex = ZOOM_STEPS.indexOf(zoom);
   const weatherCrew = source?.data.blocks.find((block) => block.id === weatherCrewId);
   const weatherData = weatherCrew ? crewFlightData(source?.flightPlanByBlock?.[weatherCrew.id], weatherCrew.status === "Працюючий") : null;

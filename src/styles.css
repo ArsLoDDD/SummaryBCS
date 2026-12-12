@@ -33,7 +33,6 @@ button:disabled {
 }
 
 .app-shell {
-  width: min(920px, calc(100% - 40px));
   margin: 0 auto;
   padding: 32px 0 48px;
 }
@@ -988,8 +987,12 @@ button:disabled {
 .autosave-error { color: #b42318 !important; }
 .export-bar .primary-button { margin: 0; }
 
+.summary-shell,
+.editor-sheet-shell { width: calc(100% - 28px); }
+
+.editor-sheet-shell[data-view="data"] { max-width: 1680px; }
+
 .editor-sheet-shell {
-  width: min(1680px, calc(100% - 28px));
   height: 100vh;
   min-height: 0;
   display: flex;
@@ -2940,3 +2943,9 @@ button:disabled {
     padding: 8px 12px;
   }
 }
+
+.document-tabs .editor-archive-open { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; color: #324d76; padding-inline: 11px; }
+.document-tabs .editor-archive-open:hover { background: #f2f6fc; }
+.editor-archive-open span[role="status"] { color: #ab271e; font-size: 12px; }
+@media (max-width: 1150px) { .document-tabs button { padding-inline: 9px; } }
+.editor-document-shell:has(.journal-day-layout) .document-tabs .editor-archive-open:not(:has([role="status"])) { display: none; }

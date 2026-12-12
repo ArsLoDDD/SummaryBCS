@@ -1,0 +1,330 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes'?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <!--title-->
+    <w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="15735" w:type="dxa"/>
+        <w:tblInd w:w="-295" w:type="dxa"/>
+        <w:tblLayout w:type="fixed"/>
+        <w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/>
+      </w:tblPr>
+      <w:tblGrid>
+        <w:gridCol w:w="1844"/>
+        <w:gridCol w:w="12473"/>
+        <w:gridCol w:w="1418"/>
+      </w:tblGrid>
+      <w:tr>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="1844" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:left w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:bottom w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:right w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+          </w:tcPr>
+          <w:p>
+            <w:pPr>
+              <w:tabs>
+                <w:tab w:val="left" w:pos="4050"/>
+              </w:tabs>
+              <w:spacing w:after="0" w:line="240" w:lineRule="auto"/>
+              <w:contextualSpacing/>
+              <w:jc w:val="center"/>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+            </w:pPr>
+            <w:r>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+              <w:t>Дата, час</w:t>
+            </w:r>
+          </w:p>
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="12473" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:left w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:bottom w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:right w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+            <w:vAlign w:val="center"/>
+          </w:tcPr>
+          <w:p>
+            <w:pPr>
+              <w:tabs>
+                <w:tab w:val="left" w:pos="4050"/>
+              </w:tabs>
+              <w:spacing w:after="0" w:line="240" w:lineRule="auto"/>
+              <w:contextualSpacing/>
+              <w:jc w:val="center"/>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+            </w:pPr>
+            <w:r>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+              <w:t>Завдання військ та стисле висвітлення ходу бойових дій</w:t>
+            </w:r>
+          </w:p>
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="1418" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:left w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:bottom w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:right w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+            <w:vAlign w:val="center"/>
+          </w:tcPr>
+          <w:p>
+            <w:pPr>
+              <w:tabs>
+                <w:tab w:val="left" w:pos="4050"/>
+              </w:tabs>
+              <w:spacing w:after="0" w:line="240" w:lineRule="auto"/>
+              <w:contextualSpacing/>
+              <w:jc w:val="center"/>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+            </w:pPr>
+            <w:r>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+              <w:t>Примітка</w:t>
+            </w:r>
+          </w:p>
+        </w:tc>
+      </w:tr>
+      <w:tr>
+        <w:trPr>
+          <w:trHeight w:hRule="exact" w:val="287"/>
+        </w:trPr>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="1844" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:left w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:bottom w:val="single" w:sz="4" w:space="0" w:color="000000"/>
+              <w:right w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+          </w:tcPr>
+          <w:p>
+            <w:pPr>
+              <w:tabs>
+                <w:tab w:val="left" w:pos="4050"/>
+              </w:tabs>
+              <w:spacing w:after="0" w:line="240" w:lineRule="auto"/>
+              <w:contextualSpacing/>
+              <w:jc w:val="center"/>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+            </w:pPr>
+            <w:r>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+              <w:t>1</w:t>
+            </w:r>
+          </w:p>
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="12473" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:left w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:bottom w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:right w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+          </w:tcPr>
+          <w:p>
+            <w:pPr>
+              <w:tabs>
+                <w:tab w:val="left" w:pos="4050"/>
+              </w:tabs>
+              <w:spacing w:after="0" w:line="240" w:lineRule="auto"/>
+              <w:contextualSpacing/>
+              <w:jc w:val="center"/>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+            </w:pPr>
+            <w:r>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+              <w:t>2</w:t>
+            </w:r>
+          </w:p>
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="1418" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:left w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:bottom w:val="single" w:sz="4" w:space="0" w:color="000000"/>
+              <w:right w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+          </w:tcPr>
+          <w:p>
+            <w:pPr>
+              <w:tabs>
+                <w:tab w:val="left" w:pos="4050"/>
+              </w:tabs>
+              <w:spacing w:after="0" w:line="240" w:lineRule="auto"/>
+              <w:contextualSpacing/>
+              <w:jc w:val="center"/>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+            </w:pPr>
+            <w:r>
+              <w:rPr>
+                <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+                <w:sz w:val="24"/>
+                <w:szCs w:val="24"/>
+              </w:rPr>
+              <w:t>3</w:t>
+            </w:r>
+          </w:p>
+        </w:tc>
+      </w:tr>
+      <!--day-->
+      <w:tr>
+        <w:trPr>
+          <w:trHeight w:val="2390"/>
+        </w:trPr>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="1844" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:left w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:bottom w:val="nil"/>
+              <w:right w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+          </w:tcPr>
+          <!--date-->
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="12473" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:left w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:bottom w:val="nil"/>
+              <w:right w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+            <w:shd w:val="clear" w:color="auto" w:fill="FFFFFF" w:themeFill="background1"/>
+          </w:tcPr>
+          <!--content-->
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="1418" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:left w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:bottom w:val="nil"/>
+              <w:right w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+          </w:tcPr>
+          <!--note-->
+        </w:tc>
+      </w:tr>
+      <w:tr>
+        <w:trPr>
+          <w:cantSplit/>
+        </w:trPr>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="1844" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="nil"/>
+              <w:left w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:bottom w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:right w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+          </w:tcPr>
+          <w:p/>
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="12473" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="nil"/>
+              <w:left w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:bottom w:val="single" w:sz="4" w:space="0" w:color="000000"/>
+              <w:right w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+            <w:shd w:val="clear" w:color="auto" w:fill="FFFFFF" w:themeFill="background1"/>
+          </w:tcPr>
+          <!--closing-->
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="1418" w:type="dxa"/>
+            <w:tcBorders>
+              <w:top w:val="nil"/>
+              <w:left w:val="single" w:sz="2" w:space="0" w:color="000000"/>
+              <w:bottom w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+              <w:right w:val="single" w:sz="8" w:space="0" w:color="000000"/>
+            </w:tcBorders>
+          </w:tcPr>
+          <w:p/>
+        </w:tc>
+      </w:tr>
+      <!--end-->
+    </w:tbl>
+    <w:p>
+      <w:pPr>
+        <w:spacing w:line="20" w:lineRule="exact" w:after="0"/>
+      </w:pPr>
+    </w:p>
+    <w:sectPr>
+      <w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>
+      <w:pgMar w:top="426" w:right="850" w:bottom="426" w:left="850" w:header="0" w:footer="0" w:gutter="0"/>
+      <w:cols w:space="720"/>
+      <w:formProt w:val="0"/>
+      <w:docGrid w:linePitch="360"/>
+    </w:sectPr>
+  </w:body>
+</w:document>
