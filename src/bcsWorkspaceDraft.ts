@@ -6,9 +6,10 @@ import { paymentBcsFingerprint, validPaymentBcsFingerprint } from "./paymentBcsL
 import { validPaymentBcsAccounting, type PaymentBcsAccounting } from "./paymentBcsAccounting";
 import { restoreAttendancePeriods, type AttendancePeriod } from "./attendancePeriods";
 import { DEFAULT_BATTALION_HEADING, validBattalionHeading } from "./bcsSettings";
+import { isConfiguredBattalionHeading, restoreDocumentRequisites, validDocumentRequisites, type DocumentRequisites } from "./documentRequisites";
 import {
   BLOCK_TYPES, CREW_STATUSES, STRUCTURE_TYPES, UAV_TYPES, defaultBlockName,
-  isSingletonBlockKind, normalizeLegacyBlockName, reconcileBlocksForStructure,
+  isSingletonBlockKind, isValidAttachedFrom, normalizeLegacyBlockName, reconcileBlocksForStructure,
   type BlockKind, type PersonInput, type StructureBlock, type StructureType,
 } from "./structure";
 
@@ -16,6 +17,8 @@ export interface WorkspaceDraft {
   version: 1;
   unitName: string;
   battalionHeading?: string;
+  battalionHeadingConfigured?: boolean;
+  documentRequisites?: DocumentRequisites;
   reportDate: string;
   /** Absent is a legacy draft; null deliberately has no dated payroll binding. */
   paymentDataDate?: string | null;
@@ -52,6 +55,8 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   if (typeof raw.unitName !== "string" || typeof raw.reportDate !== "string"
     || typeof raw.authorizedStrength !== "number" || !Number.isFinite(raw.authorizedStrength)) return null;
   if (raw.battalionHeading !== undefined && !validBattalionHeading(raw.battalionHeading)) return null;
+  if (raw.battalionHeadingConfigured !== undefined && typeof raw.battalionHeadingConfigured !== "boolean") return null;
+  if (raw.documentRequisites !== undefined && !validDocumentRequisites(raw.documentRequisites)) return null;
   if (raw.paymentDataDate !== undefined && raw.paymentDataDate !== null
     && (typeof raw.paymentDataDate !== "string" || !validCrewDate(raw.paymentDataDate))) return null;
   if (raw.paymentDataFingerprint !== undefined && !validPaymentBcsFingerprint(raw.paymentDataFingerprint)) return null;
@@ -84,6 +89,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     const person = record(value);
     if (!person) return null;
     if (["callsign", "phone"].some((field) => person[field] !== undefined && typeof person[field] !== "string")) return null;
+    if (person.attachedFrom !== undefined && !isValidAttachedFrom(person.attachedFrom)) return null;
     if (person.trainingLocation !== undefined && person.trainingLocation !== "unit" && person.trainingLocation !== "external") return null;
     if (person.attendanceHistoryFrom !== undefined && (typeof person.attendanceHistoryFrom !== "string" || !validCrewDate(person.attendanceHistoryFrom) || person.attendancePeriods === undefined)) return null;
     let attendancePeriods: AttendancePeriod[] | undefined;
@@ -94,6 +100,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     peopleBySlot[key] = {
       ...(typeof person.callsign === "string" ? { callsign: person.callsign } : {}),
       ...(typeof person.phone === "string" ? { phone: person.phone } : {}),
+      ...(person.attachedFrom ? { attachedFrom: person.attachedFrom } : {}),
       ...(person.trainingLocation === "unit" || person.trainingLocation === "external" ? { trainingLocation: person.trainingLocation } : {}),
       ...(attendancePeriods !== undefined ? { attendancePeriods } : {}),
       ...(typeof person.attendanceHistoryFrom === "string" ? { attendanceHistoryFrom: person.attendanceHistoryFrom } : {}),
@@ -162,6 +169,8 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   const draft: WorkspaceDraft = {
     version: 1, unitName: raw.unitName, reportDate: raw.reportDate, structureType,
     battalionHeading: typeof raw.battalionHeading === "string" ? raw.battalionHeading : DEFAULT_BATTALION_HEADING,
+    battalionHeadingConfigured: isConfiguredBattalionHeading(raw.battalionHeading, raw.battalionHeadingConfigured),
+    documentRequisites: restoreDocumentRequisites(raw.documentRequisites),
     paymentDataDate: raw.paymentDataDate === null ? null : typeof raw.paymentDataDate === "string" ? raw.paymentDataDate : validCrewDate(raw.reportDate) ? raw.reportDate : null,
     paymentDataFingerprint: raw.paymentDataFingerprint ?? paymentBcsFingerprint(data),
     ...(raw.paymentAccounting === undefined ? {} : { paymentAccounting: structuredClone(raw.paymentAccounting) }),

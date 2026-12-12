@@ -1,0 +1,17 @@
+.dt-hours { border: 1px solid #dbe4ef; border-radius: 7px; background: #f7f9fc; padding: 9px 10px 10px; display: grid; gap: 8px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.dt-hours > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dt-hours-inputs { display: grid; gap: 6px 9px; grid-template-columns: repeat(auto-fit, minmax(min(138px,100%), 1fr)); }
+.dt-hours-inputs label { display: grid; min-width: 0; gap: 3px; color: #475467; font-size: 12px; font-weight: 500; }
+.dt-editor .dt-hours-inputs input:not([type="checkbox"]) { padding: 5px 7px; min-height: 34px; font-size: 13px; }
+.dt-hours-scroll { max-height: 165px; overflow: auto; overscroll-behavior: contain; }
+.dt-hours-scroll table { width: 100%; border-collapse: collapse; font-size: 13px; color: #1d2939; }
+.dt-hours-scroll td { padding: 5px 8px; text-align: left; border-top: 1px solid #e1e8ef; }
+.dt-hours-scroll td:first-child { width: 24px; color: #667085; }
+.dt-hours-scroll td:nth-child(2) { width: 132px; font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; color: #224575; }
+.dt-hours-scroll td:last-child { overflow-wrap: anywhere; }
+.dt-hours-scroll small { display: block; font-weight: 400; }
+.dt-hours [role="alert"] { color: #b42318; font-size: 12px; }
+
+.dt-hours-switch { grid-column: 1/-1; }
+.dt-hours-switch label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; font-weight: 500; }
+.dt-hours-switch input[type="checkbox"] { width: 15px; height: 15px; min-height: 0; margin: 0; accent-color: #2054c7; }

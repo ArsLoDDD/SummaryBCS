@@ -1,0 +1,256 @@
+/* Screen chrome only. The document canvases keep the fonts and spacing from Word. */
+@media screen {
+  :is(.br-workspace, .pbd-workspace, .jbd-workspace),
+  .bcs-data-modal:is(.br-section-three-dialog, .br-text-picker, .br-people-dialog, .br-review-dialog,
+    .br-delete-dialog, .pbd-parameters-modal, .pbd-people-modal, .pbd-structured-modal, .journal-dialog) {
+    --doc-edge: clamp(12px, 1.4vw, 20px);
+    --doc-gap: clamp(10px, 1vw, 14px);
+    --doc-line: #dce3ed;
+    --doc-border: #cbd4df;
+    --doc-canvas: #f5f7fa;
+    --doc-secondary: #58677c;
+    --doc-ink: #1d2939;
+    --doc-accent: #2054c7;
+    --doc-active: #eaf1ff;
+    --doc-radius: 9px;
+    --doc-control: 36px;
+    min-width: 0;
+  }
+
+  :is(.br-workspace, .pbd-workspace, .jbd-workspace) { background: var(--doc-canvas); }
+  :is(.br-workspace, .pbd-workspace, .jbd-workspace) > header,
+  .br-workspace > .br-document-bar, .pbd-workspace > .pbd-toolbar {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 11px var(--doc-edge);
+    border-bottom: 1px solid var(--doc-line);
+    color: var(--doc-ink);
+    background: #fff;
+    font-size: 13px;
+  }
+  :is(.br-workspace, .pbd-workspace, .jbd-workspace) > header { min-height: 62px; }
+  :is(.br-workspace, .pbd-workspace, .jbd-workspace) > header h2 {
+    margin: 0;
+    color: var(--doc-ink);
+    font-size: 19px;
+    line-height: 1.25;
+    font-weight: 650;
+    letter-spacing: -.02em;
+  }
+  .pbd-heading > div:first-child { min-width: 0; flex: 1 1 260px; }
+  .pbd-heading > div:first-child p { margin-top: 3px; overflow-wrap: anywhere; }
+  .br-heading > .br-actions { margin-left: auto; min-width: 0; }
+  .br-workspace > .br-document-bar { align-items: flex-end; }
+  .br-document-bar > .br-document-picker { width: clamp(230px, 25vw, 360px); }
+  .pbd-toolbar > .pbd-period, .journal-toolbar > .journal-count,
+  .br-save-status, .pbd-toolbar > .pbd-save-status, .pbd-heading p {
+    font-size: 12px;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    color: var(--doc-secondary);
+  }
+  .br-save-status > span { min-width: 0; }
+  .br-save-status > span:empty { display: none; }
+  .br-save-status.is-error, .pbd-toolbar > .pbd-save-status.is-error { color: #b42318; }
+  .br-save-status { flex-wrap: wrap; }
+  .pbd-heading .report-date-control > label { padding: 3px 10px; }
+  .pbd-heading .report-date-control > label > span { font-size: 11px; color: var(--doc-secondary); }
+  .journal-toolbar .bcs-data-search { flex-basis: 200px; }
+  .journal-toolbar .bcs-data-search input { min-width: 0; min-height: calc(var(--doc-control) - 2px); }
+  .journal-toolbar .text-button { color: var(--doc-accent); text-decoration: none; }
+  .journal-toolbar .text-button:hover { text-decoration: underline; }
+
+  /* Shared form side and preview side, regardless of source order. */
+  .br-workspace .br-layout, .pbd-workspace .pbd-layout {
+    grid-template-columns: clamp(370px, 32vw, 470px) minmax(0, 1fr);
+    grid-template-areas: "form preview";
+    padding: var(--doc-gap) var(--doc-edge);
+    gap: var(--doc-gap);
+  }
+  .br-layout > .br-editor, .pbd-layout > .pbd-controls { grid-area: form; }
+  .br-layout > .manual-preview-panel, .pbd-layout > .pbd-preview-panel { grid-area: preview; }
+  .br-layout > *, .pbd-layout > *, .journal-scroll > .journal-list {
+    min-width: 0;
+    border: 1px solid var(--doc-line);
+    border-radius: var(--doc-radius);
+    background: #fff;
+  }
+  .pbd-layout > .pbd-controls { padding: 0; }
+  .br-editor .br-editor-content { padding: 14px; }
+  .br-editor > .br-editor-tabs,
+  :is(.manual-preview-panel, .pbd-preview-panel) > header {
+    min-height: 50px;
+    padding: 7px 12px;
+    color: #344054;
+    border-bottom: 1px solid var(--doc-line);
+  }
+  :is(.manual-preview-panel, .pbd-preview-panel) > header > span { gap: 7px; font-size: 13px; font-weight: 600; }
+  .pbd-controls > .pbd-validation { margin: 12px; border-radius: 7px; }
+  .pbd-controls > .pbd-section {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    border-bottom: 1px solid var(--doc-line);
+  }
+  .pbd-controls > .pbd-section > :is(header, summary) { padding: 13px 14px; font-size: 13px; color: #344054; }
+  .pbd-controls .pbd-section > summary:hover { background: #f7f9fc; }
+  .pbd-controls .pbd-section[open] > summary { background: #f7faff; color: #194797; }
+  .pbd-controls .pbd-section-content { padding: 12px 14px; }
+  .pbd-controls .pbd-section > header, .pbd-controls .pbd-compact-heading { flex-wrap: wrap; }
+  .pbd-controls .pbd-section > header > div { flex: 1 1 150px; }
+  .pbd-controls .pbd-event, .br-editor .br-section-three-summary, .pbd-controls .pbd-structured-row {
+    border-color: var(--doc-line);
+    border-radius: var(--doc-radius);
+  }
+  .pbd-controls .pbd-event { margin: 12px 14px; padding: 12px; }
+  .pbd-controls .pbd-section small, .pbd-controls .pbd-empty { font-size: 12px; color: var(--doc-secondary); }
+  .journal-scroll { padding: var(--doc-gap) var(--doc-edge); overscroll-behavior: contain; }
+  .journal-scroll > .journal-list > li { padding: 14px 16px; }
+  .journal-list li:is(:hover, :focus-within) { background: #f8faff; }
+  .journal-list .journal-body { min-width: 0; }
+  .journal-scroll:has(.journal-empty), .br-workspace > .br-empty {
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    text-align: center;
+  }
+  .journal-scroll .journal-empty, .br-workspace .br-empty { gap: 10px; font-size: 13px; color: var(--doc-secondary); }
+  .journal-scroll .journal-empty { padding: 18px; }
+  .br-workspace .br-empty h3, .journal-scroll .journal-empty strong { font-weight: 600; font-size: 16px; }
+  .journal-empty > svg, .br-empty > svg { color: var(--doc-accent); }
+
+  /* Keep custom menus and form actions consistent, including portal dialogs. */
+  :is(.br-workspace, .pbd-workspace, .jbd-workspace, .bcs-data-modal:is(
+    .br-section-three-dialog, .br-text-picker, .br-people-dialog, .br-review-dialog, .br-delete-dialog,
+    .pbd-parameters-modal, .pbd-people-modal, .pbd-structured-modal, .journal-dialog
+  )) :is(.crew-button, .bcs-data-button) {
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 7px;
+    gap: 6px;
+  }
+  :is(.br-actions, .br-document-bar, .pbd-toolbar, .journal-toolbar,
+    .br-save-status) > :is(button.crew-button, button.bcs-data-button),
+  .pbd-heading .report-date-control > button {
+    min-height: var(--doc-control);
+    border-color: var(--doc-border);
+  }
+  :is(.br-actions, .pbd-toolbar, .journal-toolbar, .br-empty, .br-section-three-fields)
+    :is(button.crew-button.primary, button.bcs-data-button-primary) {
+    background: var(--doc-accent);
+    border-color: var(--doc-accent);
+    color: #fff;
+    font-weight: 600;
+  }
+  :is(.br-actions, .pbd-toolbar, .journal-toolbar, .br-empty, .br-section-three-fields)
+    :is(button.crew-button.primary, button.bcs-data-button-primary):hover:not(:disabled) {
+    background: #1744a9;
+    border-color: #1744a9;
+  }
+  :is(.manual-preview-actions, .pbd-preview-actions, .br-document-bar, .br-actions) > button.crew-button.icon {
+    min-height: var(--doc-control);
+    min-width: var(--doc-control);
+    padding: 6px;
+  }
+  :is(.manual-preview-actions, .pbd-preview-actions) { --doc-control: 32px; gap: 6px; }
+
+  :is(.br-field, .pbd-field, .br-title-field) > span { font-size: 12px; line-height: 1.4; color: #475467; }
+  :is(.br-workspace, .pbd-workspace, .jbd-workspace) .custom-select-trigger > span,
+  .bcs-data-modal:is(.pbd-parameters-modal, .pbd-people-modal, .pbd-structured-modal, .br-people-dialog)
+    .custom-select-trigger > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :is(.br-document-bar, .br-editor, .pbd-controls, .journal-toolbar, .pbd-parameters-modal, .pbd-structured-modal, .journal-dialog)
+    :is(.custom-select-trigger, .br-field > textarea, .br-field > input, .br-title-field input,
+      .pbd-field > textarea, .pbd-field > input, .journal-date input, .bcs-data-search, .bcs-data-field > input, .bcs-data-field > textarea) {
+    min-width: 0;
+    padding: 7px 10px;
+    border: 1px solid var(--doc-border);
+    border-radius: 7px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  :is(.br-document-bar, .br-editor, .pbd-controls, .journal-toolbar, .pbd-parameters-modal, .pbd-structured-modal, .journal-dialog)
+    :is(.custom-select-trigger, .br-field > input, .br-title-field input, .pbd-field > input, .journal-date input, .bcs-data-search, .bcs-data-field > input) {
+    min-height: var(--doc-control);
+  }
+  .jbd-workspace .journal-toolbar .bcs-data-search { padding-block: 0; }
+  :is(.br-workspace, .pbd-workspace, .jbd-workspace, .bcs-data-modal:is(
+    .br-section-three-dialog, .br-text-picker, .br-people-dialog, .br-review-dialog, .br-delete-dialog,
+    .pbd-parameters-modal, .pbd-people-modal, .pbd-structured-modal, .journal-dialog
+  )) :is(button:focus-visible, summary:focus-visible, textarea:focus, input:focus-visible, .bcs-data-search:focus-within) {
+    outline: 2px solid var(--doc-accent);
+    outline-offset: 1px;
+  }
+  .jbd-workspace .journal-toolbar .bcs-data-search input:focus { outline: none; }
+  .pbd-controls .pbd-section > summary:focus-visible { outline-offset: -2px; }
+
+  /* Dialogs are mounted under body, outside the three workspaces. */
+  .bcs-data-modal:is(.br-section-three-dialog, .br-text-picker, .br-people-dialog, .br-review-dialog,
+    .br-delete-dialog, .pbd-parameters-modal, .pbd-people-modal, .pbd-structured-modal, .journal-dialog) {
+    border-color: var(--doc-line);
+    border-radius: 12px;
+    color: var(--doc-ink);
+    font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  :is(.br-section-three-dialog, .br-text-picker, .br-people-dialog, .br-review-dialog, .br-delete-dialog,
+    .pbd-parameters-modal, .pbd-people-modal, .pbd-structured-modal, .journal-dialog)
+    :is(.bcs-data-modal-heading, .bcs-data-modal-actions) { padding: 12px 16px; border-color: var(--doc-line); }
+  :is(.br-section-three-dialog, .br-text-picker, .br-people-dialog, .br-review-dialog, .br-delete-dialog,
+    .pbd-parameters-modal, .pbd-people-modal, .pbd-structured-modal, .journal-dialog)
+    .bcs-data-modal-heading h3 { font: 600 16px/1.35 system-ui, sans-serif; overflow-wrap: anywhere; }
+  :is(.br-section-three-dialog, .br-text-picker, .br-people-dialog, .br-review-dialog, .br-delete-dialog,
+    .pbd-parameters-modal, .pbd-people-modal, .pbd-structured-modal, .journal-dialog)
+    .bcs-data-modal-content { padding: 16px; overscroll-behavior: contain; }
+
+  :is(.br-editor-tabs, .br-narrow-tabs, .pbd-narrow-tabs) > button[role="tab"] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    gap: 6px;
+    padding: 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--doc-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  :is(.br-editor-tabs, .br-narrow-tabs, .pbd-narrow-tabs) > button[role="tab"][aria-selected="true"] {
+    background: var(--doc-active);
+    color: var(--doc-accent);
+    font-weight: 600;
+  }
+}
+
+@media screen and (max-width: 1120px) {
+  :is(.br-workspace, .pbd-workspace, .jbd-workspace) { --doc-edge: 12px; --doc-gap: 10px; }
+  .br-workspace .br-narrow-tabs, .pbd-workspace .pbd-narrow-tabs {
+    display: flex;
+    gap: 4px;
+    margin: var(--doc-gap) var(--doc-edge) 0;
+    padding: 4px;
+    background: #fff;
+    border: 1px solid var(--doc-line);
+    border-radius: var(--doc-radius);
+  }
+  .br-workspace .br-layout, .pbd-workspace .pbd-layout { display: flex; }
+  .br-layout > *, .pbd-layout > * { flex: 1; }
+  .pbd-show-document .pbd-controls, .pbd-show-editor .pbd-preview-panel { display: none; }
+  .pbd-toolbar > .pbd-period { white-space: nowrap; }
+  .journal-toolbar .bcs-data-search { flex-basis: 160px; }
+}
+
+.crew-button.report-edit-task { min-width: 0; max-width: min(100%, 300px); color: #2054c7; background: #f2f6ff; border-color: #d4e0fa; }
+.crew-button.report-edit-task span { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.crew-button.report-edit-task svg { flex-shrink: 0; }
+.journal-dialog .report-add-task, .journal-dialog .report-edit-task { justify-self: start; align-self: flex-start; }
+.pbd-task-note { display: block; margin-top: 6px; color: var(--doc-secondary); font-size: 12px; line-height: 1.45; }

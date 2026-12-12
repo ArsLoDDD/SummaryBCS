@@ -6,9 +6,13 @@ import type { PbdReferenceCompletion, PbdReferenceState, PbdReferenceEdit, PbdRe
 import type { BcsPaymentSnapshot } from "./paymentSources";
 import type { PaymentBcsLiveSource } from "./paymentBcsLive";
 import type { PaymentBcsAccounting } from "./paymentBcsAccounting";
+import type { DocumentRequisites } from "./documentRequisites";
 
 export interface SharedEditorBridge {
   unitName: string;
+  battalionHeading?: string;
+  battalionHeadingConfigured?: boolean;
+  documentRequisites?: DocumentRequisites;
   reportDate: string;
   data: BcsEditorData;
   commanderByBlock: Record<string, string>;

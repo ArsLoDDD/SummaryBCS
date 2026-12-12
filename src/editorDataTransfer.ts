@@ -2,14 +2,16 @@ import { restoreWorkspaceDraft, type WorkspaceDraft } from "./bcsWorkspaceDraft"
 import { restorePbdWorkspace, type PbdWorkspaceState } from "./pbdModel";
 import { restorePaymentsWorkspace, type PaymentsWorkspaceState } from "./paymentsModel";
 import { restoreCrewDocument, type CrewDocument } from "./crewRegister";
+import { restoreBrWorkspace, type BrWorkspaceState } from "./brModel";
 
 export type EditorTransferMode = "export" | "import";
-export const EDITOR_DATA_VARIANTS = ["editor", "pbd-editor", "payments-editor", "crew-register-editor"] as const;
+const LEGACY_EDITOR_DATA_VARIANTS = ["editor", "pbd-editor", "payments-editor", "crew-register-editor"] as const;
+export const EDITOR_DATA_VARIANTS = [...LEGACY_EDITOR_DATA_VARIANTS, "br-editor"] as const;
 export const EDITOR_DATA_MAX_SECTION_BYTES = 20 * 1024 * 1024;
-export const EDITOR_DATA_MAX_BYTES = 84 * 1024 * 1024;
+export const EDITOR_DATA_MAX_BYTES = 104 * 1024 * 1024;
 export interface EditorDataBundle {
   format: "summary-bcs-editor-data"; version: 1; createdAt: string; appVersion: string;
-  workspaces: { editor: WorkspaceDraft; "pbd-editor": PbdWorkspaceState | null; "payments-editor": PaymentsWorkspaceState | null; "crew-register-editor": CrewDocument | null };
+  workspaces: { editor: WorkspaceDraft; "pbd-editor": PbdWorkspaceState | null; "payments-editor": PaymentsWorkspaceState | null; "crew-register-editor": CrewDocument | null; "br-editor": BrWorkspaceState | null };
 }
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 function fail(detail = ""): never { throw new Error(`Файл даних редактора має невідомий або пошкоджений формат.${detail ? " " + detail : ""} Початкові дані не змінено.`); }
@@ -40,8 +42,10 @@ export function restoreEditorDataBundle(raw: unknown): EditorDataBundle {
     || !Number.isFinite(Date.parse(raw.createdAt)) || new Date(raw.createdAt).toISOString() !== raw.createdAt
     || typeof raw.appVersion !== "string" || !/^[0-9A-Za-z.+-]{1,40}$/u.test(raw.appVersion) || !object(raw.workspaces)) fail();
   const sections = raw.workspaces;
-  if (Object.keys(sections).length !== EDITOR_DATA_VARIANTS.length || EDITOR_DATA_VARIANTS.some((key) => !Object.hasOwn(sections, key))) fail("Не вистачає одного з розділів.");
+  if (LEGACY_EDITOR_DATA_VARIANTS.some((key) => !Object.hasOwn(sections, key))
+    || Object.keys(sections).some((key) => !EDITOR_DATA_VARIANTS.some((known) => known === key))) fail("Не вистачає одного з розділів або є невідомий розділ.");
   for (const key of EDITOR_DATA_VARIANTS) {
+    if (key === "br-editor" && !Object.hasOwn(sections, key)) continue;
     if (sections[key] !== null && !object(sections[key])) fail(`Некоректний розділ «${key}».`);
     if (bytes(JSON.stringify(sections[key])) > EDITOR_DATA_MAX_SECTION_BYTES) fail(`Розділ «${key}» перевищує 20 МБ.`);
   }
@@ -50,11 +54,13 @@ export function restoreEditorDataBundle(raw: unknown): EditorDataBundle {
   let pbd: PbdWorkspaceState | null = null;
   let payments: PaymentsWorkspaceState | null = null;
   let legacy: CrewDocument | null = null;
+  let br: BrWorkspaceState | null = null;
   try { if (sections["pbd-editor"] !== null) pbd = restorePbdWorkspace(sections["pbd-editor"]); } catch { fail("Пошкоджено розділ ПБД."); }
   try { if (sections["payments-editor"] !== null) payments = restorePaymentsWorkspace(sections["payments-editor"]); } catch { fail("Пошкоджено розділ виплат."); }
   try { if (sections["crew-register-editor"] !== null) legacy = restoreCrewDocument(sections["crew-register-editor"]); } catch { fail("Пошкоджено попередній облік екіпажів."); }
+  try { if (sections["br-editor"] !== undefined && sections["br-editor"] !== null) br = restoreBrWorkspace(sections["br-editor"]); } catch { fail("Пошкоджено розділ БР."); }
   const bundle: EditorDataBundle = { format: "summary-bcs-editor-data", version: 1, createdAt: raw.createdAt, appVersion: raw.appVersion,
-    workspaces: { editor: editor.draft, "pbd-editor": pbd, "payments-editor": payments, "crew-register-editor": legacy } };
+    workspaces: { editor: editor.draft, "pbd-editor": pbd, "payments-editor": payments, "crew-register-editor": legacy, "br-editor": br } };
   if (bytes(JSON.stringify(bundle)) > EDITOR_DATA_MAX_BYTES) fail("Файл перевищує безпечний розмір.");
   return bundle;
 }
@@ -73,6 +79,8 @@ export function editorDataBundleSummary(bundle: EditorDataBundle) {
     pbdDays: bundle.workspaces["pbd-editor"] ? Object.keys(bundle.workspaces["pbd-editor"].days).length : null,
     paymentMonths: bundle.workspaces["payments-editor"] ? Object.keys(bundle.workspaces["payments-editor"].months).length : null,
     legacyCrews: bundle.workspaces["crew-register-editor"]?.rows.length ?? null,
+    journalEntries: bundle.workspaces["br-editor"]?.journal?.length ?? 0,
+    brDocuments: bundle.workspaces["br-editor"]?.documents.length ?? null,
   };
 }
 

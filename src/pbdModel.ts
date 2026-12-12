@@ -1,3 +1,7 @@
+import { journalDate } from "./documentDate";
+import { restoreReportFragments, type ReportFragment } from "./reportFragments";
+import { pbdSignerDefaults } from "./documentSigner";
+import type { DocumentRequisites } from "./documentRequisites";
 import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
 import { validCrewDate } from "./crewRegister";
 import template from "./pbdTemplate.json";
@@ -9,7 +13,7 @@ export { createPbdSectionFacts, PBD_FACT_BLOCKS, type PbdFactBlock, type PbdFact
 export interface PbdField { key: string; label: string; multiline?: boolean; numeric?: boolean; required?: boolean }
 export interface PbdSection { id: string; title: string; fields: PbdField[] }
 export interface PbdParticipant { id: string; fullName: string; rank: string; position: string; callsign: string; unitName: string; category?: PaymentCategory }
-export interface PbdEvent { id: string; date: string; time: string; text: string; included: boolean; participants: PbdParticipant[] }
+export interface PbdEvent { fragments?: ReportFragment[]; id: string; date: string; time: string; text: string; included: boolean; participants: PbdParticipant[] }
 export interface PbdShelling { id: string; time: string; shellingType: string; target: string; direction: string; response: string }
 export interface PbdDay { date: string; values: Record<string, string>; events: PbdEvent[]; shellings: PbdShelling[]; structured?: PbdStructured; facts?: PbdSectionFacts; kspPositionId?: string }
 export interface PbdWorkspaceState { version: 1; selectedDate: string; days: Record<string, PbdDay> }
@@ -89,10 +93,10 @@ export const PBD_SECTIONS: PbdSection[] = [
 
 const fields = [...PBD_PARAMETER_FIELDS, ...PBD_SECTIONS.flatMap((section) => section.fields)];
 const fieldByKey = new Map(fields.map((item) => [item.key, item]));
-const carriedKeys = PBD_PARAMETER_FIELDS.map((item) => item.key).filter((key) => key !== "report_number");
+const carriedKeys = PBD_PARAMETER_FIELDS.map((item) => item.key).filter((key) => key !== "report_number" && !key.startsWith("signer_"));
 const specialKeys = new Set(["report_date", "period_start_date", "period_end_date", "period_events", "shelling_rows"]);
 const blockKeys = ["force_composition", "positions", "flight_operations", "command_duties", "guard_duties"] as const;
-const maxTextLength = 32_767;
+export const PBD_TEXT_LIMIT = 32_767;
 const maxEvents = 1_000;
 const maxDays = 4_000;
 const hasUnsafeCharacters = (value: string) => Array.from(value).some((character) => {
@@ -103,7 +107,7 @@ const isTime = (value: string) => /^([01]\d|2[0-3]):[0-5]\d$/u.test(value);
 const record = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const invalid = (): never => { throw new Error("Збережений ПБД має невідомий або пошкоджений формат. Початкові дані не перезаписано."); };
 function text(value: unknown): string {
-  if (typeof value !== "string" || value.length > maxTextLength || hasUnsafeCharacters(value)) return invalid();
+  if (typeof value !== "string" || value.length > PBD_TEXT_LIMIT || hasUnsafeCharacters(value)) return invalid();
   return value;
 }
 function uniqueIds<T extends { id: string }>(items: T[]): T[] {
@@ -119,28 +123,26 @@ export function shiftPbdDate(date: string, offset: number): string {
   return shifted.toISOString().slice(0, 10);
 }
 /** Same initial reporting day and 18:01–18:00 period as the original RaportGen. */
-export function initialPbdDate(now = new Date()): string {
-  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getHours() < 12 ? 1 : 0));
-  return String(day.getFullYear()) + "-" + String(day.getMonth() + 1).padStart(2, "0") + "-" + String(day.getDate()).padStart(2, "0");
-}
+export const initialPbdDate = journalDate;
 export function pbdPeriod(date: string) {
   return { startDate: shiftPbdDate(date, -1), startTime: "18:01", endDate: date, endTime: "18:00" };
 }
-function emptyDay(date: string, unitName: string, previous?: PbdDay): PbdDay {
+function emptyDay(date: string, unitName: string, previous?: PbdDay, settings?: DocumentRequisites): PbdDay {
   if (!validCrewDate(date)) throw new Error("Вкажіть коректну дату ПБД.");
   const values: Record<string, string> = {};
   for (const key of carriedKeys) if (previous?.values[key]) values[key] = previous.values[key];
+  Object.assign(values, pbdSignerDefaults(settings));
   values.unit_short_name = unitName.trim() || values.unit_short_name || "";
   return { date, values, events: [], shellings: [], ...(previous?.kspPositionId === undefined ? {} : { kspPositionId: previous.kspPositionId }) };
 }
-export function createPbdWorkspace(date = initialPbdDate(), unitName = ""): PbdWorkspaceState {
-  return { version: 1, selectedDate: date, days: { [date]: emptyDay(date, unitName) } };
+export function createPbdWorkspace(date = initialPbdDate(), unitName = "", settings?: DocumentRequisites): PbdWorkspaceState {
+  return { version: 1, selectedDate: date, days: { [date]: emptyDay(date, unitName, undefined, settings) } };
 }
-export function openPbdDate(state: PbdWorkspaceState, date: string, unitName: string): PbdWorkspaceState {
+export function openPbdDate(state: PbdWorkspaceState, date: string, unitName: string, settings?: DocumentRequisites): PbdWorkspaceState {
   if (!validCrewDate(date)) throw new Error("Вкажіть коректну дату ПБД.");
   if (state.days[date]) return { ...state, selectedDate: date };
   if (Object.keys(state.days).length >= maxDays) throw new Error("Досягнуто ліміт збережених дат ПБД.");
-  return { ...state, selectedDate: date, days: { ...state.days, [date]: emptyDay(date, unitName, state.days[state.selectedDate]) } };
+  return { ...state, selectedDate: date, days: { ...state.days, [date]: emptyDay(date, unitName, state.days[state.selectedDate], settings) } };
 }
 export function updatePbdDay(state: PbdWorkspaceState, update: (day: PbdDay) => PbdDay): PbdWorkspaceState {
   const current = state.days[state.selectedDate];
@@ -190,7 +192,10 @@ export function restorePbdWorkspace(value: unknown): PbdWorkspaceState {
         if (!person || person.category !== undefined && (typeof person.category !== "string" || !["regular", "attached", "operational", "temporary"].includes(person.category))) return invalid();
         return { id: text(person.id), fullName: text(person.fullName), rank: text(person.rank), position: text(person.position), callsign: text(person.callsign), unitName: text(person.unitName), ...(person.category === undefined ? {} : { category: person.category as PaymentCategory }) };
       }));
-      return { id: text(event.id), date: text(event.date), time: text(event.time), text: text(event.text), included: event.included, participants };
+      const body = text(event.text);
+      const fragments = restoreReportFragments(event.fragments, body, PBD_TEXT_LIMIT);
+      return { id: text(event.id), date: text(event.date), time: text(event.time), text: body,
+        included: event.included, participants, ...(fragments ? { fragments } : {}) };
     }));
     const shellings = uniqueIds(day.shellings.map((value): PbdShelling => {
       const row = record(value);
@@ -271,7 +276,7 @@ export function pbdExportIssues(day: PbdDay): string[] {
     if (!day.values[item.key]?.trim()) issues.push("Заповніть: " + item.label + ".");
   }
   for (const [key, value] of Object.entries(day.values)) {
-    if (value.length > maxTextLength || hasUnsafeCharacters(value)) issues.push("Завеликий або некоректний текст: " + (fieldByKey.get(key)?.label ?? key) + ".");
+    if (value.length > PBD_TEXT_LIMIT || hasUnsafeCharacters(value)) issues.push("Завеликий або некоректний текст: " + (fieldByKey.get(key)?.label ?? key) + ".");
     if (fieldByKey.get(key)?.numeric && value.trim() && !/^\d+$/u.test(value.trim())) issues.push("Вкажіть ціле невід’ємне число: " + fieldByKey.get(key)?.label + ".");
   }
   const period = pbdPeriod(day.date);
@@ -285,7 +290,7 @@ export function pbdExportIssues(day: PbdDay): string[] {
       || event.time && isTime(event.time) && (event.date + "T" + event.time < period.startDate + "T" + period.startTime || event.date + "T" + event.time > period.endDate + "T" + period.endTime))) {
       issues.push(prefix + "дата й час не входять у звітний період 18:01–18:00.");
     }
-    if (event.text.length > maxTextLength || hasUnsafeCharacters(event.text)) issues.push(prefix + "завеликий або некоректний опис.");
+    if (event.text.length > PBD_TEXT_LIMIT || hasUnsafeCharacters(event.text)) issues.push(prefix + "завеликий або некоректний опис.");
   });
   return [...issues, ...pbdStructuredIssues(day.structured, day.date), ...pbdSectionFactsIssues(day.facts)];
 }

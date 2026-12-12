@@ -30,7 +30,16 @@ export interface StructureBlock {
   crewActual: number;
 }
 
+export const ATTACHED_FROM_MAX_LENGTH = 250;
+
+export function isValidAttachedFrom(value: unknown): value is string {
+  return typeof value === "string" && value.length <= ATTACHED_FROM_MAX_LENGTH
+    && !/[\p{Cc}\p{Cs}\u2028\u2029\ufffe\uffff]/u.test(value);
+}
+
 export interface PersonInput {
+  /** Parent unit, supplied only for a person attached from another unit. */
+  attachedFrom?: string;
   callsign?: string;
   phone?: string;
   trainingLocation?: "unit" | "external";
@@ -352,6 +361,7 @@ export function personHasAnyData(person: PersonInput): boolean {
   return [
     person.callsign ?? "",
     person.phone ?? "",
+    person.attachedFrom ?? "",
     person.position,
     person.rank,
     person.fullName,

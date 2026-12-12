@@ -1,0 +1,32 @@
+.dt-stamps.dt-date-fields {
+  min-width: 0;
+  color: #344054;
+  background: #f7f9fc;
+  border: 1px solid #dbe4ef;
+  padding: 8px 10px 10px;
+}
+.dt-date-tools, .dt-date-tools label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.dt-date-tools { justify-content: space-between; }
+.dt-date-tools label { cursor: pointer; }
+.dt-date-tools input[type="checkbox"] { width: 15px; height: 15px; min-height: 0; margin: 0; accent-color: #2054c7; }
+.dt-date-fields .dt-stamp-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr));
+  gap: 7px 10px;
+  max-height: 184px;
+  overflow: auto;
+  padding: 3px;
+  margin: 3px -3px -3px;
+}
+.dt-date-fields .dt-date-cell { display: grid; align-content: start; gap: 3px; min-width: 0; font-size: 12px; font-weight: 500; }
+.dt-date-fields .dt-date-cell input:not([type="checkbox"]) {
+  min-height: 34px;
+  padding: 5px 7px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.dt-date-cell small[role="alert"] { color: #a6211b; }

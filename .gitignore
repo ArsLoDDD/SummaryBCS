@@ -10,3 +10,6 @@ vite.config.d.ts
 .vscode/
 work/
 tmp/
+
+# Local reference documents stay outside the public editor build.
+src-tauri/resources/br-*-template.docx

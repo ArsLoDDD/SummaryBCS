@@ -1,6 +1,9 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Building2, MapPin, Pencil, Plus, Search, Settings, Trash2, Users } from "lucide-react";
 import { DEFAULT_BATTALION_HEADING } from "./bcsSettings";
+import { DOCUMENT_REQUISITE_FIELDS, type DocumentRequisites } from "./documentRequisites";
+import { BR_ACKNOWLEDGEMENTS_LIMIT, type BrAcknowledgement } from "./brFormModel";
+import BrTextCatalogSettings from "./BrTextCatalogSettings";
 import { EditorDialog as Modal } from "./EditorDialog";
 import CustomSelect from "./CustomSelect";
 import { CrewFlightFields } from "./CrewFlightFields";
@@ -24,6 +27,7 @@ import {
   type BcsPosition,
 } from "./bcsEditorData";
 import {
+  ATTACHED_FROM_MAX_LENGTH,
   BLOCK_TYPES,
   CREW_STATUSES,
   LOCATIONS,
@@ -45,8 +49,14 @@ import {
 import "./bcsData.css";
 
 interface Props {
+  activeTab?: BcsDataTab;
+  onActiveTabChange?: (tab: BcsDataTab) => void;
+  unitName?: string;
+  onUnitNameChange?: (value: string) => void;
   battalionHeading?: string;
   onBattalionHeadingChange?: (value: string) => void;
+  documentRequisites?: DocumentRequisites;
+  onDocumentRequisitesChange?: (value: DocumentRequisites) => void;
   flightPlanByBlock?: FlightPlanByBlock;
   onFlightPlanChange?: (id: string, value: CrewFlightData) => void;
   data: BcsEditorData;
@@ -63,7 +73,42 @@ interface Props {
   onAddBlock: (kind: BlockKind) => void;
 }
 
-type DataTab = "people" | "blocks" | "positions" | "settings";
+export type BcsDataTab = "people" | "blocks" | "positions" | "settings";
+type DocumentSettingsProps = Pick<Props, "unitName" | "onUnitNameChange" | "battalionHeading" | "onBattalionHeadingChange" | "documentRequisites" | "onDocumentRequisitesChange">;
+
+export function BcsDocumentSettings({ unitName = "", onUnitNameChange, battalionHeading = DEFAULT_BATTALION_HEADING, onBattalionHeadingChange, documentRequisites = {}, onDocumentRequisitesChange }: DocumentSettingsProps) {
+  const signers = documentRequisites.acknowledgementSigners ?? [];
+  const changeSigners = (acknowledgementSigners: BrAcknowledgement[]) => onDocumentRequisitesChange?.({ ...documentRequisites, acknowledgementSigners });
+  const updateSigner = (id: string, key: "position" | "rank" | "fullName", value: string) => {
+    changeSigners(signers.map((signer) => signer.id === id ? { ...signer, [key]: value } : signer));
+  };
+  const fieldControl = (field: typeof DOCUMENT_REQUISITE_FIELDS[number]) => <label key={field.key} className={`bcs-data-field${field.key === "signerPosition" ? " bcs-data-wide" : ""}`}><span>{field.label}</span>{"multiline" in field && field.multiline
+      ? <textarea aria-label={field.label} rows={2} maxLength={field.maxLength} value={documentRequisites[field.key] ?? ""} disabled={!onDocumentRequisitesChange} onChange={(event) => onDocumentRequisitesChange?.({ ...documentRequisites, [field.key]: event.target.value })} />
+      : <input aria-label={field.label} maxLength={field.maxLength} placeholder={field.key === "signerFullName" ? "Ім’я ПРІЗВИЩЕ" : undefined} value={documentRequisites[field.key] ?? ""} disabled={!onDocumentRequisitesChange} onChange={(event) => onDocumentRequisitesChange?.({ ...documentRequisites, [field.key]: event.target.value })} />}</label>;
+  return <section className="bcs-data-settings bcs-data-form-grid" aria-label="Спільні реквізити документів">
+    <label className="bcs-data-field"><span>Коротка назва підрозділу</span><input aria-label="Коротка назва підрозділу" value={unitName} onChange={(event) => onUnitNameChange?.(event.target.value)} disabled={!onUnitNameChange} /></label>
+    <label className="bcs-data-field"><span>Старший підрозділ у заголовку БЧС</span><input aria-label="Старший підрозділ у заголовку БЧС" maxLength={500} value={battalionHeading} onChange={(event) => onBattalionHeadingChange?.(event.target.value)} disabled={!onBattalionHeadingChange} /></label>
+    {DOCUMENT_REQUISITE_FIELDS.filter(({ key }) => !key.startsWith("signer")).map(fieldControl)}
+    <section className="bcs-data-acknowledgements bcs-data-wide" aria-label="Основний підписант БР і ПБД">
+      <h3>Основний підписант БР і ПБД</h3>
+      <p>Нові документи отримують ці дані автоматично. Щоб оновити підписанта у збереженій чернетці, натисніть «З параметрів» у цій чернетці.</p>
+      <div className="bcs-data-form-grid">
+        {DOCUMENT_REQUISITE_FIELDS.filter(({ key }) => key.startsWith("signer")).map(fieldControl)}
+      </div>
+    </section>
+    <section className="bcs-data-acknowledgements bcs-data-wide" aria-label="Підписанти для ознайомлення">
+      <header><h3>Підписанти для ознайомлення</h3><button className="crew-button" type="button" disabled={!onDocumentRequisitesChange || signers.length >= BR_ACKNOWLEDGEMENTS_LIMIT}
+        onClick={() => { if (signers.length < BR_ACKNOWLEDGEMENTS_LIMIT && onDocumentRequisitesChange) changeSigners([...signers, { id: globalThis.crypto.randomUUID(), position: "", rank: "", fullName: "" }]); }}><Plus size={16} aria-hidden="true" />Додати підписанта</button></header>
+      <p>Цих людей також можна обрати тимчасовими підписантами окремої БР або ПБД.</p>
+      {signers.map((signer, index) => <div className="bcs-data-acknowledgement" key={signer.id}>
+        <label className="bcs-data-field"><span>Посада</span><input aria-label={`Посада підписанта для ознайомлення ${index + 1}`} maxLength={500} value={signer.position} disabled={!onDocumentRequisitesChange} onChange={(event) => updateSigner(signer.id, "position", event.target.value)} /></label>
+        <label className="bcs-data-field"><span>Звання</span><input aria-label={`Звання підписанта для ознайомлення ${index + 1}`} maxLength={100} value={signer.rank} disabled={!onDocumentRequisitesChange} onChange={(event) => updateSigner(signer.id, "rank", event.target.value)} /></label>
+        <label className="bcs-data-field"><span>Ім’я та прізвище</span><input aria-label={`Ім’я та прізвище підписанта для ознайомлення ${index + 1}`} maxLength={500} value={signer.fullName} disabled={!onDocumentRequisitesChange} onChange={(event) => updateSigner(signer.id, "fullName", event.target.value)} /></label>
+        <button className="crew-button icon danger" type="button" disabled={!onDocumentRequisitesChange} aria-label={`Видалити підписанта для ознайомлення ${index + 1}`} title="Видалити з налаштувань" onClick={() => changeSigners(signers.filter(({ id }) => id !== signer.id))}><Trash2 size={16} /></button>
+      </div>)}
+    </section>
+  </section>;
+}
 interface PersonEditor {
   source: { blockId: string; index: number } | null;
   blockId: string;
@@ -147,8 +192,9 @@ export function BcsPositionFields({ value, onChange }: { value: BcsPosition; onC
   </div>;
 }
 
-export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange, structureType, summary, onChange, onError, onAddBlock, flightPlanByBlock = {}, onFlightPlanChange, battalionHeading = DEFAULT_BATTALION_HEADING, onBattalionHeadingChange }: Props) {
-  const [tab, setTab] = useState<DataTab>("people");
+export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange, structureType, summary, onChange, onError, onAddBlock, flightPlanByBlock = {}, onFlightPlanChange, unitName, onUnitNameChange, battalionHeading = DEFAULT_BATTALION_HEADING, onBattalionHeadingChange, documentRequisites, onDocumentRequisitesChange, activeTab, onActiveTabChange }: Props) {
+  const [localTab, setLocalTab] = useState<BcsDataTab>("people");
+  const tab = activeTab ?? localTab;
   const [query, setQuery] = useState("");
   const [blockFilter, setBlockFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");
@@ -169,7 +215,7 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
   const visiblePeople = personnel.filter(({ block, person }) =>
     (!blockFilter || block.id === blockFilter)
     && (!locationFilter || person.location === locationFilter)
-    && textMatches(query, block.name, person.rank, person.fullName, person.position, person.duties, person.location, person.note, block.positionName, person.callsign ?? "", person.phone ?? ""),
+    && textMatches(query, block.name, person.rank, person.fullName, person.position, person.duties, person.location, person.note, block.positionName, person.callsign ?? "", person.phone ?? "", person.attachedFrom ?? ""),
   );
   const visibleBlocks = data.blocks.filter((block) =>
     (!kindFilter || block.kind === kindFilter)
@@ -254,8 +300,9 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
     if (apply(() => saveEditorPosition(data, positionEditor))) setPositionEditor(null);
   }
 
-  function changeTab(next: DataTab) {
-    setTab(next);
+  function changeTab(next: BcsDataTab) {
+    setLocalTab(next);
+    onActiveTabChange?.(next);
     setQuery("");
   }
 
@@ -278,7 +325,7 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
       <button type="button" className={tab === "settings" ? "active" : ""} aria-current={tab === "settings" ? "page" : undefined} onClick={() => changeTab("settings")}><Settings size={17} aria-hidden="true" /><span>Параметри</span></button>
     </nav>
 
-    {tab === "settings" && <section className="bcs-data-settings" aria-label="Параметри БЧС"><label className="bcs-data-field"><span>Старший підрозділ у заголовку БЧС</span><input aria-label="Старший підрозділ у заголовку БЧС" maxLength={500} value={battalionHeading} onChange={(event) => onBattalionHeadingChange?.(event.target.value)} disabled={!onBattalionHeadingChange} /></label></section>}
+    {tab === "settings" && <><BcsDocumentSettings unitName={unitName} onUnitNameChange={onUnitNameChange} battalionHeading={battalionHeading} onBattalionHeadingChange={onBattalionHeadingChange} documentRequisites={documentRequisites} onDocumentRequisitesChange={onDocumentRequisitesChange} /><BrTextCatalogSettings /></>}
 
     {tab !== "settings" && <div className="bcs-data-toolbar">
       <label className="bcs-data-search"><Search size={17} aria-hidden="true" /><input aria-label="Пошук у даних БЧС" placeholder={tab === "people" ? "ПІБ, підрозділ, посада…" : tab === "blocks" ? "Назва, тип, позиція…" : "Позиція, БРО, сектор…"} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
@@ -298,7 +345,7 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
       <div className="bcs-data-table-scroll"><table className="bcs-data-table bcs-data-people-table"><thead><tr><th scope="col">№</th><th scope="col">Підрозділ</th><th scope="col">Звання</th><th scope="col">П.І.Б.</th><th scope="col">Посада по штату</th><th scope="col">Обов’язки</th><th scope="col">Де знаходиться</th><th scope="col">Позиція</th><th scope="col">Примітка</th><th scope="col">Дії</th></tr></thead><tbody>
         {visiblePeople.map(({ key, block, index, person }, rowIndex) => {
           const missing = missingRequiredPersonFields(person);
-          return <tr key={key} className={missing.length ? "bcs-data-row-incomplete" : ""}><td>{rowIndex + 1}</td><td>{block.name}<small>{kindLabel(block.kind)}</small></td><td>{valueOrDash(person.rank)}</td><td>{person.fullName.trim() || <span className="bcs-data-empty">Не заповнено</span>}{missing.length > 0 && <small className="bcs-data-incomplete" title={`Для експорту заповніть: ${missing.join(", ")}`}>Не заповнено: {missing.join(", ")}</small>}</td><td>{valueOrDash(person.position)}</td><td>{valueOrDash(person.duties)}</td><td>{valueOrDash(person.location)}</td><td>{valueOrDash(block.positionName)}</td><td>{valueOrDash(person.note)}</td><td><div className="bcs-data-row-actions"><button type="button" className="bcs-data-icon-button" aria-label={`Редагувати ${person.fullName || `місце ${index + 1} у ${block.name}`}`} onClick={() => setPersonEditor({ source: { blockId: block.id, index }, blockId: block.id, person: { ...person } })}><Pencil size={17} /></button><button type="button" className="bcs-data-icon-button bcs-data-delete" aria-label={`Видалити місце ${index + 1} у ${block.name}`} onClick={() => setConfirmation({ title: "Видалити місце?", text: `${person.fullName || "Порожнє місце"} буде видалено з підрозділу «${block.name}». ${block.slots > 1 ? "Кількість в/с у цьому підрозділі зменшиться на один." : "У підрозділі залишиться одне порожнє місце."}`, confirm: () => apply(() => removeEditorPerson(data, block.id, index)) })}><Trash2 size={17} /></button></div></td></tr>;
+          return <tr key={key} className={missing.length ? "bcs-data-row-incomplete" : ""}><td>{rowIndex + 1}</td><td>{block.name}<small>{kindLabel(block.kind)}</small>{person.attachedFrom && <small>Штатний підрозділ · {person.attachedFrom}</small>}</td><td>{valueOrDash(person.rank)}</td><td>{person.fullName.trim() || <span className="bcs-data-empty">Не заповнено</span>}{missing.length > 0 && <small className="bcs-data-incomplete" title={`Для експорту заповніть: ${missing.join(", ")}`}>Не заповнено: {missing.join(", ")}</small>}</td><td>{valueOrDash(person.position)}</td><td>{valueOrDash(person.duties)}</td><td>{valueOrDash(person.location)}</td><td>{valueOrDash(block.positionName)}</td><td>{valueOrDash(person.note)}</td><td><div className="bcs-data-row-actions"><button type="button" className="bcs-data-icon-button" aria-label={`Редагувати ${person.fullName || `місце ${index + 1} у ${block.name}`}`} onClick={() => setPersonEditor({ source: { blockId: block.id, index }, blockId: block.id, person: { ...person } })}><Pencil size={17} /></button><button type="button" className="bcs-data-icon-button bcs-data-delete" aria-label={`Видалити місце ${index + 1} у ${block.name}`} onClick={() => setConfirmation({ title: "Видалити місце?", text: `${person.fullName || "Порожнє місце"} буде видалено з підрозділу «${block.name}». ${block.slots > 1 ? "Кількість в/с у цьому підрозділі зменшиться на один." : "У підрозділі залишиться одне порожнє місце."}`, confirm: () => apply(() => removeEditorPerson(data, block.id, index)) })}><Trash2 size={17} /></button></div></td></tr>;
         })}
         {visiblePeople.length === 0 && <tr><td colSpan={10} className="bcs-data-no-results">{personnel.length ? "Нічого не знайдено" : "Додайте підрозділ або людину"}</td></tr>}
       </tbody></table></div>
@@ -326,6 +373,13 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
     {personEditor && <Modal title={personEditor.source ? "Військовослужбовець" : "Додати військовослужбовця"} onClose={() => setPersonEditor(null)} onSubmit={savePerson}>
       <div className="bcs-data-form-grid">
         <label className="bcs-data-field bcs-data-wide"><span>Підрозділ</span><CustomSelect portal ariaLabel="Підрозділ військовослужбовця" value={personEditor.blockId} options={blockOptions} onChange={(blockId) => setPersonEditor({ ...personEditor, blockId })} /></label>
+        <label className="bcs-data-field bcs-data-wide">
+          <span>Звідки прикомандировано</span>
+          <input value={personEditor.person.attachedFrom ?? ""} maxLength={ATTACHED_FROM_MAX_LENGTH}
+            placeholder="Назва роти або батальйону"
+            onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, attachedFrom: event.target.value } })} />
+          <small>Для штатного особового складу залиште поле порожнім.</small>
+        </label>
         <label className="bcs-data-field"><span>Військове звання</span><CustomSelect portal ariaLabel="Військове звання" value={personEditor.person.rank} options={[{ value: "", label: "Не вказано" }, ...Array.from(new Set([...RANKS, ...(personEditor.person.rank ? [personEditor.person.rank] : [])])).map((value) => ({ value, label: value }))]} onChange={(rank) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, rank } })} /></label>
         <label className="bcs-data-field"><span>П.І.Б.</span><input value={personEditor.person.fullName} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, fullName: event.target.value } })} /></label>
         <label className="bcs-data-field"><span>Позивний</span><input value={personEditor.person.callsign ?? ""} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, callsign: event.target.value } })} /></label>

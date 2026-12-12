@@ -27,6 +27,28 @@ function person(blockId: string, fullName: string, patch: Partial<PersonInput> =
 }
 
 describe("BCS editor shared data", () => {
+  it("retains and clears the recorded parent unit independently of the current block", () => {
+    const data = normalizeEditorData([
+      block("a", { kind: "attached", slots: 1 }),
+      block("b", { kind: "department", slots: 1 }),
+    ], { "a:0": person("a", "ТЕСТ Ірина") });
+    const edited = updateEditorPerson(data, "a", 0, { attachedFrom: "  Відділ Б  " });
+    expect(edited.peopleBySlot["a:0"].attachedFrom).toBe("Відділ Б");
+    const moved = moveEditorPerson(edited, "a", 0, "b");
+    expect(moved.peopleBySlot["b:0"].attachedFrom).toBe("Відділ Б");
+    expect(updateEditorPerson(moved, "b", 0, { attachedFrom: "" }).peopleBySlot["b:0"]).not.toHaveProperty("attachedFrom");
+    expect(() => updateEditorPerson(moved, "b", 0, { attachedFrom: "А\nБ" })).toThrow(/одним рядком/u);
+    expect(() => updateEditorPerson(moved, "b", 0, { attachedFrom: "А".repeat(251) })).toThrow(/250/u);
+    expect(data.peopleBySlot["a:0"]).not.toHaveProperty("attachedFrom");
+  });
+  it("does not reuse a partially filled card containing only the parent unit", () => {
+    const empty = normalizeEditorData([block("a", { kind: "department", slots: 1 })], {});
+    const edited = updateEditorPerson(empty, "a", 0, { attachedFrom: "Відділ Б" });
+    expect(addEditorPerson(edited, "a").blocks[0].slots).toBe(2);
+    const cleared = updateEditorPerson(edited, "a", 0, { attachedFrom: "  " });
+    expect(addEditorPerson(cleared, "a").blocks[0].slots).toBe(1);
+  });
+
   it("keeps position report facts through legacy crew edits, linking and normalization", () => {
     const position = { id: "reference", name: "ПОЗИЦІЯ", bro: "БРО 1", workSector: "ПІВНІЧ", mgrs: "36U TEST 12345 67890", locality: "Умовний район", outskirts: "Умовні околиці", inBro: true, isKsp: false, broScope: "broStrip" as const, broUnit: "3б 777 обр ТрО", responsibilityUnit: "770 Обр ТрО", interactionUnit: "770 обр ТрО" };
     const initial = normalizeEditorData([block("alpha"), block("beta")], {}, [position], { alpha: position.id, beta: position.id });

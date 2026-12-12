@@ -1,17 +1,25 @@
 //! Portable editor packages. The local encryption key never leaves app data.
 use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
 const FORMAT: &str = "summary-bcs-editor-data";
-const VARIANTS: [&str; 4] = [
+const LEGACY_VARIANTS: [&str; 4] = [
     "editor",
     "pbd-editor",
     "payments-editor",
     "crew-register-editor",
 ];
-const MAX_PACKAGE_BYTES: usize = 84 * 1024 * 1024;
+const VARIANTS: [&str; 5] = [
+    "editor",
+    "pbd-editor",
+    "payments-editor",
+    "crew-register-editor",
+    "br-editor",
+];
+const MAX_PACKAGE_BYTES: usize = 104 * 1024 * 1024;
 const JOURNAL_NAME: &str = ".editor-import.pending.json";
 
 #[derive(Serialize, Deserialize)]
@@ -94,11 +102,111 @@ fn canonical_timestamp(value: &str) -> bool {
         && number(17, 19) < 60
 }
 
+/// Version-1 packages and interrupted transactions from older releases had
+/// exactly four sections. The only compatible extension is the optional BR
+/// workspace; unrelated or missing required sections must still reject.
+fn supported_editor_sections(variants: &HashSet<&str>) -> bool {
+    LEGACY_VARIANTS
+        .iter()
+        .all(|variant| variants.contains(variant))
+        && variants.iter().all(|variant| VARIANTS.contains(variant))
+}
+
+/// Optional manual text only. Match brSectionThree.ts before an import can
+/// replace encrypted drafts, including JavaScript's UTF-16 length convention.
+fn validate_br_section_three(value: Option<&serde_json::Value>) -> Result<(), String> {
+    let failure = || "Некоректні блоки або пункти розділу 3. Дані не змінено.".to_string();
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let blocks = value.as_array().ok_or_else(failure)?;
+    if blocks.len() > 30 {
+        return Err(failure());
+    }
+    let mut ids = HashSet::new();
+    let valid_entry = |raw: &serde_json::Value, ids: &mut HashSet<String>| {
+        let Some(entry) = raw.as_object() else {
+            return false;
+        };
+        let Some(id) = entry.get("id").and_then(serde_json::Value::as_str) else {
+            return false;
+        };
+        let Some(text) = entry.get("text").and_then(serde_json::Value::as_str) else {
+            return false;
+        };
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|value| value.is_ascii_alphanumeric() || value == b'_' || value == b'-')
+            && text.encode_utf16().count() <= 4000
+            && text.chars().all(|value| {
+                matches!(value, '\t' | '\n' | '\r')
+                    || value >= ' ' && value != '\u{fffe}' && value != '\u{ffff}'
+            })
+            && ids.insert(id.to_owned())
+    };
+    for block in blocks {
+        let items = block
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(failure)?;
+        if items.len() > 30
+            || !valid_entry(block, &mut ids)
+            || !items.iter().all(|item| valid_entry(item, &mut ids))
+        {
+            return Err(failure());
+        }
+    }
+    Ok(())
+}
+
+/// A portable BR package owns its template bytes. Check the real document,
+/// not merely its cached text or ZIP signature, before any backup or mutation.
+fn validate_br_sources(value: &serde_json::Value) -> Result<(), String> {
+    let failure =
+        || "Розділ БР має пошкоджений формат або шаблон Word. Дані не змінено.".to_string();
+    if value.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Err(failure());
+    }
+    let documents = value
+        .get("documents")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(failure)?;
+    if documents.len() > 100 {
+        return Err(failure());
+    }
+    for document in documents {
+        validate_br_section_three(document.get("sectionThreeBlocks"))?;
+        let template = document
+            .get("template")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(failure)?;
+        let encoded = template
+            .get("contentBase64")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(failure)?;
+        const MAX_TEMPLATE_BYTES: usize = 4 * 1024 * 1024;
+        if encoded.len() < 8 || encoded.len() > MAX_TEMPLATE_BYTES.div_ceil(3) * 4 {
+            return Err(failure());
+        }
+        let bytes = STANDARD.decode(encoded).map_err(|_| failure())?;
+        if bytes.len() > MAX_TEMPLATE_BYTES || STANDARD.encode(&bytes) != encoded {
+            return Err(failure());
+        }
+        crate::manual_document::validate_stored_template(
+            &bytes,
+            template.get("paragraphs").ok_or_else(failure)?,
+        )?;
+    }
+    Ok(())
+}
+
 fn parse_bundle(payload: &str) -> Result<BTreeMap<String, Option<String>>, String> {
     if payload.len() > MAX_PACKAGE_BYTES {
-        return Err("JSON-пакет перевищує безпечний ліміт 84 МБ.".into());
+        return Err("JSON-пакет перевищує безпечний ліміт 104 МБ.".into());
     }
-    let bundle: PortableBundle = serde_json::from_str(payload).map_err(|_| {
+    let mut bundle: PortableBundle = serde_json::from_str(payload).map_err(|_| {
         "Файл має неправильний або непідтримуваний формат пакета даних.".to_string()
     })?;
     if bundle.format != FORMAT
@@ -107,10 +215,7 @@ fn parse_bundle(payload: &str) -> Result<BTreeMap<String, Option<String>>, Strin
         || bundle.app_version.is_empty()
         || bundle.app_version.len() > 40
         || bundle.app_version.chars().any(char::is_control)
-        || bundle.workspaces.len() != VARIANTS.len()
-        || VARIANTS
-            .iter()
-            .any(|variant| !bundle.workspaces.contains_key(*variant))
+        || !supported_editor_sections(&bundle.workspaces.keys().map(String::as_str).collect())
         || !bundle
             .workspaces
             .get("editor")
@@ -120,6 +225,9 @@ fn parse_bundle(payload: &str) -> Result<BTreeMap<String, Option<String>>, Strin
             "Пакет даних має невідому версію, неповний склад або неправильні реквізити.".into(),
         );
     }
+    // A legacy full-replacement package predates BR. Its absent section is
+    // deliberately null, not a silently retained workspace from another data set.
+    bundle.workspaces.entry("br-editor".into()).or_insert(None);
     let mut total = 0usize;
     bundle.workspaces.into_iter().map(|(variant, value)| {
         let payload = value.map(|value| {
@@ -127,8 +235,9 @@ fn parse_bundle(payload: &str) -> Result<BTreeMap<String, Option<String>>, Strin
             let serialized = serde_json::to_string(&value).map_err(|_| "Не вдалося прочитати розділ пакета.".to_string())?;
             total = total.checked_add(serialized.len()).ok_or("Пакет даних завеликий.")?;
             if serialized.len() > MAX_DRAFT_SIZE || total > MAX_DRAFT_SIZE * VARIANTS.len() {
-                return Err("Розділ пакета перевищує 20 МБ або загальний обсяг даних перевищує 80 МБ.".into());
+                return Err("Розділ пакета перевищує 20 МБ або загальний обсяг даних перевищує 100 МБ.".into());
             }
+            if variant == "br-editor" { validate_br_sources(&value)?; }
             Ok(serialized)
         }).transpose()?;
         Ok((variant, payload))
@@ -197,8 +306,8 @@ fn remove_optional(path: &Path) -> Result<(), String> {
     }
 }
 fn cleanup_stages(directory: &Path, journal: &ImportJournal) {
-    for variant in VARIANTS {
-        let _ = remove_optional(&stage_path(directory, &journal.transaction, variant));
+    for entry in &journal.originals {
+        let _ = remove_optional(&stage_path(directory, &journal.transaction, &entry.variant));
     }
 }
 
@@ -222,9 +331,8 @@ pub(super) fn recover_pending_unlocked(directory: &Path) -> Result<(), String> {
             .transaction
             .bytes()
             .all(|value| value.is_ascii_hexdigit())
-        || journal.originals.len() != VARIANTS.len()
-        || variants.len() != VARIANTS.len()
-        || VARIANTS.iter().any(|variant| !variants.contains(variant))
+        || journal.originals.len() != variants.len()
+        || !supported_editor_sections(&variants)
         || journal.originals.iter().any(|entry| {
             entry.existed != entry.digest.is_some()
                 || entry.digest.as_ref().is_some_and(|digest| {

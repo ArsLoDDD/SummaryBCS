@@ -5,6 +5,8 @@ mod draft;
 mod editor_import;
 mod flight_plan;
 mod generator;
+mod manual_document;
+mod manual_text_cells;
 mod payments;
 mod pbd;
 mod report_history;
@@ -45,6 +47,70 @@ fn pbd_render_document(document: pbd::PbdDocument) -> Result<Vec<u8>, String> {
 #[tauri::command]
 fn pbd_export_document(document: pbd::PbdDocument, output_path: String) -> Result<String, String> {
     pbd::export_document(document, output_path)
+}
+
+#[tauri::command]
+async fn manual_document_import(
+    path: String,
+) -> Result<manual_document::ImportedManualDocument, String> {
+    tauri::async_runtime::spawn_blocking(move || manual_document::import_document(path))
+        .await
+        .map_err(|_| "Не вдалося завершити читання Word-шаблону.".to_string())?
+}
+
+#[tauri::command]
+async fn manual_document_builtin(
+    template_id: String,
+) -> Result<manual_document::ImportedManualDocument, String> {
+    tauri::async_runtime::spawn_blocking(move || manual_document::builtin_document(template_id))
+        .await
+        .map_err(|_| "Не вдалося відкрити вбудований Word-шаблон.".to_string())?
+}
+
+#[tauri::command]
+async fn manual_document_text_cells(
+    path: String,
+) -> Result<manual_text_cells::ImportedTextCells, String> {
+    tauri::async_runtime::spawn_blocking(move || manual_text_cells::import_text_cells(path))
+        .await
+        .map_err(|_| "Не вдалося завершити читання текстових клітинок XLSX.".to_string())?
+}
+
+#[tauri::command]
+async fn manual_document_default_text_cells(
+    app: tauri::AppHandle,
+) -> Result<Option<manual_text_cells::ImportedTextCells>, String> {
+    let Ok(downloads) = app.path().download_dir() else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        manual_text_cells::import_default_text_cells(&downloads)
+    })
+    .await
+    .map_err(|_| "Не вдалося завершити читання початкового Excel.".to_string())?
+}
+
+#[tauri::command]
+async fn manual_document_render(
+    template: Vec<u8>,
+    edits: Vec<manual_document::ManualParagraphEdit>,
+) -> Result<Vec<u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || manual_document::render_document(template, edits))
+        .await
+        .map_err(|_| "Не вдалося завершити перегляд Word-документа.".to_string())?
+}
+
+#[tauri::command]
+async fn manual_document_export(
+    template: Vec<u8>,
+    edits: Vec<manual_document::ManualParagraphEdit>,
+    output_path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        manual_document::export_document(template, edits, output_path)
+    })
+    .await
+    .map_err(|_| "Не вдалося завершити збереження Word-документа.".to_string())?
 }
 
 #[tauri::command]
@@ -231,6 +297,12 @@ pub fn run() {
             export_flight_plan,
             pbd_render_document,
             pbd_export_document,
+            manual_document_import,
+            manual_document_builtin,
+            manual_document_text_cells,
+            manual_document_default_text_cells,
+            manual_document_render,
+            manual_document_export,
             payments_export_report,
             flight_import_document,
             flight_preview_documents,

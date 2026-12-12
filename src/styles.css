@@ -197,6 +197,11 @@ button:disabled {
 .editor-data-transfer-header[hidden] { display: none; }
 .editor-data-transfer-header h2 { margin: 0; font-size: 18px; }
 .editor-data-transfer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.jbd-workspace { display: flex; flex-direction: column; background: #f5f7fa; }
+.jbd-workspace > header { padding: 16px 20px; border-bottom: 1px solid #dfe5ee; background: #fff; }
+.jbd-workspace h2 { margin: 0; font-size: 20px; }
+.jbd-empty { padding: 20px; color: #667085; font-size: 14px; }
+.jbd-empty p { margin: 0; }
 .bcs-data-footer { flex: 0 0 auto; padding: 7px 16px; background: #fff; border-top: 1px solid #d5dce5; font-size: 12px; }
 .report-option { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
 .report-option input { width: 16px; height: 16px; accent-color: #1d4ed8; }

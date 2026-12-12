@@ -43,8 +43,12 @@ describe("standalone PBD model", () => {
     expect(pbdPeriod("2027-01-01")).toEqual({ startDate: "2026-12-31", startTime: "18:01", endDate: "2027-01-01", endTime: "18:00" });
     expect(shiftPbdDate("2028-03-01", -1)).toBe("2028-02-29");
     expect(shiftPbdDate("2026-03-01", -1)).toBe("2026-02-28");
-    expect(initialPbdDate(new Date(2026, 11, 8, 11, 59))).toBe("2026-12-07");
-    expect(initialPbdDate(new Date(2026, 11, 8, 12, 0))).toBe("2026-12-08");
+  });
+  it("defaults to the current calendar date in Kyiv, including before noon and after midnight", () => {
+    expect(initialPbdDate(new Date("2026-12-07T21:59:00Z"))).toBe("2026-12-07");
+    expect(initialPbdDate(new Date("2026-12-07T22:01:00Z"))).toBe("2026-12-08");
+    expect(initialPbdDate(new Date("2026-12-08T09:59:00Z"))).toBe("2026-12-08");
+    expect(initialPbdDate(new Date("2026-12-08T10:00:00Z"))).toBe("2026-12-08");
   });
   it("keeps separate days and carries only parameters, not report number or facts", () => {
     const state = createPbdWorkspace("2026-12-08", "1 РУБпАК");

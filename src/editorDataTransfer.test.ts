@@ -5,6 +5,7 @@ import { crewFlightData } from "./flightPlan";
 import { createPbdWorkspace, openPbdDate } from "./pbdModel";
 import { createPaymentsWorkspace, openPaymentsMonth, setPaymentDays } from "./paymentsModel";
 import { editorDataBundleSummary, parseEditorDataBundle, restoreEditorDataBundle, runEditorDataBarrier } from "./editorDataTransfer";
+import { createBrDocument } from "./brModel";
 
 function fixture() {
   const management = { ...createBlock("companyManagement"), id: "management", slots: 1 };
@@ -54,8 +55,42 @@ describe("portable editor data bundle", () => {
     expect(reopened.workspaces["payments-editor"]!.months["2026-12"].people[0]).toMatchObject({ discipline: "АЛКО", includedInReport: false });
     expect(reopened.workspaces["payments-editor"]!.months["2026-12"].people[1].days["2026-12-02"]).toBe("ПУСТО");
     expect(reopened.workspaces["crew-register-editor"]!.rows[0].id).toBe("legacy-crew");
+    expect(reopened.workspaces["br-editor"]).toBeNull();
     expect(editorDataBundleSummary(reopened)).toMatchObject({ unitName: "УМОВНА РОТА", people: 2, positions: 1, pbdDays: 2, paymentMonths: 2, legacyCrews: 1 });
     expect(JSON.stringify(reopened)).not.toContain(".bcs-draft.key");
+  });
+  it("accepts the added optional BR section without requiring it in older packages", () => {
+    const old = restoreEditorDataBundle(fixture());
+    expect(Object.keys(old.workspaces)).toHaveLength(5);
+    expect(old.workspaces["br-editor"]).toBeNull();
+    const raw = fixture();
+    const emptyBr = { version: 1, selectedId: null, documents: [] };
+    const restored = restoreEditorDataBundle({ ...raw, workspaces: { ...raw.workspaces, "br-editor": emptyBr } });
+    expect(restored.workspaces["br-editor"]).toEqual(emptyBr);
+    expect(editorDataBundleSummary(restored).brDocuments).toBe(0);
+    expect(parseEditorDataBundle(JSON.stringify(restored))).toEqual(restored);
+    for (const bad of [false, [], {}, { version: 2, selectedId: null, documents: [] }]) {
+      expect(() => restoreEditorDataBundle({ ...raw, workspaces: { ...raw.workspaces, "br-editor": bad } })).toThrow("Початкові дані не змінено");
+    }
+  });
+  it("retains original BR bytes, field values, manual paragraph edits and literal insertions in the portable package", () => {
+    const raw = fixture();
+    // This test treats source bytes as opaque data; DOCX archive validation and
+    // export are covered by the independent native document tests.
+    const document = createBrDocument({ fileName: "Умовний шаблон.docx", bytes: [80, 75, 3, 4, 0, 255], paragraphs: [{ id: "p:0", text: "Документ {{Ім’я}}" }, { id: "p:1", text: "Незмінний абзац" }] }, new Date("2026-12-11T10:00:00.000Z"));
+    document.fieldValues["{{Ім’я}}"] = "УМОВНИЙ Іван";
+    document.paragraphEdits["p:1"] = "Ручний текст < & >\nДругий рядок";
+    document.literalInsertions = [{ id: "fragment-1", paragraphId: "p:1", text: "Дослівний текст {{Ім’я}}\n  Другий рядок  " }];
+    const br = { version: 1, selectedId: document.id, documents: [document] };
+    const input = { ...raw, workspaces: { ...raw.workspaces, "br-editor": br } };
+    const before = JSON.stringify(input);
+    const restored = restoreEditorDataBundle(input);
+    expect(parseEditorDataBundle(JSON.stringify(restored)).workspaces["br-editor"]).toEqual(br);
+    expect(editorDataBundleSummary(restored).brDocuments).toBe(1);
+    expect(JSON.stringify(input)).toBe(before);
+    const damaged = { ...input, workspaces: { ...input.workspaces, "br-editor": { ...br, documents: [{ ...document, paragraphEdits: { "p:999": "Невідомий абзац" } }] } } };
+    expect(() => restoreEditorDataBundle(damaged)).toThrow("Пошкоджено розділ БР");
+    expect(JSON.stringify(input)).toBe(before);
   });
   it("preserves actual missing sections and permits structurally valid incomplete work", () => {
     const raw = fixture(); raw.workspaces.editor.unitName = ""; raw.workspaces.editor.peopleBySlot["crew:0"].rank = "";
@@ -76,6 +111,51 @@ describe("portable editor data bundle", () => {
     expect(Object.hasOwn({}, "polluted")).toBe(false);
     let nested: unknown = "text"; for (let index = 0; index < 70; index += 1) nested = { child: nested };
     expect(() => restoreEditorDataBundle({ ...raw, nested })).toThrow("Надто складна");
+  });
+});
+
+describe("manual journal in portable editor data", () => {
+  const entry = { id: "entry-1", date: "2026-12-12", text: "  Перевірка реєстру\nДругий рядок & {{Текст}}  " };
+
+  it("roundtrips manual entries, historical names and links alongside the selected draft", () => {
+    const raw = fixture();
+    const document = createBrDocument({
+      fileName: "Приклад.docx", bytes: [80, 75, 3, 4], paragraphs: [{ id: "p:0", text: "Чернетка" }],
+    });
+    const journal = [
+      { ...entry, brId: document.id, pbdDate: "2026-12-08", place: { kind: "area", name: "Архів" } },
+      { ...entry, id: "entry-2", text: "Виправлено назву", place: { kind: "position", name: "Читальна зала" } },
+    ];
+    const br = { version: 1, selectedId: document.id, documents: [document], journal };
+    const input = { ...raw, workspaces: { ...raw.workspaces, "br-editor": br } };
+    const reopened = parseEditorDataBundle(JSON.stringify(restoreEditorDataBundle(input)));
+    expect(reopened.workspaces["br-editor"]).toEqual(br);
+    expect(reopened.workspaces["pbd-editor"]).toEqual(raw.workspaces["pbd-editor"]);
+    expect(editorDataBundleSummary(reopened)).toMatchObject({ journalEntries: 2, brDocuments: 1, pbdDays: 2 });
+  });
+
+  it("rejects the entire import if even one journal entry is invalid", () => {
+    const raw = fixture();
+    for (const invalid of [entry, { ...entry, id: "other", text: "  " }, { ...entry, id: "other", pbdDate: "2026-02-29" },
+      { ...entry, id: "other", place: { kind: "area", name: "" } }]) {
+      const br = { version: 1, selectedId: null, documents: [], journal: [entry, invalid] };
+      const input = { ...raw, workspaces: { ...raw.workspaces, "br-editor": br } };
+      const before = JSON.stringify(input);
+      expect(() => restoreEditorDataBundle(input)).toThrow("Пошкоджено розділ БР");
+      expect(JSON.stringify(input)).toBe(before);
+    }
+  });
+
+  it("retains dangling links without creating a report day or a missing report workspace", () => {
+    const raw = fixture();
+    const br = { version: 1, selectedId: null, documents: [], journal: [{ ...entry, brId: "old-draft", pbdDate: "2026-12-14" }] };
+    for (const reports of [raw.workspaces["pbd-editor"], null]) {
+      const input = { ...raw, workspaces: { ...raw.workspaces, "br-editor": br, "pbd-editor": reports } };
+      const reopened = parseEditorDataBundle(JSON.stringify(input));
+      expect(reopened.workspaces["br-editor"]).toEqual(br);
+      expect(reopened.workspaces["pbd-editor"]).toEqual(reports);
+      expect(editorDataBundleSummary(reopened)).toMatchObject({ journalEntries: 1, brDocuments: 0, pbdDays: reports ? 2 : null });
+    }
   });
 });
 

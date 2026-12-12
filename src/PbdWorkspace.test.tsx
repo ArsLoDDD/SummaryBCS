@@ -1,8 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import PbdWorkspace, { PbdFields, filterPbdParticipants, readPbdWorkspace } from "./PbdWorkspace";
-import { createPbdEvent, createPbdWorkspace, openPbdDate, type PbdParticipant } from "./pbdModel";
+import PbdWorkspace, { PbdEventFromCatalog, PbdFields, filterPbdParticipants, readPbdWorkspace } from "./PbdWorkspace";
+import { buildPbdDocument, createPbdEvent, createPbdWorkspace, openPbdDate, type PbdEvent, type PbdParticipant } from "./pbdModel";
 import type { SharedEditorBridge } from "./editorShared";
 
 function source(): SharedEditorBridge {
@@ -55,6 +55,38 @@ describe("participant lookup", () => {
   });
 });
 
+describe("PBD event from the Excel catalogue", () => {
+  it("adds only confirmed text to period_events once, keeps line breaks and leaves time editable", () => {
+    const date = "2026-12-08";
+    const day = createPbdWorkspace(date, "Зразок").days[date];
+    const onConfirm = vi.fn((event: PbdEvent) => day.events.push(event));
+    const picker = PbdEventFromCatalog({ date, unitName: "Зразок", disabled: false, onConfirm });
+    expect(picker.props).toMatchObject({ buttonLabel: "Додати задачу", date, unitName: "Зразок", value: "", column: "pbdText" });
+    expect(day.events).toEqual([]);
+    picker.props.onChange("   ");
+    expect(onConfirm).not.toHaveBeenCalled();
+    const text = "Документи перевірено.\nОпис долучено.";
+    const fragments = [{ label: "Опис", text, offset: 0 }];
+    picker.props.onChange(text, fragments);
+    expect(day.events[0].fragments).toEqual(fragments);
+    expect(onConfirm).toHaveBeenCalledOnce();
+    expect(day.events[0]).toMatchObject({ date, text, time: "", included: true, participants: [] });
+    const document = buildPbdDocument(day);
+    expect(document.values.period_events.split(text)).toHaveLength(2);
+    expect(document.blocks.period_events.filter((row) => row.text.includes("Документи перевірено."))).toHaveLength(1);
+    day.events[0].time = "12:05";
+    expect(buildPbdDocument(day).values.period_events).toContain("12:05");
+    day.events[0].included = false;
+    expect(buildPbdDocument(day).values.period_events).not.toContain(text);
+  });
+  it("ignores a stale submit while the editor is disabled", () => {
+    const onConfirm = vi.fn();
+    const picker = PbdEventFromCatalog({ date: "2026-12-08", unitName: "Зразок", disabled: true, onConfirm });
+    picker.props.onChange("Текст");
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+});
+
 describe("PBD editor shell", () => {
   it("shows explicit browser preview limitations, independent reporting date, events and all template sections", () => {
     vi.useFakeTimers();
@@ -71,7 +103,10 @@ describe("PBD editor shell", () => {
       expect(markup).toContain("Події за звітний період");
       expect(markup).toContain("1. Висновки з оцінки противника");
       expect(markup).toContain("9. Інші питання");
-      expect(markup).toContain("Експорт DOCX");
+      expect(markup).toContain("Експортувати Word");
+      expect(markup).toContain('class="pbd-layout pbd-show-editor"');
+      expect(markup.indexOf('class="pbd-controls"')).toBeLessThan(markup.indexOf('class="pbd-preview-panel"'));
+      expect(markup.indexOf(">Заповнення</button>")).toBeLessThan(markup.indexOf(">Документ</button>"));
       expect(markup).not.toContain("<select");
       expect(JSON.stringify(value.data)).toBe(before);
     } finally { vi.useRealTimers(); }

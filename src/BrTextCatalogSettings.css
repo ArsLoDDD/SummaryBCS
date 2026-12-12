@@ -1,0 +1,17 @@
+.br-catalog-settings { box-sizing: border-box; max-width: 736px; margin: 4px 12px 24px; padding: 20px; border: 1px solid #dce3ed; border-radius: 10px; background: #fff; }
+.br-catalog-settings > header { margin-bottom: 16px; }
+.br-catalog-settings h3 { margin: 0; color: #344054; font-size: 15px; font-weight: 600; }
+.br-catalog-settings-file { display: flex; align-items: center; min-width: 0; gap: 12px; }
+.br-catalog-settings-icon { display: grid; place-items: center; flex: 0 0 42px; height: 42px; border-radius: 8px; background: #edf3fc; color: #446aa1; }
+.br-catalog-settings-file > div { display: flex; flex-direction: column; min-width: 0; gap: 5px; }
+.br-catalog-settings-file strong { overflow-wrap: anywhere; color: #344054; font-size: 13px; line-height: 1.45; font-weight: 500; }
+.br-catalog-settings-file > div > span { color: #667085; font-size: 12px; }
+.br-catalog-settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 18px; }
+.br-catalog-settings-link { min-height: 32px; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; color: #2458b8; font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.br-catalog-settings-link:hover:not(:disabled) { background: #edf3fc; color: #193e85; }
+.br-catalog-settings-link:disabled { color: #667085; cursor: not-allowed; }
+.br-catalog-settings-status { display: flex; align-items: center; gap: 7px; color: #667085; font-size: 12px; }
+.br-catalog-settings-error, .br-catalog-settings-note { margin: 12px 0 0; font-size: 12px; line-height: 1.5; }
+.br-catalog-settings-error { color: #b42318; }
+.br-catalog-settings-note { color: #667085; }
+@media (max-width: 560px) { .br-catalog-settings { padding: 16px; } .br-catalog-settings-actions > button { flex: 1; } }

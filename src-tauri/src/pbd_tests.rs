@@ -45,6 +45,16 @@ fn no_partial_files(directory: &Path) {
 }
 
 #[test]
+fn document_notice_uses_sentence_case_in_template_and_rendered_report() {
+    let rendered = render_document(complete_document()).unwrap();
+    for bytes in [TEMPLATE, rendered.as_slice()] {
+        let xml = body(bytes);
+        assert!(xml.contains("Для службового користування"));
+        assert!(!xml.contains("ДЛЯ СЛУЖБОВОГО КОРИСТУВАННЯ"));
+    }
+}
+
+#[test]
 fn recipient_route_spans_word_runs_without_changing_run_or_paragraph_properties() {
     let original = concat!(
         "<w:document><w:body><w:p w:rsidR=\"1234\"><w:pPr><w:jc w:val=\"right\"/></w:pPr>",

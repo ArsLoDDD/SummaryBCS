@@ -1,0 +1,27 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Редактор · копія",
+  "identifier": "ua.summarybcs.editor.copy",
+  "build": {
+    "beforeDevCommand": "npm run dev:editor -- --port 1437",
+    "devUrl": "http://localhost:1437"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Редактор · копія",
+        "width": 1440,
+        "height": 900,
+        "maximized": true,
+        "minWidth": 940,
+        "minHeight": 680,
+        "backgroundColor": "#0b0d0a"
+      }
+    ],
+    "security": {
+      "devCsp": {
+        "connect-src": "'self' ipc: http://ipc.localhost https://ipc.localhost ws://localhost:1437 ws://127.0.0.1:1437"
+      }
+    }
+  }
+}

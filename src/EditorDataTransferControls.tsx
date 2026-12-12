@@ -63,12 +63,13 @@ export default function EditorDataTransferControls({ disabled = false, beforeTra
     <button type="button" className="bcs-data-button" disabled={unavailable} onClick={() => setExportConfirm(true)}>{busy ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}Експортувати дані</button>
     <button type="button" className="bcs-data-button" disabled={unavailable} onClick={() => void readImport()}><Upload size={16} />Імпортувати дані</button>
     {exportConfirm && <EditorDialog title="Експортувати всі дані редактора?" onClose={() => setExportConfirm(false)} onSubmit={(event) => { event.preventDefault(); void exportData(); }} submitLabel="Експортувати">
-      <p>До файла потраплять ОС, підрозділи, позиції, екіпажі, параметри польотів, ПБД та виплати за всі збережені дні й місяці.</p>
+      <p>До файла потраплять ОС, підрозділи, позиції, екіпажі, параметри польотів, ПБД, записи ЖБД, виплати та збережені БР із шаблонами Word.</p>
       <p>JSON не зашифрований і міститиме персональні дані. Зберігайте його у захищеному місці та передавайте лише уповноваженим особам.</p>
     </EditorDialog>}
     {preview && summary && <EditorDialog title="Замінити всі дані редактора?" onClose={() => setPreview(null)} onSubmit={(event) => { event.preventDefault(); void importData(); }} submitLabel="Імпортувати та замінити">
       <p><strong>{summary.unitName || "Підрозділ без назви"}</strong>: військовослужбовців — {summary.people}, блоків — {summary.blocks}, позицій — {summary.positions}.</p>
       <p>Днів ПБД — {summary.pbdDays ?? "немає даних"}; місяців виплат — {summary.paymentMonths ?? "немає даних"}; попередніх окремих екіпажів — {summary.legacyCrews ?? "немає даних"}.</p>
+      <p>Документів БР — {summary.brDocuments ?? "немає даних"}. Записів ЖБД — {summary.journalEntries}.</p>
       <p>Це повна заміна, а не дозавантаження. Розділи, відсутні у файлі, буде очищено. Перед заміною програма збереже резервні копії поточних файлів; якщо заміна не завершиться, початкові дані буде відновлено. Перед імпортом закрийте інші копії Редактора на цьому ПК, щоб вони не зберегли поверх імпорту свої старі зміни.</p>
     </EditorDialog>}
   </>;

@@ -55,7 +55,10 @@ pub fn validate_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(
     Ok(())
 }
 
-fn read_text<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<String, String> {
+pub(crate) fn read_text<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+) -> Result<String, String> {
     let mut entry = archive
         .by_name(name)
         .map_err(|_| format!("XLSX не містить «{name}»."))?;
@@ -64,8 +67,13 @@ fn read_text<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result<
     }
     let mut xml = String::new();
     entry
+        .by_ref()
+        .take(MAX_XML_BYTES + 1)
         .read_to_string(&mut xml)
         .map_err(|_| format!("Не вдалося прочитати «{name}» як XML."))?;
+    if xml.len() as u64 > MAX_XML_BYTES {
+        return Err(format!("Внутрішній файл «{name}» завеликий."));
+    }
     Ok(xml)
 }
 

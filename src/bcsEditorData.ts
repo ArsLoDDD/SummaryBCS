@@ -1,11 +1,13 @@
 import { attendanceHistoryBoundary, restoreAttendancePeriods } from "./attendancePeriods";
 import {
+  ATTACHED_FROM_MAX_LENGTH,
   CREW_STATUSES,
   UAV_TYPES,
   createBlock,
   emptyPerson,
   formatBlockName,
   formatFullName,
+  isValidAttachedFrom,
   normalizeLegacyBlockName,
   normalizedSlots,
   personHasAnyData,
@@ -92,11 +94,16 @@ function normalizedPosition(position: BcsPosition): BcsPosition {
 }
 
 function normalizedPerson(person: Partial<PersonInput> | undefined, blockId: string): PersonInput {
+  if (person?.attachedFrom !== undefined && !isValidAttachedFrom(person.attachedFrom)) {
+    throw new Error("Вкажіть штатний підрозділ одним рядком до " + ATTACHED_FROM_MAX_LENGTH + " символів.");
+  }
+  const attachedFrom = person?.attachedFrom?.trim();
   const attendancePeriods = person?.attendancePeriods !== undefined ? restoreAttendancePeriods(person.attendancePeriods) : undefined;
   const attendanceHistoryFrom = attendanceHistoryBoundary(person?.attendanceHistoryFrom, attendancePeriods ?? []);
   return {
     ...(typeof person?.callsign === "string" ? { callsign: person.callsign } : {}),
     ...(typeof person?.phone === "string" ? { phone: person.phone } : {}),
+    ...(attachedFrom ? { attachedFrom } : {}),
     ...(person?.trainingLocation === "unit" || person?.trainingLocation === "external" ? { trainingLocation: person.trainingLocation } : {}),
     ...(attendancePeriods !== undefined ? { attendancePeriods } : {}),
     ...(attendanceHistoryFrom ? { attendanceHistoryFrom } : {}),

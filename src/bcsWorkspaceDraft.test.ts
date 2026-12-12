@@ -22,6 +22,23 @@ function legacyDraft() {
 }
 
 describe("BCS imported and saved workspace restoration", () => {
+  it("preserves an optional parent unit across saves without changing legacy personnel", () => {
+    const draft = legacyDraft();
+    const person = draft.peopleBySlot["management:0"];
+    const restore = (attachedFrom: unknown) => restoreWorkspaceDraft({
+      ...draft, peopleBySlot: { "management:0": { ...person, attachedFrom } },
+    });
+    expect(restoreWorkspaceDraft(draft)?.data.peopleBySlot["management:0"]).not.toHaveProperty("attachedFrom");
+    expect(restore("   ")?.data.peopleBySlot["management:0"]).not.toHaveProperty("attachedFrom");
+    const loaded = restore("  Відділ А  ")!;
+    expect(loaded.data.peopleBySlot["management:0"].attachedFrom).toBe("Відділ А");
+    expect(restoreWorkspaceDraft(JSON.parse(JSON.stringify(loaded.draft)))).toEqual(loaded);
+    expect(restore("А".repeat(250))?.data.peopleBySlot["management:0"].attachedFrom).toHaveLength(250);
+    for (const bad of ["А".repeat(251), 4, null, [], {}, "А\nБ", "\u0000", "\ud800", "А\u2028Б"]) {
+      expect(restore(bad)).toBeNull();
+    }
+  });
+
   it("repairs a legacy saved BCS binding once and preserves it after date-only navigation and reopen", () => {
     const restored = restoreWorkspaceDraft(legacyDraft())!;
     expect(restored.draft.paymentDataDate).toBe("2026-10-08");

@@ -5,6 +5,7 @@ import { type DragDropEvent, getCurrentWebviewWindow } from "@tauri-apps/api/web
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Download, FilePlus2, GitCompareArrows, LoaderCircle, Minus, Plus, Trash2, Upload, X } from "lucide-react";
 import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
+import { EditorDialog } from "./EditorDialog";
 import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 import { comparisonDropSide, mergeSummaryFilePaths } from "./summaryFiles";
 import {
@@ -97,20 +98,11 @@ function ZoomControl({ value, onChange }: { value: number; onChange: (value: num
   </div>;
 }
 
-function Confirmation({ title, children, action, onConfirm, onCancel }: {
-  title: string; children: ReactNode; action: string; onConfirm: () => void; onCancel: () => void;
+function Confirmation({ title, children, action, onConfirm, onCancel, destructive }: {
+  title: string; children: ReactNode; action: string; onConfirm: () => void; onCancel: () => void; destructive?: boolean;
 }) {
-  const confirmRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { confirmRef.current?.focus(); }, []);
-  return <div className="crew-register-confirm-backdrop" onKeyDown={(event) => {
-    if (event.key === "Escape") { event.preventDefault(); onCancel(); }
-  }}>
-    <section className="crew-register-confirm" role="dialog" aria-modal="true" aria-labelledby="crew-confirm-title">
-      <h3 id="crew-confirm-title">{title}</h3><p>{children}</p>
-      <div className="crew-register-actions"><button className="crew-button" onClick={onCancel}>Скасувати</button>
-        <button className="crew-button primary" ref={confirmRef} onClick={onConfirm}>{action}</button></div>
-    </section>
-  </div>;
+  return <EditorDialog title={title} className="editor-confirm-dialog" submitLabel={action} destructive={destructive}
+    onClose={onCancel} onSubmit={(event) => { event.preventDefault(); onConfirm(); }}><p>{children}</p></EditorDialog>;
 }
 
 function CrewEditor({ active }: { active: boolean }) {
@@ -261,7 +253,7 @@ function CrewEditor({ active }: { active: boolean }) {
     {pendingImport && <Confirmation title="Замінити поточний облік?" action="Імпортувати" onCancel={() => setPendingImport(null)} onConfirm={() => {
       const imported = pendingImport; setPendingImport(null); run(() => applyImport(imported));
     }}>Буде імпортовано екіпажів: {pendingImport.rows.length}. Перед заміною поточна чернетка збережеться в резервній копії.</Confirmation>}
-    {deleteRow && <Confirmation title="Видалити екіпаж?" action="Видалити" onCancel={() => setDeleteRow(null)} onConfirm={() => {
+    {deleteRow && <Confirmation title="Видалити екіпаж?" action="Видалити" destructive onCancel={() => setDeleteRow(null)} onConfirm={() => {
       setDocument((current) => ({ ...current, rows: current.rows.filter((row) => row.id !== deleteRow) }));
       setSelectedId(undefined); setDeleteRow(null);
     }}>Рядок «{document.rows.find((row) => row.id === deleteRow)?.crew || "без назви"}» буде видалено.</Confirmation>}

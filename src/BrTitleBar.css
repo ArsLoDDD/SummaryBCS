@@ -1,0 +1,12 @@
+.br-title-bar { container-type: inline-size; flex: 1; min-width: min(220px, 100%); }
+.br-title-grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: end; gap: 10px; }
+.br-title-grid-auto { grid-template-columns: minmax(0, 2.3fr) minmax(150px, 1fr); }
+.br-title-field { display: grid; min-width: 0; gap: 4px; color: #475467; font-size: 12px; }
+.br-title-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.br-title-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 2px; border: none; border-radius: 3px; background: transparent; color: #2458bc; cursor: pointer; font: inherit; }
+.br-title-toggle:hover:not(:disabled) { text-decoration: underline; }
+.br-title-toggle:disabled { opacity: .55; cursor: not-allowed; }
+.br-title-field input[readonly] { background: #f8fafc; color: #344054; text-overflow: ellipsis; }
+@container (max-width: 470px) {
+  .br-title-grid-auto { grid-template-columns: minmax(0, 1fr); }
+}

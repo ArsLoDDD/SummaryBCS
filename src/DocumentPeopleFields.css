@@ -1,0 +1,44 @@
+.dt-people-fields [hidden] { display: none; }
+.dt-people-fields .dt-people-tools,
+.dt-people-fields .dt-person-actions,
+.dt-people-fields .dt-person-difference {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.dt-people-tools > span, .dt-person-actions strong { margin-right: auto; font-variant-numeric: tabular-nums; }
+.dt-editor .dt-people-fields .dt-people-warning, .dt-editor .dt-person-difference small { color: #874d04; }
+.dt-editor .dt-people-tools button[aria-expanded="true"] { background: #e1ecff; border-color: #92b4ed; }
+.dt-people-tools button[aria-expanded="true"] .lucide-chevron-down { transform: rotate(180deg); }
+.dt-editor .dt-people-tools button.dt-needs-input { color: #874d04; background: #fff9f1; border-color: #eed6b5; }
+.dt-people-fields .dt-chips { max-height: 100px; overflow: auto; overscroll-behavior: contain; }
+.dt-people-fields .dt-chips button { min-width: 0; max-width: 100%; }
+.dt-people-fields .dt-chips button > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dt-people-fields .dt-chips button svg { flex: none; }
+.dt-people-edit { max-height: min(380px, 44dvh); overflow: auto; overscroll-behavior: contain; }
+.dt-person-card {
+  padding: 9px 10px 11px;
+  border: 1px solid #dbe2ec;
+  border-radius: 8px;
+  background: #fff;
+}
+.dt-person-card + .dt-person-card { margin-top: 6px; }
+.dt-editor .dt-person-actions button { justify-content: center; width: 29px; padding: 4px; }
+.dt-editor .dt-person-actions button:last-child { background: #fff; color: #b42318; }
+.dt-person-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+.dt-person-inputs label { display: grid; min-width: 0; gap: 4px; font-size: 12px; color: #475467; }
+.dt-editor .dt-person-inputs input[type="text"] { padding: 6px 8px; font-size: 13px; min-width: 0; }
+.dt-editor .dt-person-inputs input[aria-invalid="true"] { border-color: #dba65b; background: #fffbf4; }
+.dt-person-difference { margin-top: 7px; justify-content: space-between; }
+
+.dt-person-unit { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; }
+.dt-person-unit label { display: inline-flex; align-items: center; gap: 6px; color: #475467; font-size: 12px; }
+.dt-person-unit input[type="checkbox"] { margin: 0; width: 15px; height: 15px; min-height: 0; accent-color: #2054c7; }
+.dt-person-unit input[type="text"] { flex: 1 1 180px; }

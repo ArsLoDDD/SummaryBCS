@@ -109,6 +109,9 @@ export default function CustomSelect<T extends string>({
   function onKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
     if (disabled) return;
     if (event.key === "Escape") {
+      if (!open) return;
+      event.preventDefault();
+      event.stopPropagation();
       setOpen(false);
       return;
     }
