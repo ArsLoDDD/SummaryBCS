@@ -146,6 +146,178 @@ fn summary_authorized_counts_are_recovered_only_from_consistent_direct_analytics
     assert!(parse_file(&summary).unwrap().unit_authorized.is_empty());
 }
 
+fn staffing_request(dir: &Path, output: &Path) -> serde_json::Value {
+    let paths = [dir.join("a.xlsx"), dir.join("b.xlsx")];
+    department_fixture(&paths[0], "А", "Відділення А");
+    department_fixture(&paths[1], "Б", "Відділення Б");
+    let preview = preview_files(&paths).unwrap();
+    json!({
+        "paths": paths,
+        "unitOrder": preview.units.iter().map(|unit| &unit.id).collect::<Vec<_>>(),
+        "outputPath": output,
+        "battalionName": "ТЕСТОВИЙ БАТАЛЬЙОН"
+    })
+}
+
+fn replace_fixture_name(xml: &mut String, row: usize, name: &str) {
+    let start = xml.find(&format!("<c r=\"M{row}\"")).unwrap();
+    let end = start + xml[start..].find("</c>").unwrap() + 4;
+    xml.replace_range(start..end, &text_cell(12, row, name, 0));
+}
+
+#[test]
+fn summary_detects_duplicate_names_on_preview_and_export_without_altering_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("summary.xlsx");
+    let mut request = staffing_request(dir.path(), &output);
+    let paths = [dir.path().join("a.xlsx"), dir.path().join("b.xlsx")];
+    for (file, row, name) in [
+        (&paths[0], 7, "ТЕСТ-ІМ’Я Іван"),
+        (&paths[1], 9, "тест‑ім'я\u{a0}  іван"),
+    ] {
+        rewrite(file, "xl/worksheets/sheet1.xml", |mut xml| {
+            // The row number in the error must account for physical gaps.
+            if row == 9 {
+                for column in b'A'..=b'P' {
+                    remove_cell(&mut xml, &format!("{}8", column as char));
+                }
+            }
+            replace_fixture_name(&mut xml, row, name);
+            xml
+        });
+    }
+    let error = preview_files(&paths).unwrap_err();
+    assert!(error.contains("Однакове ПІБ"), "{error}");
+    assert!(error.contains("«А», рядок №7"), "{error}");
+    assert!(error.contains("«Б», рядок №9"), "{error}");
+    assert!(!error.contains("ІМ’Я"));
+
+    let history = snapshot_comparison_paths(
+        paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+    )
+    .unwrap();
+    assert_eq!(
+        comparison_snapshot_info(&history).unwrap().personnel_count,
+        7
+    );
+    assert!(!serde_json::to_string(&history)
+        .unwrap()
+        .contains("source_row"));
+    request["unitOrder"] = json!(history
+        .units
+        .iter()
+        .map(|unit| &unit.id)
+        .collect::<Vec<_>>());
+    fs::write(&output, b"existing workbook").unwrap();
+    for continuous in [true, false] {
+        request["continuous"] = json!(continuous);
+        assert_eq!(
+            export_request(serde_json::from_value(request.clone()).unwrap()).unwrap_err(),
+            error
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"existing workbook");
+    }
+}
+
+#[test]
+fn summary_ignores_vacancies_but_detects_repeated_names_inside_one_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [dir.path().join("a.xlsx"), dir.path().join("b.xlsx")];
+    for (path, unit) in paths.iter().zip(["А", "Б"]) {
+        department_fixture(path, unit, "Відділення");
+        rewrite(path, "xl/worksheets/sheet1.xml", |mut xml| {
+            remove_cell(&mut xml, "M8");
+            xml
+        });
+    }
+    assert_eq!(preview_files(&paths).unwrap().total_personnel, 6);
+    rewrite(&paths[0], "xl/worksheets/sheet1.xml", |mut xml| {
+        for row in [7, 9] {
+            replace_fixture_name(&mut xml, row, "ТЕСТ Іван");
+        }
+        xml
+    });
+    let error = preview_files(&paths).unwrap_err();
+    assert!(error.contains("«А», рядок №7 та «А», рядок №9"), "{error}");
+}
+
+#[test]
+fn summary_staffing_override_preserves_individual_counts_and_comparison_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("summary.xlsx");
+    let request = staffing_request(dir.path(), &output);
+    let expected = BTreeMap::from([("а".into(), 20), ("б".into(), 20)]);
+    let read_snapshot =
+        || snapshot_comparison_paths(vec![output.to_string_lossy().into_owned()]).unwrap();
+    for continuous in [false, true] {
+        let mut request = request.clone();
+        request["continuous"] = json!(continuous);
+        export_request(serde_json::from_value(request.clone()).unwrap()).unwrap();
+        let before = read_snapshot();
+        assert_eq!(before.units[0].authorized_strength, 40);
+        assert_eq!(before.units[0].unit_authorized, expected);
+
+        request["authorizedStrength"] = json!(47);
+        export_request(serde_json::from_value(request).unwrap()).unwrap();
+        let sheet = part(&output, "xl/worksheets/sheet1.xml");
+        assert_eq!(total(&sheet, "По штату"), 47);
+        assert_eq!(total(&sheet, "По списку"), 6);
+        {
+            let mut archive = ZipArchive::new(File::open(&output).unwrap()).unwrap();
+            let rows = xlsx::read_sheet(&mut archive, "Аналітика").unwrap();
+            let summary = rows.iter().find(|row| row.number == 3).unwrap();
+            for (index, value) in [(1, "47"), (3, "40")] {
+                assert_eq!(cell(summary, index).value, value);
+                assert!(!cell(summary, index).has_formula);
+            }
+        }
+        // Re-open the exported document as the following day's saved comparison.
+        rewrite(&output, "xl/worksheets/sheet1.xml", |xml| {
+            xml.replacen("08.10.2026", "09.10.2026", 1)
+        });
+        let encoded = serde_json::to_vec(&read_snapshot()).unwrap();
+        let after: BcsComparisonSnapshot = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(comparison_snapshot_info(&after).unwrap().unit_count, 2);
+        assert_eq!(after.units[0].unit_authorized, expected);
+        let report = compare_comparison_snapshots(&before, &after).unwrap();
+        let metric = report
+            .headline
+            .iter()
+            .find(|row| row.label == "По штату")
+            .unwrap();
+        assert_eq!((metric.before, metric.after, metric.delta), (40, 47, 7));
+        assert!(report.unit_changes.is_empty());
+
+        let mut inconsistent = after.clone();
+        inconsistent.units[0].unit_authorized.insert("а".into(), 21);
+        assert!(comparison_snapshot_info(&inconsistent).is_err());
+        rewrite(&output, "xl/worksheets/sheet2.xml", |xml| {
+            xml.replacen(&number_cell(1, 6, 20, 180), &number_cell(1, 6, 21, 180), 1)
+        });
+        let corrupted = parse_file(&output).unwrap();
+        assert_eq!(corrupted.authorized_strength, 47);
+        assert!(corrupted.unit_authorized.is_empty());
+    }
+}
+
+#[test]
+fn summary_nonpositive_staffing_override_never_replaces_the_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("summary.xlsx");
+    let mut request = staffing_request(dir.path(), &output);
+    fs::write(&output, b"existing workbook").unwrap();
+    for invalid in [0, -1] {
+        request["authorizedStrength"] = json!(invalid);
+        if let Ok(parsed) = serde_json::from_value(request.clone()) {
+            assert!(export_request(parsed).is_err());
+        }
+        assert_eq!(fs::read(&output).unwrap(), b"existing workbook");
+    }
+}
+
 #[test]
 fn an_internal_blank_service_row_does_not_hide_people_after_it() {
     let dir = tempfile::tempdir().unwrap();

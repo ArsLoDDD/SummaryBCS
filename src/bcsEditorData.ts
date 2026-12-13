@@ -1,3 +1,4 @@
+import { nameConflict } from "./rosterIdentity";
 import { attendanceHistoryBoundary, restoreAttendancePeriods } from "./attendancePeriods";
 import {
   ATTACHED_FROM_MAX_LENGTH,
@@ -94,10 +95,14 @@ function normalizedPosition(position: BcsPosition): BcsPosition {
 }
 
 function normalizedPerson(person: Partial<PersonInput> | undefined, blockId: string): PersonInput {
-  if (person?.attachedFrom !== undefined && !isValidAttachedFrom(person.attachedFrom)) {
-    throw new Error("Вкажіть штатний підрозділ одним рядком до " + ATTACHED_FROM_MAX_LENGTH + " символів.");
+  const origin = person?.attachedFrom;
+  if (typeof origin === "string" && origin.length > ATTACHED_FROM_MAX_LENGTH) {
+    throw new Error(`Поле «Звідки прикомандировано» задовге (введено ${origin.length}, максимум ${ATTACHED_FROM_MAX_LENGTH} символів).`);
   }
-  const attachedFrom = person?.attachedFrom?.trim();
+  if (origin !== undefined && !isValidAttachedFrom(origin)) {
+    throw new Error("Заповніть поле «Звідки прикомандировано» одним рядком без службових символів.");
+  }
+  const attachedFrom = origin?.trim();
   const attendancePeriods = person?.attendancePeriods !== undefined ? restoreAttendancePeriods(person.attendancePeriods) : undefined;
   const attendanceHistoryFrom = attendanceHistoryBoundary(person?.attendanceHistoryFrom, attendancePeriods ?? []);
   return {
@@ -165,24 +170,38 @@ export function normalizeEditorData(
     ? rawLinks as Record<string, unknown>
     : {};
   const positionByBlock: Record<string, string> = {};
-  const normalizedPeople = { ...peopleBySlot };
-  const normalizedBlocks = blocks.map((block) => {
-    let slots = Math.max(1, normalizedSlots(block.slots));
-    // Older versions could leave populated tail rows hidden after reducing a block.
-    for (const [key, person] of Object.entries(peopleBySlot)) {
-      if (!key.startsWith(`${block.id}:`)) continue;
-      const suffix = key.slice(block.id.length + 1);
-      if (!/^\d+$/u.test(suffix)) continue;
-      const index = Number(suffix);
-      if (!Number.isSafeInteger(index)) continue;
-      const normalized = normalizedPerson(person, block.id);
-      normalizedPeople[key] = normalized;
-      if (personHasAnyData(normalized)) slots = Math.max(slots, index + 1);
+  // Keep the first match, as in the previous legacy lookup, even for duplicate names.
+  const byTuple = new Map<string, BcsPosition>();
+  for (const position of positions) {
+    const key = positionTuple(position);
+    if (!byTuple.has(key)) byTuple.set(key, position);
+  }
+  // Read the roster once. A block ID itself can contain colons. A corrupt
+  // index must not expand a sparse draft into millions of rendered rows.
+  const slotsById = new Map(blocks.map((block) => [block.id, Math.max(1, normalizedSlots(block.slots))]));
+  const normalizedPeople: Record<string, PersonInput> = {};
+  const orphanPeople: PersonInput[] = [];
+  for (const [key, person] of Object.entries(peopleBySlot)) {
+    const separator = key.lastIndexOf(":");
+    const blockId = key.slice(0, separator);
+    const slots = slotsById.get(blockId);
+    const suffix = key.slice(separator + 1);
+    const index = Number(suffix);
+    if (slots === undefined || separator < 0 || !/^(?:0|[1-9]\d{0,3})$/u.test(suffix) || index >= 2_000) {
+      const orphan = normalizedPerson(person, "");
+      if (personHasAnyData(orphan)) orphanPeople.push(orphan);
+      continue;
     }
+    const normalized = normalizedPerson(person, blockId);
+    normalizedPeople[key] = normalized;
+    // Older versions could leave populated tail rows hidden after reducing a block.
+    if (index >= slots && personHasAnyData(normalized)) slotsById.set(blockId, index + 1);
+  }
+  const normalizedBlocks = blocks.map((block) => {
     const next = {
       ...block,
       name: normalizeLegacyBlockName(block.kind, block.name),
-      slots,
+      slots: slotsById.get(block.id)!,
       positionName: uppercase(block.positionName),
       bro: uppercase(block.bro),
       workSector: uppercase(block.workSector),
@@ -195,40 +214,32 @@ export function normalizeEditorData(
     const legacyPosition = positionForBlock(next);
     if (!hasPositionData(legacyPosition)) return next;
     const tuple = positionTuple(legacyPosition);
-    let position = positions.find((item) => positionTuple(item) === tuple);
+    let position = byTuple.get(tuple);
     if (!position) {
       const created = createEditorPosition();
       let id = `position-legacy-${block.id}`;
       while (usedIds.has(id)) id = created.id + `-${nextPositionNumber++}`;
       position = { id, ...legacyPosition };
       positions.push(position);
+      byTuple.set(tuple, position);
       usedIds.add(id);
     }
     positionByBlock[block.id] = position.id;
     return next;
   });
-  const blockIds = new Set(normalizedBlocks.map((block) => block.id));
-  const orphanPeople = Object.entries(normalizedPeople).filter(([key]) => {
-    const separator = key.lastIndexOf(":");
-    const suffix = key.slice(separator + 1);
-    return separator < 0 || !/^\d+$/u.test(suffix) || !Number.isSafeInteger(Number(suffix))
-      || !blockIds.has(key.slice(0, separator));
-  });
-  for (const [key, rawPerson] of orphanPeople) {
-    delete normalizedPeople[key];
-    const person = normalizedPerson(rawPerson, "");
-    if (!personHasAnyData(person)) continue;
-    let unassignedIndex = normalizedBlocks.findIndex((block) => block.kind === "unassigned");
-    if (unassignedIndex < 0) {
-      normalizedBlocks.push(createBlock("unassigned"));
-      unassignedIndex = normalizedBlocks.length - 1;
-    }
-    const unassigned = normalizedBlocks[unassignedIndex];
-    let index = 0;
-    while (index < unassigned.slots
+  let unassigned = normalizedBlocks.find((block) => block.kind === "unassigned");
+  let index = 0;
+  for (const person of orphanPeople) {
+    while (unassigned && index < unassigned.slots
       && personHasAnyData(normalizedPeople[personKey(unassigned.id, index)] ?? emptyPerson(unassigned.id))) index++;
+    if (!unassigned || index >= 2_000) {
+      unassigned = createBlock("unassigned");
+      normalizedBlocks.push(unassigned);
+      index = 0;
+    }
     normalizedPeople[personKey(unassigned.id, index)] = { ...person, blockId: unassigned.id };
-    if (index >= unassigned.slots) normalizedBlocks[unassignedIndex] = { ...unassigned, slots: index + 1 };
+    index++;
+    unassigned.slots = Math.max(unassigned.slots, index);
   }
   return projectPositions({ blocks: sortBlocksByBcsOrder(normalizedBlocks), peopleBySlot: normalizedPeople, positions, positionByBlock });
 }
@@ -254,7 +265,7 @@ function requireSlotCapacity(data: BcsEditorData, blockId: string, slots: number
 }
 
 function peopleWithoutBlock(data: BcsEditorData, blockId: string): Record<string, PersonInput> {
-  return Object.fromEntries(Object.entries(data.peopleBySlot).filter(([key]) => !key.startsWith(`${blockId}:`)));
+  return Object.fromEntries(Object.entries(data.peopleBySlot).filter(([key]) => key.slice(0, key.lastIndexOf(":")) !== blockId));
 }
 
 export function editorPersonnelRows(data: BcsEditorData): EditorPersonnelRow[] {
@@ -266,11 +277,12 @@ export function editorPersonnelRows(data: BcsEditorData): EditorPersonnelRow[] {
 
 export function updateEditorBlock(data: BcsEditorData, id: string, patch: Partial<StructureBlock>): BcsEditorData {
   const block = requireBlock(data, id);
+  if (patch.kind === "unassigned" && block.kind !== "unassigned") throw new Error("Виберіть чинний тип підрозділу.");
   const slots = patch.slots ?? block.slots;
   if (patch.slots !== undefined) requireSlotCapacity(data, id, slots);
   if (slots < block.slots) {
     const populatedTail = Object.entries(data.peopleBySlot).some(([key, person]) => {
-      if (!key.startsWith(`${id}:`)) return false;
+      if (key.slice(0, key.lastIndexOf(":")) !== id) return false;
       const index = Number(key.slice(id.length + 1));
       return Number.isInteger(index) && index >= slots && personHasAnyData(person);
     });
@@ -300,7 +312,7 @@ export function updateEditorBlock(data: BcsEditorData, id: string, patch: Partia
   let next: BcsEditorData = { ...data, blocks: nextBlock.kind === block.kind ? blocks : sortBlocksByBcsOrder(blocks) };
   if (slots < block.slots) {
     next = { ...next, peopleBySlot: Object.fromEntries(Object.entries(data.peopleBySlot).filter(([key]) => {
-      if (!key.startsWith(`${id}:`)) return true;
+      if (key.slice(0, key.lastIndexOf(":")) !== id) return true;
       return Number(key.slice(id.length + 1)) < slots;
     })) };
   }
@@ -368,17 +380,27 @@ export function updateEditorPerson(
   const block = requireBlock(data, blockId);
   requirePersonIndex(block, index);
   const key = personKey(blockId, index);
-  return {
-    ...data,
-    peopleBySlot: { ...data.peopleBySlot, [key]: normalizedPerson({ ...data.peopleBySlot[key], ...patch }, blockId) },
-  };
+  const person = normalizedPerson({ ...data.peopleBySlot[key], ...patch }, blockId);
+  if (block.kind === "unassigned" && !data.peopleBySlot[key]) throw new Error("Виберіть підрозділ для зарахування.");
+  if (patch.fullName !== undefined) {
+    const error = nameConflict(data, key, person.fullName);
+    if (error) throw new Error(error);
+  }
+  return { ...data, peopleBySlot: { ...data.peopleBySlot, [key]: person } };
+}
+
+function firstVacancy(data: BcsEditorData, block: StructureBlock): number {
+  for (let index = 0; index < normalizedSlots(block.slots); index++) {
+    const person = data.peopleBySlot[personKey(block.id, index)];
+    if (!person || !personHasAnyData(person)) return index;
+  }
+  return normalizedSlots(block.slots);
 }
 
 export function addEditorPerson(data: BcsEditorData, blockId: string): BcsEditorData {
   const block = requireBlock(data, blockId);
-  for (let index = 0; index < normalizedSlots(block.slots); index++) {
-    if (!personHasAnyData(data.peopleBySlot[personKey(blockId, index)] ?? emptyPerson(blockId))) return data;
-  }
+  if (block.kind === "unassigned") throw new Error("Виберіть підрозділ для зарахування.");
+  if (firstVacancy(data, block) < block.slots) return data;
   requireSlotCapacity(data, blockId, block.slots + 1);
   return { ...data, blocks: data.blocks.map((item) => item.id === blockId ? { ...item, slots: item.slots + 1 } : item) };
 }
@@ -408,9 +430,8 @@ export function moveEditorPerson(data: BcsEditorData, sourceBlockId: string, sou
   if (sourceBlockId === targetBlockId) return data;
   const person = data.peopleBySlot[personKey(sourceBlockId, sourceIndex)] ?? emptyPerson(sourceBlockId);
   if (!personHasAnyData(person)) throw new Error("Спочатку заповніть дані військовослужбовця.");
-  let targetIndex = 0;
-  while (targetIndex < normalizedSlots(targetBlock.slots)
-    && personHasAnyData(data.peopleBySlot[personKey(targetBlockId, targetIndex)] ?? emptyPerson(targetBlockId))) targetIndex++;
+  if (targetBlock.kind === "unassigned") throw new Error("Виберіть підрозділ для переведення.");
+  const targetIndex = firstVacancy(data, targetBlock);
   if (targetIndex >= 2_000) throw new Error("У цільовому підрозділі вже є 2 000 місць. Спочатку звільніть місце.");
   const next = removeEditorPerson(data, sourceBlockId, sourceIndex);
   requireSlotCapacity(next, targetBlockId, Math.max(targetBlock.slots, targetIndex + 1));
@@ -423,8 +444,37 @@ export function moveEditorPerson(data: BcsEditorData, sourceBlockId: string, sou
   };
 }
 
+/** Personnel changes always require a real destination. Recovery-only groups are read-only. */
+export function assignEditorPerson(
+  data: BcsEditorData,
+  source: { blockId: string; index: number } | null,
+  blockId: string,
+  person: PersonInput,
+): BcsEditorData {
+  if (!personHasAnyData(person)) throw new Error("Вкажіть дані людини. Щоб видалити картку, скористайтеся дією «Виключити».");
+  const block = requireBlock(data, blockId);
+  if (block.kind === "unassigned") throw new Error("Виберіть підрозділ для зарахування.");
+  if (source) {
+    const updated = updateEditorPerson(data, source.blockId, source.index, person);
+    return moveEditorPerson(updated, source.blockId, source.index, blockId);
+  }
+  const index = firstVacancy(data, block);
+  return updateEditorPerson(addEditorPerson(data, blockId), blockId, index, person);
+}
+
+/** Erase exactly this record, leaving the structure and all other slots intact. */
+export function clearEditorSlot(data: BcsEditorData, blockId: string, index: number): BcsEditorData {
+  requirePersonIndex(requireBlock(data, blockId), index);
+  const peopleBySlot = { ...data.peopleBySlot };
+  delete peopleBySlot[personKey(blockId, index)];
+  return { ...data, peopleBySlot };
+}
+
 /** The caller confirms deletion and guards required management blocks. */
 export function removeEditorBlock(data: BcsEditorData, id: string): BcsEditorData {
+  if (Object.values(data.peopleBySlot).some((person) => person.blockId === id && personHasAnyData(person))) {
+    throw new Error("Спочатку переведіть або виключіть усіх людей із цього підрозділу.");
+  }
   const positionByBlock = { ...data.positionByBlock };
   delete positionByBlock[id];
   return {

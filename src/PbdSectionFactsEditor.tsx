@@ -51,7 +51,7 @@ export default function PbdSectionFactsEditor({ section, day, uavTypes, disabled
     <section className="pbd-fact-group"><h4>3.3. Дії свого підрозділу</h4><LegacyText day={day} block="assault_actions" active={Boolean(facts.active.assault_actions)} />
       <label className="pbd-field"><span>Штурмові дії підрозділу</span><CustomSelect portal ariaLabel="Штурмові дії підрозділу" value={facts.ownAssault.state} options={STATE_OPTIONS} disabled={disabled} onChange={(state) => update("assault_actions", { ownAssault: { ...facts.ownAssault, state } })} /></label>
       {facts.ownAssault.state === "yes" && <label className="pbd-field"><span>Опис дій свого підрозділу</span><textarea rows={3} aria-label="Опис дій свого підрозділу" value={facts.ownAssault.text} disabled={disabled} onChange={(event) => update("assault_actions", { ownAssault: { ...facts.ownAssault, text: event.target.value } })} /></label>}
-      <p className="pbd-snapshot-help">Детальний опис по смугах, позиціях, БпАК, складу екіпажів і чергуваннях КСП формується з конструктора. Повторно вводити ці відомості не потрібно.</p>
+      <p className="pbd-snapshot-help">У картці екіпажу позначте учасників та відкрийте «Періоди участі» під кожним ПІБ. Повторно вводити ці дані в текст не потрібно.</p>
     </section>
   </div>;
 }

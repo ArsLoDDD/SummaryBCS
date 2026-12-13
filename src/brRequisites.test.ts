@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_BATTALION_HEADING } from "./bcsSettings";
+import { LEGACY_BATTALION_HEADING } from "./bcsSettings";
 import { buildBrParagraphEdits, createBrDocument, createBrWorkspace, duplicateBrDocument, restoreBrWorkspace, serializeBrWorkspace, type ImportedManualDocument } from "./brModel";
 import { applyBrAdministrativeDefaults, brAdministrativeDefaults, createNewBrDraft, type BrAdministrativeSource } from "./brRequisites";
 
@@ -32,14 +32,14 @@ describe("administrative BR snapshots", () => {
     expect(original).toEqual(before);
   });
   it("does not promote the old sample heading to a configured unit or fill missing settings", () => {
-    const defaults = brAdministrativeDefaults({ unitName: " ", battalionHeading: DEFAULT_BATTALION_HEADING, documentRequisites: { signerRank: " " } }, now);
+    const defaults = brAdministrativeDefaults({ unitName: " ", battalionHeading: LEGACY_BATTALION_HEADING, documentRequisites: { signerRank: " " } }, now);
     expect(defaults).not.toHaveProperty("{{Старший підрозділ}}");
     expect(defaults).not.toHaveProperty("КОРОТКА_НАЗВА_ПІДРОЗДІЛУ");
     expect(defaults).not.toHaveProperty("{{Звання підписанта}}");
     expect(brAdministrativeDefaults({ battalionHeading: "Дійсне налаштоване значення", battalionHeadingConfigured: true }, now)["{{Старший підрозділ}}"])
       .toBe("Дійсне налаштоване значення");
-    expect(brAdministrativeDefaults({ battalionHeading: DEFAULT_BATTALION_HEADING, battalionHeadingConfigured: true }, now)["{{Старший підрозділ}}"])
-      .toBe(DEFAULT_BATTALION_HEADING);
+    expect(brAdministrativeDefaults({ battalionHeading: LEGACY_BATTALION_HEADING, battalionHeadingConfigured: true }, now)["{{Старший підрозділ}}"])
+      .toBe(LEGACY_BATTALION_HEADING);
   });
   it("keeps existing manual values including an intentional empty value when defaults are applied", () => {
     const document = createBrDocument(imported(), now);

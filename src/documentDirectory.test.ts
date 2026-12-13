@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEditorPosition, type BcsEditorData } from "./bcsEditorData";
-import { documentDirectory, groupDisplay, positionFields } from "./documentDirectory";
+import { crewStrips, documentDirectory, groupDisplay, positionFields } from "./documentDirectory";
 import { fillDocumentText, missingFields, restoreDocumentFill } from "./documentTextFields";
 import { createBlock, emptyPerson, personKey } from "./structure";
 
@@ -31,6 +31,23 @@ function example(): BcsEditorData {
 }
 
 describe("document directory", () => {
+  it("offers distinct crew strips from the linked record or crew, without collecting unrelated rows", () => {
+    const data = example();
+    data.positions[0].workSector = " Відділ   2 ";
+    data.positions[1].workSector = "Інше";
+    data.blocks[0].workSector = "Застаріла назва";
+    data.blocks[1].workSector = "Служба";
+    data.blocks[2].workSector = "ВІДДІЛ 2";
+    data.blocks[3].workSector = "Відділ 10";
+    const before = structuredClone(data);
+    const { rows, byCrew } = crewStrips(data);
+    expect(rows.map(({ name }) => name)).toEqual(["Відділ 2", "Відділ 10"]);
+    expect(byCrew.get("a")).toBe("Відділ 2");
+    expect(byCrew.get("b")).toBeUndefined();
+    expect(byCrew.get("c")).toBe("ВІДДІЛ 2");
+    expect(data).toEqual(before);
+    expect(crewStrips().rows).toEqual([]);
+  });
   it("handles unavailable or empty data", () => {
     const empty = { crews: [], positions: [], people: [] };
     expect(documentDirectory()).toEqual(empty);

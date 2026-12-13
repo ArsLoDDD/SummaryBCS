@@ -1,3 +1,4 @@
+import { wordPreviews } from "./wordPreviewQueue";
 import { archiveDocument } from "./editorArchive";
 import { hasReportContent } from "./documentArchive";
 import { editReportFragments } from "./reportFragments";
@@ -22,9 +23,9 @@ import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
 import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 import {
   PBD_TEXT_LIMIT, PBD_PARAMETER_FIELDS, PBD_SECTIONS, buildPbdDocument, createPbdEvent, createPbdShelling,
-  createPbdWorkspace, initialPbdDate, openPbdDate, pbdDisplayDate, pbdDocumentText,
+  createPbdWorkspace, fillEmptyPbdCounts, initialPbdDate, openPbdDate, pbdDisplayDate, pbdDocumentText,
   pbdExportIssues, pbdFileName, pbdParticipants, pbdPeriod, restorePbdWorkspace,
-  updatePbdDay, validatePbdDraftPayload, type PbdDay, type PbdEvent, type PbdField,
+  setPbdCountDefaults, updatePbdDay, validatePbdDraftPayload, withPbdCountDefaults, type PbdDay, type PbdEvent, type PbdField,
   type PbdParticipant, type PbdWorkspaceState,
 } from "./pbdModel";
 import "./pbd.css";
@@ -56,7 +57,9 @@ export function PbdFields({ fields, values, disabled, onChange }: {
   return <div className="pbd-field-grid">{fields.map((field) => <label className={field.multiline ? "pbd-field pbd-field-wide" : "pbd-field"} key={field.key}>
     <span>{field.label}{field.required && <span className="pbd-required" aria-label="обов’язково"> *</span>}</span>
     {field.multiline ? <textarea aria-label={field.label} rows={3} value={values[field.key] ?? ""} disabled={disabled} onChange={(event) => onChange(field.key, event.target.value)} />
-      : <input aria-label={field.label} inputMode={field.numeric ? "numeric" : undefined} value={values[field.key] ?? ""} disabled={disabled} onChange={(event) => onChange(field.key, event.target.value)} />}
+      : <input aria-label={field.label} inputMode={field.numeric ? "numeric" : undefined} value={values[field.key] ?? ""} disabled={disabled}
+          onFocus={(event) => { if (field.numeric && event.currentTarget.value === "0") event.currentTarget.select(); }}
+          onChange={(event) => onChange(field.key, event.target.value)} />}
   </label>)}</div>;
 }
 
@@ -103,6 +106,7 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const [exporting, setExporting] = useState(false);
   const previewRef = useRef<HTMLDivElement>(null);
+  const crewsRef = useRef<HTMLDetailsElement>(null);
   const previewViewportRef = useRef<HTMLDivElement>(null);
   const readPromise = useRef<Promise<PbdWorkspaceState> | null>(null);
   const exportPromise = useRef<Promise<void> | null>(null);
@@ -121,7 +125,8 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   const payload = useMemo(() => JSON.stringify(workspace), [workspace]);
   const latestPayload = useRef(payload);
   latestPayload.current = payload;
-  const day = workspace.days[workspace.selectedDate];
+  const storedDay = workspace.days[workspace.selectedDate];
+  const day = useMemo(() => withPbdCountDefaults(storedDay), [storedDay]);
   const builtDocument = useMemo(() => buildPbdDocument(day), [day]);
   const issues = useMemo(() => pbdExportIssues(day), [day]);
   const archivedDays = useRef<Record<string, PbdDay>>({});
@@ -240,12 +245,19 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
 
   useEffect(() => {
     const generation = ++previewGeneration.current;
-    if (!native || !ready || loadBlocked || !active || !previewRef.current) return;
+    if (!native || !ready || loadBlocked || !active || !previewRef.current) {
+      if (!active) previewRef.current?.replaceChildren();
+      setPreviewBusy(false);
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(() => {
       setPreviewBusy(true);
       setPreviewError("");
-      void invoke<number[]>("pbd_render_document", { document: builtDocument }).then(async (bytes) => {
+      void wordPreviews.enqueue(async () => {
+        if (cancelled || generation !== previewGeneration.current) return;
+        const bytes = await invoke<number[]>("pbd_render_document", { document: builtDocument });
+        if (cancelled || generation !== previewGeneration.current) return;
         const { renderAsync } = await import("docx-preview");
         if (cancelled || generation !== previewGeneration.current) return;
         const staging = document.createElement("div");
@@ -269,6 +281,13 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   function changeDay(update: (current: PbdDay) => PbdDay) {
     if (disabled) return;
     setWorkspace((current) => updatePbdDay(current, update));
+  }
+  function showCrewRecords() {
+    const section = crewsRef.current;
+    if (!section) return;
+    section.open = true;
+    section.querySelector("summary")?.focus({ preventScroll: true });
+    section.scrollIntoView({ block: "start" });
   }
   const changeValue = (key: string, value: string) => changeDay((current) => ({ ...current, values: { ...current.values, [key]: value } }));
   const changeEvent = (id: string, patch: Partial<PbdEvent>) => changeDay((current) => ({ ...current, events: current.events.map((event) => event.id === id ? { ...event, ...patch } : event) }));
@@ -351,7 +370,7 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
     <div className={`pbd-layout pbd-show-${narrowView}`}>
       <aside className="pbd-controls" aria-label="Заповнення донесення">
         {issues.length > 0 && <details className="pbd-validation"><summary>Перед експортом потрібно заповнити · {issues.length}</summary><ul>{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul></details>}
-        <PbdStructuredEditor key={day.date} day={day} data={source?.ready && !source.blocked ? source.data : null} source={source} onOpenData={onOpenData} participants={participants} disabled={disabled} onChange={(structured) => changeDay((current) => ({ ...current, structured }))} onValue={changeValue} />
+        <PbdStructuredEditor key={day.date} day={day} crewsRef={crewsRef} data={source?.ready && !source.blocked ? source.data : null} source={source} onOpenData={onOpenData} participants={participants} disabled={disabled} onChange={(structured) => changeDay((current) => ({ ...current, structured }))} onValue={changeValue} />
         <section className="pbd-section pbd-events"><header><div><h3>Події за звітний період</h3><small>До документа входять тільки позначені події.</small></div><button type="button" className="crew-button" disabled={disabled || eventLimitReached} onClick={() => addEvent(createPbdEvent(day.date))}><Plus size={16} />Подія</button></header>
           {eventLimitReached && <p role="status" className="pbd-empty">У донесенні вже 1000 подій. Щоб додати нову, звільніть місце.</p>}
           {day.events.map((event, index) => <article id={"pbd-event-" + event.id} className={`pbd-event ${!event.included ? "is-excluded" : ""}`} key={event.id}><header><label className="pbd-check"><input type="checkbox" aria-label={`Включити подію ${index + 1} у ПБД`} checked={event.included} disabled={disabled} onChange={(input) => changeEvent(event.id, { included: input.target.checked })} /><strong>Подія {index + 1}</strong></label><button type="button" className="pbd-icon-danger" aria-label={`Видалити подію ${index + 1}`} disabled={disabled} onClick={() => event.text.trim() || event.participants.length ? setDeleteEventId(event.id) : removeEvent(event.id)}><Trash2 size={16} /></button></header>
@@ -367,10 +386,24 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
           {!day.events.length && <p className="pbd-empty">Події ще не додані. Додайте подію та за потреби оберіть залучених людей.</p>}
         </section>
         <details className="pbd-section"><summary>Таблиця обстрілів · {day.shellings.length}</summary><div className="pbd-section-content"><button type="button" className="crew-button" disabled={disabled} onClick={() => changeDay((current) => ({ ...current, shellings: [...current.shellings, createPbdShelling()] }))}><Plus size={15} />Додати обстріл</button>{day.shellings.map((row, index) => <article className="pbd-shelling" key={row.id}><header><strong>Обстріл {index + 1}</strong><button type="button" className="pbd-icon-danger" aria-label={`Видалити обстріл ${index + 1}`} disabled={disabled} onClick={() => changeDay((current) => ({ ...current, shellings: current.shellings.filter((item) => item.id !== row.id) }))}><Trash2 size={16} /></button></header>{([['time','Час'],['shellingType','Тип обстрілу'],['target','Об’єкт / населений пункт'],['direction','Напрямок та характер'],['response','Вжиті заходи / втрати']] as const).map(([key,label]) => <label className="pbd-field" key={key}><span>{label}</span><input type={key === "time" ? "time" : "text"} aria-label={`${label}, обстріл ${index + 1}`} value={row[key]} disabled={disabled} onChange={(input) => changeDay((current) => ({ ...current, shellings: current.shellings.map((item) => item.id === row.id ? { ...item, [key]: input.target.value } : item) }))} /></label>)}</article>)}</div></details>
-        {PBD_SECTIONS.map((section) => <details className="pbd-section" key={section.id}><summary>{section.title}</summary><div className="pbd-section-content">
-          {(section.id === "situation" || section.id === "actions") && <PbdSectionFactsEditor section={section.id} day={day} uavTypes={uavTypes} disabled={disabled} onChange={(facts) => changeDay((current) => ({ ...current, facts }))} />}
-          <PbdFields fields={section.fields.filter((field) => !PBD_STRUCTURED_BLOCKS.some((key) => key === field.key) && !pbdFactFieldIsControlled(field.key))} values={day.values} disabled={disabled} onChange={changeValue} />
-        </div></details>)}
+        {PBD_SECTIONS.map((section) => {
+          const counts = section.fields.filter((field) => field.numeric);
+          const empty = counts.filter(({ key }) => !day.values[key]?.trim()).length;
+          return <details className="pbd-section" key={section.id}><summary>{section.title}</summary><div className="pbd-section-content">
+            {counts.length > 0 && <div className="pbd-count-actions">
+              <button type="button" className="crew-button" aria-label={"Заповнити порожні нулями · " + section.title}
+                disabled={disabled || !empty} onClick={() => changeDay((current) => fillEmptyPbdCounts(current, section))}>
+                Заповнити порожні нулями
+              </button>
+              <span role="status">Заповнено {counts.length - empty} із {counts.length}</span>
+            </div>}
+            {(section.id === "situation" || section.id === "actions") && <PbdSectionFactsEditor section={section.id} day={day} uavTypes={uavTypes} disabled={disabled} onChange={(facts) => changeDay((current) => ({ ...current, facts }))} />}
+            {section.id === "actions" && <button type="button" className="crew-button pbd-show-crews" onClick={showCrewRecords}>
+              <Users size={15} />3.3. Склад екіпажів, час і вильоти
+            </button>}
+            <PbdFields fields={section.fields.filter((field) => !PBD_STRUCTURED_BLOCKS.some((key) => key === field.key) && !pbdFactFieldIsControlled(field.key))} values={day.values} disabled={disabled} onChange={changeValue} />
+          </div></details>;
+        })}
       </aside>
       <section className="pbd-preview-panel" aria-label="Перегляд документа ПБД"><header>
         <span><FileText size={16} />Документ за {pbdDisplayDate(day.date)}{previewBusy && <LoaderCircle className="spin" size={15} aria-label="Оновлення перегляду" />}{previewError && <small className="pbd-preview-stale" role="status">Перегляд не оновлено</small>}</span>
@@ -381,6 +414,15 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
     {parametersOpen && <EditorDialog title="Параметри ПБД" className="pbd-parameters-modal" showCancel={false} submitLabel="Готово"
       submitDisabled={signerPending} closeOnBackdrop={!signerPending} onClose={closeParameters}
       onSubmit={(event) => { event.preventDefault(); if (!signerPending) closeParameters(); }}><p className="pbd-dialog-help">Реквізити цього донесення зберігаються після кожної зміни. Зміна не переписує документи за інші дати.</p>
+      <label className="pbd-check pbd-count-defaults">
+        <input type="checkbox" checked={Boolean(workspace.zeroNewCounts)} disabled={disabled || signerPending} onChange={(event) => {
+          const enabled = event.target.checked;
+          setWorkspace((current) => setPbdCountDefaults(current, enabled));
+        }} />
+        <span>Ставити 0 у порожніх полях розділів 1, 6.1 та 6.2
+          <small>При ввімкненні заповнюється поточне донесення, надалі — лише нові дати. Введені числа зберігаються.</small>
+        </span>
+      </label>
       <PbdFields fields={PBD_PARAMETER_FIELDS.filter((field) => !PBD_KSP_KEYS.includes(field.key) && !field.key.startsWith("signer_"))} values={day.values} disabled={disabled} onChange={changeValue} />
       <PbdSignerPicker key={day.date} settings={sourceSettings} values={day.values} onPendingChange={setSignerPending}
         onOpenSignerSettings={onOpenSignerSettings && (() => { closeParameters(); onOpenSignerSettings(); })}

@@ -9,6 +9,13 @@ pub(crate) fn person_key(value: &str) -> String {
         .to_uppercase()
 }
 
+/// For current roster validation only. Keep stored names and history unchanged.
+pub(crate) fn assignment_key(full_name: &str) -> String {
+    person_key(full_name)
+        .replace(['’', '‘', 'ʼ', '`', '´'], "'")
+        .replace(['‐', '‑', '‒', '–', '—', '―', '−'], "-")
+}
+
 /// Shared with the editor and with Excel's dynamically recalculated helper.
 pub(crate) fn tvo_delimiters() -> &'static str {
     static DELIMITERS: std::sync::OnceLock<String> = std::sync::OnceLock::new();

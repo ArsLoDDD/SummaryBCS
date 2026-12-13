@@ -10,16 +10,17 @@ import {
 } from "./strips";
 import {
   createEmptyStripsRegistry,
-  createDemoStripsRegistry,
   createRegistryAssignment,
   createRegistryCrew,
   createRegistryPosition,
   isEffectivelyEmptyStripsRegistry,
   normalizeStripsRegistry,
   registryToStripsReport,
+  restoreStripsRegistryDraft,
   validateStripsRegistry,
   type StripsRegistryData,
 } from "./stripsRegistry";
+import { createDemoStripsRegistry } from "./__fixtures__/stripsRegistry";
 
 function validRegistry(): StripsRegistryData {
   const crew = {
@@ -56,7 +57,18 @@ function validRegistry(): StripsRegistryData {
 }
 
 describe("strips registry", () => {
-  it("recognizes only truly empty drafts as safe to seed with demo data", () => {
+  it("starts empty and never seeds missing, empty or saved drafts", () => {
+    const empty = createEmptyStripsRegistry("2026-10-14");
+    expect(empty).toMatchObject({ crews: [], positions: [], assignments: [] });
+    expect(restoreStripsRegistryDraft(null)).toBeUndefined();
+    for (const saved of [empty, { ...empty, crews: [createRegistryCrew()] }, validRegistry()]) {
+      expect(restoreStripsRegistryDraft(JSON.stringify(saved))).toEqual(saved);
+    }
+    expect(restoreStripsRegistryDraft("{}")).toBeNull();
+    expect(() => restoreStripsRegistryDraft("{")).toThrow();
+  });
+
+  it("requires confirmation before replacing non-empty data on import", () => {
     const empty = createEmptyStripsRegistry("2026-10-14");
     expect(isEffectivelyEmptyStripsRegistry(empty)).toBe(true);
     expect(isEffectivelyEmptyStripsRegistry({

@@ -4,7 +4,7 @@ import { normalizeEditorData } from "./bcsEditorData";
 import { crewFlightData } from "./flightPlan";
 import { createPbdWorkspace, openPbdDate } from "./pbdModel";
 import { createPaymentsWorkspace, openPaymentsMonth, setPaymentDays } from "./paymentsModel";
-import { editorDataBundleSummary, parseEditorDataBundle, restoreEditorDataBundle, runEditorDataBarrier } from "./editorDataTransfer";
+import { editorDataBundleSummary, parseEditorDataBundle, parseEditorDataImport, restoreEditorDataBundle, runEditorDataBarrier } from "./editorDataTransfer";
 import { createBrDocument } from "./brModel";
 
 function fixture() {
@@ -34,6 +34,14 @@ function fixture() {
 }
 
 describe("portable editor data bundle", () => {
+  it("keeps backup access but rejects duplicate assignments before replacing the live roster", () => {
+    const raw = fixture();
+    expect(parseEditorDataImport(JSON.stringify(raw)).workspaces.editor.blocks).toHaveLength(2);
+    raw.workspaces.editor.peopleBySlot["crew:0"].fullName = "умовний   КЕРІВНИК";
+    const payload = JSON.stringify(raw);
+    expect(parseEditorDataBundle(payload).workspaces.editor.peopleBySlot["crew:0"]).toBeDefined();
+    expect(() => parseEditorDataImport(payload)).toThrow(/Файл не імпортовано.*Повтор ПІБ/u);
+  });
   it("keeps the configured BCS heading in portable import and export", () => {
     const raw = fixture();
     for (const battalionHeading of ["555 УМОВНОГО ПОЛКУ", ""]) {

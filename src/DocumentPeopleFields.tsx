@@ -29,7 +29,7 @@ function difference(row: DirectoryPerson, current?: DirectoryPerson) {
 export default function DocumentPeopleFields({ people, fullDirectory = people, selected, disabled, onChange, minimum, indexed, showJob, showRank }: Props) {
   const id = useId();
   const [query, setQuery] = useState("");
-  const [panel, setPanel] = useState<Panel>(selected.length ? "closed" : "search");
+  const [panel, setPanel] = useState<Panel>(selected.length < minimum ? "search" : "closed");
   const focusNew = useRef("");
   const directory = useMemo(() => new Map(fullDirectory.map((row) => [row.id, row])), [fullDirectory]);
   const chosen = new Set(selected.map((row) => row.id));
@@ -58,7 +58,7 @@ export default function DocumentPeopleFields({ people, fullDirectory = people, s
   function remove(rowId: string) {
     if (disabled) return;
     onChange(selected.filter((row) => row.id !== rowId));
-    if (selected.length === 1 && panel !== "search") open("search");
+    if ((fixedCount || selected.length === 1) && panel !== "search") open("search");
   }
 
   function add(person?: DirectoryPerson) {

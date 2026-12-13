@@ -1,18 +1,20 @@
-interface SaveWaiter {
-  resolve: () => void;
-  reject: (error: unknown) => void;
+function completion() {
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
 }
 
 interface PendingSave {
   payload: string;
-  waiters: SaveWaiter[];
+  done: ReturnType<typeof completion>;
 }
 
-/** Keeps one writer active and coalesces waiting snapshots to the newest draft. */
+/** One writer, one replaceable pending snapshot and one shared drain promise. */
 export class WorkspaceSaveQueue {
   private active: PendingSave | undefined;
   private pending: PendingSave | undefined;
-  private flushWaiters: SaveWaiter[] = [];
+  private draining: ReturnType<typeof completion> | undefined;
 
   constructor(private readonly save: (payload: string) => Promise<void>) {}
 
@@ -22,24 +24,23 @@ export class WorkspaceSaveQueue {
 
   /** Resolves once this snapshot, or a newer snapshot that supersedes it, is saved. */
   enqueue(payload: string): Promise<void> {
-    const completion = new Promise<void>((resolve, reject) => {
-      if (this.pending) {
-        this.pending.payload = payload;
-        this.pending.waiters.push({ resolve, reject });
-      } else {
-        this.pending = { payload, waiters: [{ resolve, reject }] };
-      }
-    });
+    // Apply replacements first. For A → B → A the queued B must not win.
+    if (this.pending) {
+      this.pending.payload = payload;
+      return this.pending.done.promise;
+    }
+    if (this.active?.payload === payload) return this.active.done.promise;
+    const done = completion();
+    this.pending = { payload, done };
     this.startNext();
-    return completion;
+    return done.promise;
   }
 
   /** Waits until every active or pending save has settled successfully. */
   flush(): Promise<void> {
     if (!this.hasPending) return Promise.resolve();
-    return new Promise<void>((resolve, reject) => {
-      this.flushWaiters.push({ resolve, reject });
-    });
+    this.draining ??= completion();
+    return this.draining.promise;
   }
 
   private startNext(): void {
@@ -62,21 +63,17 @@ export class WorkspaceSaveQueue {
 
   private finish(entry: PendingSave, failure?: { error: unknown }): void {
     this.active = undefined;
-    for (const waiter of entry.waiters) {
-      if (failure) waiter.reject(failure.error);
-      else waiter.resolve();
-    }
     if (failure) {
-      const waiters = this.flushWaiters;
-      this.flushWaiters = [];
-      for (const waiter of waiters) waiter.reject(failure.error);
+      entry.done.reject(failure.error);
+      this.draining?.reject(failure.error);
+      this.draining = undefined;
+    } else {
+      entry.done.resolve();
+      if (!this.pending) {
+        this.draining?.resolve();
+        this.draining = undefined;
+      }
     }
-    if (this.pending) {
-      this.startNext();
-    } else if (!failure) {
-      const waiters = this.flushWaiters;
-      this.flushWaiters = [];
-      for (const waiter of waiters) waiter.resolve();
-    }
+    this.startNext();
   }
 }

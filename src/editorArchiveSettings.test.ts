@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_BATTALION_HEADING } from "./bcsSettings";
+import { LEGACY_BATTALION_HEADING } from "./bcsSettings";
 import { restoreDocumentRequisites } from "./documentRequisites";
 import { readArchiveSettings, writeArchiveSettings, type EditorArchiveSettings } from "./editorArchiveSettings";
 
@@ -69,7 +69,7 @@ describe("portable editor settings", () => {
   });
 
   it("does not treat the old sample heading as explicitly configured", () => {
-    const result = readArchiveSettings(JSON.stringify({ battalionHeading: DEFAULT_BATTALION_HEADING }), local, false);
+    const result = readArchiveSettings(JSON.stringify({ battalionHeading: LEGACY_BATTALION_HEADING }), local, false);
     expect(result.battalionHeadingConfigured).toBe(false);
     expect(readArchiveSettings('{"battalionHeading":"Інший","battalionHeadingConfigured":false}', local, false).battalionHeadingConfigured).toBe(false);
   });

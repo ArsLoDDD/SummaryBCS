@@ -1,4 +1,5 @@
 import { localityListPattern, positionExamplePattern } from "./documentPlaceFields";
+import { independentPersonPattern } from "./documentTextFields";
 import { isolateRecordFooter } from "./personRecords";
 import { rosterPattern, withoutExampleUnit } from "./rosterPattern";
 import { defaultSampleDates } from "./sampleCalendar";
@@ -6,6 +7,7 @@ import { defaultSampleDates } from "./sampleCalendar";
 /** Convert explicit sample labels in Excel, without guessing from real names or addresses. */
 const labels: Record<string, string> = {
   тестекіпаж: "Екіпаж", коротканазваекіпажу: "Екіпаж", назваекіпажу: "Екіпаж",
+  тестсмуга: "Смуга", назвасмуги: "Смуга",
   тестпозиція: "Позиція", тестрозиція: "Позиція", назвапозиції: "Позиція",
   тесткори: "Координати", тесткоординати: "Координати", тестmgrs: "Координати",
   тестнп: "Населений пункт", тестнаселенийпункт: "Населений пункт", тестрайон: "Район",
@@ -14,7 +16,7 @@ const labels: Record<string, string> = {
   теставто: "Автомобіль", тестномера: "Номер авто", тестномер: "Номер авто",
   тест1: "Значення 1", тест2: "Значення 2", тест3: "Значення 3", тест4: "Значення 4",
 };
-const sample = /(?<![\p{L}\p{N}_])(?:тест[ _]?(?:екіпаж|[пр]озиція|кори|координати|mgrs|н[._ ]?п|населений[ _]пункт|район|відділ|підрозділ|ксп|посада|звання|піб|авто|номера?|[1-4])|коротка_назва_(?:екіпажу|підрозділу|роти)|назва_?(?:позиції|екіпажу|ксп))(?![\p{L}\p{N}_])/giu;
+const sample = /(?<![\p{L}\p{N}_])(?:тест[ _]?(?:екіпаж|смуга|[пр]озиція|кори|координати|mgrs|н[._ ]?п|населений[ _]пункт|район|відділ|підрозділ|ксп|посада|звання|піб|авто|номера?|[1-4])|коротка_назва_(?:екіпажу|підрозділу|роти)|назва_?(?:позиції|екіпажу|смуги|ксп))(?![\p{L}\p{N}_])/giu;
 const rank = "(?:(?:ст|мол|гол)\\.[ \\t\\u00a0]*|(?:старш(?:ий|ого|ому)|молодш(?:ий|ого|ому)|головн(?:ий|ого|ому))[ \\t\\u00a0]+)?(?:(?:штаб|майстер)[‑–-])?(?:солдат|сержант|лейтенант|капітан|прапорщик|майор|полковник|підполковник|матрос|мічман|курсант|рядовий|старшина)(?:ові|еві|у|а)?";
 const job = "(?:тест[ _]?посада|посада(?:[ _]тест)?|діловод|редактор|секретар|фахівець|бухгалтер|начальник відділу|помічник|водій)";
 const gap = "[ \\t\\u00a0]";
@@ -66,12 +68,15 @@ function samplesInText(text: string) {
 }
 
 export function spreadsheetPattern(text: string): string {
-  return positionExamplePattern(compilePattern(localityListPattern(text)));
+  return independentPersonPattern(positionExamplePattern(compilePattern(localityListPattern(text))));
 }
 
 function compilePattern(text: string): string {
+  // Existing named slots in a saved template are authored fields. The roster
+  // conversion applies to Excel examples, not to separate manual insertions.
+  const hasSampleUnit = /\(\s*5\s*руба/iu.test(text);
   if (/(?:тест|\{\{|\(\s*5\s*руба)/iu.test(text)) text = withoutExampleUnit(text);
-  if (!/тест|назва/iu.test(text)) return isolateRecordFooter(rosterPattern(text));
+  if (!/тест|назва/iu.test(text)) return isolateRecordFooter(hasSampleUnit ? rosterPattern(text) : text);
   // Protect existing markers while numbering sample names across the entire cell.
   const saved: string[] = [];
   const masked = text.replace(/\{\{[^{}\r\n]{1,128}\}\}|\0/gu, (part) => {
@@ -98,7 +103,8 @@ function compilePattern(text: string): string {
     return marker("Назва " + number + " · " + caption);
   });
   let i = 0;
-  return isolateRecordFooter(rosterPattern(compiled.replace(/\0/gu, () => saved[i++])));
+  const unmask = (value: string) => value.replace(/\0/gu, () => saved[i++]);
+  return isolateRecordFooter(hasSampleUnit ? rosterPattern(unmask(compiled)) : unmask(rosterPattern(compiled)));
 }
 
 

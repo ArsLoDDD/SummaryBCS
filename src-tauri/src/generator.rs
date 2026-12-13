@@ -1,5 +1,5 @@
 use crate::{
-    bcs_rules::{is_tvo_position, person_key, tvo_delimiters},
+    bcs_rules::{assignment_key, is_tvo_position, person_key, tvo_delimiters},
     xlsx,
 };
 use serde::Deserialize;
@@ -7,8 +7,6 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
 };
-
-const DEFAULT_BATTALION_HEADING: &str = "777 окремого батальйону безпілотних систем";
 
 const CREW_STATUSES: [&str; 3] = ["Працюючий", "Формується", "Не активний"];
 const UAV_TYPES: [&str; 7] = [
@@ -174,6 +172,32 @@ pub struct PersonInput {
     location: String,
     #[serde(default)]
     note: String,
+    // Editor-only fields still distinguish a partial record from an empty slot.
+    callsign: Option<String>,
+    phone: Option<String>,
+    attached_from: Option<String>,
+}
+
+impl PersonInput {
+    fn is_vacant(&self) -> bool {
+        [
+            self.position.as_str(),
+            &self.rank,
+            &self.full_name,
+            &self.duties,
+            &self.location,
+            &self.note,
+            self.callsign.as_deref().unwrap_or_default(),
+            self.phone.as_deref().unwrap_or_default(),
+            self.attached_from.as_deref().unwrap_or_default(),
+        ]
+        .iter()
+        .all(|value| value.chars().all(is_space))
+    }
+}
+
+fn is_space(character: char) -> bool {
+    character.is_whitespace() || character == '\u{feff}'
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -219,7 +243,7 @@ struct PreparedRequest {
 }
 
 pub fn export_template(request: TemplateRequest) -> Result<String, String> {
-    export_template_with_heading(request, DEFAULT_BATTALION_HEADING.to_string())
+    export_template_with_heading(request, String::new())
 }
 
 pub fn export_template_with_heading(
@@ -241,7 +265,7 @@ pub fn export_template_with_heading(
 }
 
 pub fn export_filled(request: FilledBcsRequest) -> Result<String, String> {
-    export_filled_with_heading(request, DEFAULT_BATTALION_HEADING.to_string())
+    export_filled_with_heading(request, String::new())
 }
 
 pub fn export_filled_with_heading(
@@ -288,14 +312,14 @@ fn validate_text(
     max_chars: usize,
     required: bool,
 ) -> Result<String, String> {
-    let value =
-        value.trim_matches(|character: char| character.is_whitespace() || character == '\u{feff}');
+    let value = value.trim_matches(is_space);
     if required && value.is_empty() {
         return Err(format!("Поле «{label}» обов’язкове."));
     }
-    if value.chars().count() > max_chars {
+    let count = value.chars().count();
+    if count > max_chars {
         return Err(format!(
-            "Поле «{label}» задовге (максимум {max_chars} символів)."
+            "Поле «{label}» задовге (введено {count}, максимум {max_chars} символів)."
         ));
     }
     if value
@@ -446,7 +470,8 @@ fn prepare(
     let mut ids = HashSet::new();
     let mut slots_total = 0u32;
     let mut normalized_blocks = Vec::with_capacity(blocks.len());
-    for block in blocks {
+    for (index, block) in blocks.into_iter().enumerate() {
+        let block_error = |error: String| format!("БЧС, блок №{}. {error}", index + 1);
         let id = validate_text(&block.id, "ID блоку", 100, true)?;
         if !ids.insert(id.clone()) {
             return Err(format!("ID блоку «{id}» повторюється."));
@@ -456,8 +481,9 @@ fn prepare(
         } else {
             &block.name
         };
-        let name = validate_text(raw_name, "Назва блоку", 200, true)?;
-        let position_name = validate_text(&block.position_name, "Назва позиції", 200, false)?;
+        let name = validate_text(raw_name, "Назва блоку", 200, true).map_err(block_error)?;
+        let position_name = validate_text(&block.position_name, "Назва позиції", 200, false)
+            .map_err(block_error)?;
         if block.slots == 0 || block.slots > 2_000 {
             return Err(format!(
                 "У блоці «{name}» кількість місць має бути від 1 до 2 000."
@@ -488,10 +514,11 @@ fn prepare(
         } else {
             (String::new(), String::new())
         };
-        let bro = validate_text(&block.bro, "БРО позиції", 200, false)?;
-        let work_sector = validate_text(&block.work_sector, "Сектор роботи позиції", 200, false)?;
+        let bro = validate_text(&block.bro, "БРО позиції", 200, false).map_err(block_error)?;
+        let work_sector = validate_text(&block.work_sector, "Сектор роботи позиції", 200, false)
+            .map_err(block_error)?;
         let uav_name = if block.kind == BlockKind::Crew {
-            validate_text(&block.uav_name, "Назва БпАК екіпажу", 250, false)?
+            validate_text(&block.uav_name, "Назва БпАК екіпажу", 250, false).map_err(block_error)?
         } else {
             String::new()
         };
@@ -524,12 +551,13 @@ fn prepare(
             end_row: 0,
         });
     }
-    normalized_blocks.sort_by_key(|block| block_order(block.kind));
+    // Validate against the original editor order before sorting rows for Excel.
     let block_indices = normalized_blocks
         .iter()
         .enumerate()
         .map(|(index, block)| (block.id.clone(), index))
         .collect::<HashMap<_, _>>();
+    let mut assignments = HashMap::new();
     for mut person in people {
         let block_id = person.block_id.trim().to_string();
         let Some(&block_index) = block_indices.get(&block_id) else {
@@ -538,17 +566,28 @@ fn prepare(
             ));
         };
         person.block_id = block_id;
-        person.position = validate_text(&person.position, "Посада", 250, false)?;
-        person.rank = validate_text(&person.rank, "Військове звання", 100, false)?;
-        person.full_name =
-            format_full_name(&validate_text(&person.full_name, "П.І.Б.", 250, false)?);
-        person.duties = validate_text(&person.duties, "Функціональні обов’язки", 1_000, false)?;
-        person.location = validate_text(&person.location, "Де знаходиться", 200, false)?;
+        let row = normalized_blocks[block_index].people.len() + 1;
+        let block_no = block_index + 1;
+        let row_error = |error: String| format!("БЧС, блок №{block_no}, рядок №{row}. {error}");
+        let field = |value: &str, label: &str, limit: usize| {
+            validate_text(value, label, limit, false).map_err(row_error)
+        };
+        person.position = field(&person.position, "Посада по штату", 250)?;
+        person.rank = field(&person.rank, "Військове звання", 100)?;
+        person.full_name = format_full_name(&field(&person.full_name, "П.І.Б.", 250)?);
+        person.duties = field(&person.duties, "Функціональні обов’язки", 1_000)?;
+        person.location = field(&person.location, "Де знаходиться", 200)?;
         if !person.location.is_empty() {
-            person.location = canonical_location(&person.location, &schema.locations)?;
+            person.location =
+                canonical_location(&person.location, &schema.locations).map_err(row_error)?;
         }
-        person.note = validate_text(&person.note, "Примітка", 1_000, false)?;
-        if require_complete_people {
+        person.note = field(&person.note, "Примітка", 1_000)?;
+        if require_complete_people && !person.is_vacant() {
+            if matches!(normalized_blocks[block_index].kind, BlockKind::Unassigned) {
+                return Err(row_error(
+                    "Виберіть підрозділ для цієї людини або виключіть її з БЧС.".into(),
+                ));
+            }
             let mut missing = Vec::new();
             if person.rank.trim().is_empty() {
                 missing.push("Звання");
@@ -560,15 +599,23 @@ fn prepare(
                 missing.push("Де знаходиться");
             }
             if !missing.is_empty() {
+                return Err(row_error(format!(
+                    "Заповніть поля «{}» або повністю очистьте місце.",
+                    missing.join("», «")
+                )));
+            }
+            if let Some((first_block, first_row)) =
+                assignments.insert(assignment_key(&person.full_name), (block_no, row))
+            {
                 return Err(format!(
-                    "Заповніть кожне створене місце. Для кожної людини вкажіть: {}.",
-                    missing.join(", ")
+                    "БЧС. Однакове ПІБ у двох місцях — блок №{first_block}, рядок №{first_row} та блок №{block_no}, рядок №{row}. Залиште людину лише в одному місці."
                 ));
             }
         }
         normalized_blocks[block_index].people.push(person);
     }
 
+    normalized_blocks.sort_by_key(|block| block_order(block.kind));
     let mut cursor = 7usize;
     for block in &mut normalized_blocks {
         if block.people.len() > block.slots {
@@ -581,7 +628,7 @@ fn prepare(
         }
         if require_complete_people && block.people.len() < block.slots {
             return Err(format!(
-                "Заповніть усі створені місця. У блоці «{}» заповнено {} з {}. Обов’язково вкажіть: Звання, П.І.Б., Де знаходиться.",
+                "У блоці «{}» передано {} з {} рядків. Передайте всі рядки, включно з вільними місцями.",
                 block.name,
                 block.people.len(),
                 block.slots
@@ -595,7 +642,7 @@ fn prepare(
 
     Ok(PreparedRequest {
         unit_name,
-        battalion_heading: DEFAULT_BATTALION_HEADING.to_string(),
+        battalion_heading: String::new(),
         report_date,
         authorized_strength,
         blocks: normalized_blocks,
@@ -1171,7 +1218,7 @@ fn capitalize_first_letter(value: &str) -> String {
 
 fn format_full_name(value: &str) -> String {
     value
-        .split(|character: char| character.is_whitespace() || character == '\u{feff}')
+        .split(is_space)
         .filter(|part| !part.is_empty())
         .enumerate()
         .map(|(index, part)| {
@@ -1633,12 +1680,10 @@ mod tests {
         .into_iter()
         .map(|(block_id, full_name)| PersonInput {
             block_id: block_id.into(),
-            position: String::new(),
             rank: "солдат".into(),
             full_name: full_name.into(),
-            duties: String::new(),
             location: "На позиції".into(),
-            note: String::new(),
+            ..PersonInput::default()
         })
         .collect()
     }
@@ -1692,7 +1737,14 @@ mod tests {
     #[test]
     fn configurable_battalion_heading_roundtrips_through_xlsx_without_replacing_data() {
         let directory = tempfile::tempdir().unwrap();
-        for (index, heading) in ["555 УМОВНОГО ПОЛКУ", ""].into_iter().enumerate() {
+        for (index, heading) in [
+            "555 УМОВНОГО ПОЛКУ",
+            "",
+            "777 окремого батальйону безпілотних систем",
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let path = directory.path().join(format!("heading-{index}.xlsx"));
             export_template_with_heading(
                 TemplateRequest {
@@ -1707,7 +1759,8 @@ mod tests {
             )
             .unwrap();
             let sheet = read_entry(&path, "xl/worksheets/sheet1.xml");
-            assert!(!sheet.contains(DEFAULT_BATTALION_HEADING));
+            let title = format!("УМОВНА РОТА {heading}");
+            assert!(sheet.contains(&format!("БЧС\n{}\nстаном на", title.trim())));
             assert!(sheet.contains("__BCS_BATTALION_HEADING_V1"));
             let imported =
                 crate::editor_import::import_bcs_editor(path.to_string_lossy().into_owned())
@@ -1796,7 +1849,7 @@ mod tests {
         assert!(sheet.contains("conditionalFormatting"));
         assert!(sheet.contains("<row r=\"1\" ht=\"18\" customHeight=\"1\">"));
         assert!(sheet.contains("<row r=\"2\" ht=\"44.25\" customHeight=\"1\"/>"));
-        assert!(sheet.contains("ТЕСТОВИЙ ПІДРОЗДІЛ 777 окремого батальйону безпілотних систем"));
+        assert!(sheet.contains("БЧС\nТЕСТОВИЙ ПІДРОЗДІЛ\nстаном на"));
         assert!(sheet.contains("<c r=\"P6\" s=\"6\""));
         assert!(styles.contains("<fgColor rgb=\"FFD7E48D\"/><bgColor rgb=\"FFD7E48D\"/>"));
         assert!(styles.contains("<fgColor rgb=\"FFFDEADA\"/><bgColor rgb=\"FFFDEADA\"/>"));
@@ -1927,6 +1980,53 @@ mod tests {
     }
 
     #[test]
+    fn field_lengths_use_characters_and_locate_the_original_block_and_row() {
+        let validate = |blocks, people| {
+            prepare(
+                "Тест".into(),
+                "03.12.2026".into(),
+                StructureType::Company,
+                5,
+                blocks,
+                people,
+                true,
+                "output.xlsx".into(),
+            )
+        };
+        let boundary = "І".repeat(250);
+        let mut data = blocks();
+        let mut people = complete_people();
+        data[1].uav_name = boundary.clone();
+        people[3].position = format!(" {boundary} ");
+        people[3].full_name = boundary.clone();
+        let result = validate(data.clone(), people.clone()).unwrap();
+        assert_eq!(result.blocks[0].uav_name, boundary);
+        assert_eq!(result.blocks[0].people[1].position, boundary);
+        assert_eq!(result.blocks[0].people[1].full_name, boundary);
+
+        let too_long = "І".repeat(251);
+        for label in ["Посада по штату", "П.І.Б.", "Назва БпАК екіпажу"]
+        {
+            let mut input = people.clone();
+            let mut sections = data.clone();
+            match label {
+                "Посада по штату" => input[3].position = too_long.clone(),
+                "П.І.Б." => input[3].full_name = too_long.clone(),
+                _ => sections[1].uav_name = too_long.clone(),
+            }
+            let error = validate(sections, input).unwrap_err();
+            assert!(error.contains("БЧС, блок №2"));
+            if label != "Назва БпАК екіпажу" {
+                assert!(error.contains("рядок №2"));
+            }
+            assert!(error.contains(label));
+            assert!(error.contains("введено 251, максимум 250 символів"));
+            assert!(!error.contains(&boundary));
+            assert!(!error.contains(&data[1].name));
+        }
+    }
+
+    #[test]
     fn validates_position_metadata_for_noncrew_blocks() {
         let directory = tempfile::tempdir().unwrap();
         for invalid_bro in [true, false] {
@@ -2053,23 +2153,19 @@ mod tests {
         }
         let mut people = vec![PersonInput {
             block_id: "management".into(),
-            position: String::new(),
             rank: "капітан".into(),
             full_name: "КОМАНДИР Роти".into(),
-            duties: String::new(),
             location: "ПУ".into(),
-            note: String::new(),
+            ..PersonInput::default()
         }];
         for crew_index in 0..7 {
             for person_index in 0..2 {
                 people.push(PersonInput {
                     block_id: format!("crew-{crew_index}"),
-                    position: String::new(),
                     rank: "солдат".into(),
                     full_name: format!("ОСОБА-{crew_index}-{person_index}"),
-                    duties: String::new(),
                     location: "На позиції".into(),
-                    note: String::new(),
+                    ..PersonInput::default()
                 });
             }
         }
@@ -2103,7 +2199,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_filled_export_when_created_people_slots_are_empty() {
+    fn vacant_slots_keep_their_structure_and_do_not_count_as_people() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("empty-filled.xlsx");
         let people = ["management", "management", "crew-1", "crew-1", "crew-1"]
@@ -2113,7 +2209,7 @@ mod tests {
                 ..PersonInput::default()
             })
             .collect();
-        let error = export_filled(FilledBcsRequest {
+        export_filled(FilledBcsRequest {
             unit_name: "1 РУБАК".into(),
             report_date: "08.10.2026".into(),
             structure_type: StructureType::Company,
@@ -2122,11 +2218,20 @@ mod tests {
             people,
             output_path: path.to_string_lossy().into_owned(),
         })
-        .unwrap_err();
-
-        assert!(error.contains("Заповніть кожне створене місце"));
-        assert!(error.contains("Звання, П.І.Б., Де знаходиться"));
-        assert!(!path.exists());
+        .unwrap();
+        let sheet = read_entry(&path, "xl/worksheets/sheet1.xml");
+        assert_eq!(summary_value(&sheet, "По списку"), 0);
+        assert_eq!(summary_value(&sheet, "Загалом"), 0);
+        assert_eq!(summary_value(&sheet, "Екіпажів (ос-загально)"), 0);
+        assert_eq!(summary_value(&sheet, "По штату"), 5);
+        let imported =
+            crate::editor_import::import_bcs_editor(path.to_string_lossy().into_owned()).unwrap();
+        let imported = serde_json::to_value(imported).unwrap();
+        assert_eq!(imported["battalionHeading"], "");
+        assert_eq!(imported["blocks"][0]["slots"], 3);
+        assert_eq!(imported["blocks"][1]["slots"], 2);
+        assert_eq!(imported["peopleBySlot"].as_object().unwrap().len(), 5);
+        assert_eq!(imported["warnings"], serde_json::json!([]));
     }
 
     #[test]
@@ -2144,8 +2249,7 @@ mod tests {
         })
         .unwrap_err();
 
-        assert!(error.contains("Заповніть усі створені місця"));
-        assert!(error.contains("Звання, П.І.Б., Де знаходиться"));
+        assert!(error.contains("передано 0 з 3 рядків"));
         assert!(!path.exists());
     }
 
@@ -2163,10 +2267,7 @@ mod tests {
                 block_id: "crew-1".into(),
                 position: "Оператор".into(),
                 rank: "солдат".into(),
-                full_name: String::new(),
-                duties: String::new(),
-                location: String::new(),
-                note: String::new(),
+                ..PersonInput::default()
             }],
             output_path: path.to_string_lossy().into_owned(),
         })
@@ -2226,18 +2327,16 @@ mod tests {
             position: "Оператор".into(),
             rank: "солдат".into(),
             full_name: "ТИМЧАСОВИЙ Один".into(),
-            duties: String::new(),
             location: "ПУ".into(),
-            note: String::new(),
+            ..PersonInput::default()
         });
         people.push(PersonInput {
             block_id: "temporary-acting".into(),
             position: "Оператор".into(),
             rank: "солдат".into(),
             full_name: "ТИМЧАСОВИЙ Два".into(),
-            duties: String::new(),
             location: "ПУ".into(),
-            note: String::new(),
+            ..PersonInput::default()
         });
 
         export_filled(FilledBcsRequest {
@@ -2324,6 +2423,7 @@ mod tests {
             duties: "Оператор".into(),
             location: "На позиції".into(),
             note: "=НЕ ФОРМУЛА".into(),
+            ..PersonInput::default()
         };
         export_filled(FilledBcsRequest {
             unit_name: "ТЕСТОВИЙ ПІДРОЗДІЛ".into(),
@@ -2384,6 +2484,7 @@ mod tests {
             duties: "Оператор БпАК".into(),
             location: "На позиції".into(),
             note: "Тест".into(),
+            ..PersonInput::default()
         };
         export_filled(FilledBcsRequest {
             unit_name: "1 РУБАК".into(),

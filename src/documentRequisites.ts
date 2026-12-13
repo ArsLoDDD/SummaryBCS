@@ -1,4 +1,4 @@
-import { DEFAULT_BATTALION_HEADING } from "./bcsSettings";
+import { LEGACY_BATTALION_HEADING } from "./bcsSettings";
 import { restoreBrAcknowledgements, type BrAcknowledgement } from "./brFormModel";
 
 /** Administrative defaults only. Documents keep their own historical copies. */
@@ -60,5 +60,5 @@ export function restoreDocumentRequisites(value: unknown): DocumentRequisites {
 /** Never promote the old sample heading to a configured real unit by default. */
 export function isConfiguredBattalionHeading(value: string | undefined, explicit?: boolean): boolean {
   if (!value?.trim()) return false;
-  return explicit ?? value.trim() !== DEFAULT_BATTALION_HEADING;
+  return explicit ?? value.trim() !== LEGACY_BATTALION_HEADING;
 }

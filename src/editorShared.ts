@@ -1,4 +1,4 @@
-import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
+import { editorPersonnelRows, type BcsEditorData, type EditorPersonnelRow } from "./bcsEditorData";
 import type { CrewDocument } from "./crewRegister";
 import type { PersonInput } from "./structure";
 import type { CrewFlightData, FlightPlanByBlock } from "./flightPlan";
@@ -34,20 +34,31 @@ export interface SharedEditorBridge {
 }
 
 function identity(person: PersonInput): string {
-  return person.fullName.replace(/[\s\u0085]+/gu, " ").trim().toLocaleUpperCase("uk-UA");
+  return person.fullName && person.fullName.replace(/[\s\u0085]+/gu, " ").trim().toLocaleUpperCase("uk-UA");
 }
 
 function label(person: PersonInput): string {
   return [person.rank.trim(), person.fullName.trim()].filter(Boolean).join(" ");
 }
 
+/** A fresh index per snapshot. Retain slot order and let each table apply its own blank-row rules. */
+export function personnelByBlock(data: BcsEditorData) {
+  const groups = new Map<string, EditorPersonnelRow[]>();
+  for (const row of editorPersonnelRows(data)) {
+    const group = groups.get(row.block.id);
+    if (group) group.push(row);
+    else groups.set(row.block.id, [row]);
+  }
+  return groups;
+}
+
 /** Administrative report only; the canonical roster remains the sole editable source. */
 export function projectSharedCrewDocument(source: Pick<SharedEditorBridge, "unitName" | "reportDate" | "data" | "commanderByBlock">): CrewDocument {
-  const rows = editorPersonnelRows(source.data);
+  const groups = personnelByBlock(source.data);
   return {
     version: 1, reportDate: source.reportDate, unitName: source.unitName,
     rows: source.data.blocks.filter((block) => block.kind === "crew").map((block) => {
-      const members = rows.filter((row) => row.block.id === block.id && identity(row.person));
+      const members = (groups.get(block.id) ?? []).filter((row) => identity(row.person));
       const commander = members.find((row) => row.key === source.commanderByBlock[block.id]);
       return {
         id: block.id, unit: source.unitName, crew: block.name,
@@ -59,31 +70,59 @@ export function projectSharedCrewDocument(source: Pick<SharedEditorBridge, "unit
   };
 }
 
+function indexRoster(data: BcsEditorData) {
+  const rows: EditorPersonnelRow[] = [];
+  const slots = new Map<string, EditorPersonnelRow>();
+  const unique = new Map<string, EditorPersonnelRow | null>();
+  for (const row of editorPersonnelRows(data)) {
+    const name = identity(row.person);
+    if (!name) continue;
+    rows.push(row);
+    slots.set(row.key, row);
+    // Names must be unique across the entire roster, including non-crew rows.
+    unique.set(name, unique.has(name) ? null : row);
+  }
+  return { rows, slots, unique };
+}
+
+function sameRow(a: EditorPersonnelRow, b: EditorPersonnelRow) {
+  return a.key === b.key && (a.person === b.person || JSON.stringify(a.person) === JSON.stringify(b.person));
+}
+
+/** Null means all rows are unchanged. Otherwise only the two keys at the
+ * first difference could make the ordered lists equal when omitted. */
+function possibleSingleEdits(before: EditorPersonnelRow[], after: EditorPersonnelRow[]) {
+  if (before.length !== after.length) return new Set<string>();
+  const first = before.findIndex((row, index) => !sameRow(row, after[index]));
+  if (first < 0) return null;
+  const candidates = new Set([before[first].key, after[first].key]);
+  for (const key of candidates) {
+    const left = before.filter((row) => row.key !== key);
+    const right = after.filter((row) => row.key !== key);
+    if (left.length !== right.length || !left.every((row, index) => sameRow(row, right[index]))) candidates.delete(key);
+  }
+  return candidates;
+}
+
 /** Slot addresses can shift on removal. Never assign the person who slid into a vacated slot. */
 export function reconcileCrewCommanders(before: BcsEditorData, after: BcsEditorData, selected: Record<string, string>): Record<string, string> {
-  const oldRows = editorPersonnelRows(before).filter((row) => identity(row.person));
-  const newRows = editorPersonnelRows(after).filter((row) => identity(row.person));
+  const selections = Object.entries(selected);
+  if (!selections.length) return {};
+  const oldRows = indexRoster(before);
+  const newRows = before === after ? oldRows : indexRoster(after);
+  const crewIds = new Set(after.blocks.filter((block) => block.kind === "crew").map((block) => block.id));
+  const singleEdits = before === after ? null : possibleSingleEdits(oldRows.rows, newRows.rows);
   const result: Record<string, string> = {};
-  for (const [blockId, key] of Object.entries(selected)) {
-    if (!after.blocks.some((block) => block.id === blockId && block.kind === "crew")) continue;
-    const previous = oldRows.find((row) => row.block.id === blockId && row.key === key);
-    if (!previous) continue;
-    const sameSlot = newRows.find((row) => row.block.id === blockId && row.key === key);
-    // An in-place person edit may change the name/rank. All other occupied slots must be unchanged.
-    const otherOld = oldRows.filter((row) => row.key !== key);
-    const otherNew = newRows.filter((row) => row.key !== key);
-    const onlySelectedChanged = otherOld.length === otherNew.length && otherOld.every((row, index) =>
-      row.key === otherNew[index].key && JSON.stringify(row.person) === JSON.stringify(otherNew[index].person));
-    if (sameSlot && onlySelectedChanged) {
+  for (const [blockId, key] of selections) {
+    const previous = oldRows.slots.get(key);
+    if (!crewIds.has(blockId) || previous?.block.id !== blockId) continue;
+    if (newRows.slots.get(key)?.block.id === blockId && (!singleEdits || singleEdits.has(key))) {
       result[blockId] = key;
       continue;
     }
     const name = identity(previous.person);
-    const oldMatches = oldRows.filter((row) => identity(row.person) === name);
-    const newMatches = newRows.filter((row) => identity(row.person) === name);
-    if (oldMatches.length === 1 && newMatches.length === 1 && newMatches[0].block.id === blockId) {
-      result[blockId] = newMatches[0].key;
-    }
+    const next = newRows.unique.get(name);
+    if (oldRows.unique.get(name) && next?.block.id === blockId) result[blockId] = next.key;
   }
   return result;
 }

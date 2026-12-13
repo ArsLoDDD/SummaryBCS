@@ -102,6 +102,11 @@ describe("PBD editor shell", () => {
       expect(markup).not.toContain('value="2040-01-01"');
       expect(markup).toContain("Події за звітний період");
       expect(markup).toContain("1. Висновки з оцінки противника");
+      expect(markup.match(/aria-label="Заповнити порожні нулями · /gu)).toHaveLength(3);
+      expect(markup).toContain("3.3. Позиції та екіпажі по смугах");
+      expect(markup).toContain("3.3. Склад екіпажів, час і вильоти");
+      expect(markup.indexOf("3.3. Склад екіпажів")).toBeGreaterThan(markup.indexOf("3.3. Дії свого підрозділу"));
+      expect(markup).not.toMatch(/inputMode="numeric"[^>]*value="0"/u);
       expect(markup).toContain("9. Інші питання");
       expect(markup).toContain("Експортувати Word");
       expect(markup).toContain('class="pbd-layout pbd-show-editor"');

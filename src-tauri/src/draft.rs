@@ -1,6 +1,6 @@
 use aes_gcm::{
-    aead::{Aead, KeyInit, Payload},
-    Aes256Gcm, Key, Nonce,
+    aead::{AeadInPlace, KeyInit},
+    Aes256Gcm, Key, Nonce, Tag,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -23,6 +23,8 @@ const PROFILE_LOCK_FILE: &str = ".bcs-workspace.lock";
 
 #[path = "draft_transfer.rs"]
 pub(crate) mod transfer;
+#[path = "draft_json.rs"]
+mod validation;
 
 fn safe_variant(variant: &str) -> Result<&str, String> {
     match variant {
@@ -58,6 +60,20 @@ fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
     options
+}
+
+// Refuse special files before opening them. Reading a pipe in the profile could
+// otherwise stall all draft saves, while following a link could change other data.
+fn regular_file_size(path: &Path) -> Result<Option<u64>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+        Ok(_) => Err(
+            "Замість локального файла даних виявлено каталог або посилання. Дані не змінено."
+                .into(),
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("Не вдалося перевірити локальний файл даних.".into()),
+    }
 }
 
 #[cfg(not(unix))]
@@ -130,6 +146,9 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn load_key(directory: &Path) -> Result<[u8; KEY_LENGTH], String> {
     let path = directory.join(".bcs-draft.key");
+    if regular_file_size(&path)? != Some(KEY_LENGTH as u64) {
+        return Err("Ключ чернетки відсутній або пошкоджений. Дані не змінено.".into());
+    }
     let mut bytes = Vec::new();
     File::open(&path)
         .and_then(|file| file.take((KEY_LENGTH + 1) as u64).read_to_end(&mut bytes))
@@ -148,10 +167,7 @@ fn load_key(directory: &Path) -> Result<[u8; KEY_LENGTH], String> {
 
 fn load_or_create_key(directory: &Path) -> Result<[u8; KEY_LENGTH], String> {
     let path = directory.join(".bcs-draft.key");
-    if path
-        .try_exists()
-        .map_err(|_| "Не вдалося перевірити ключ чернетки.".to_string())?
-    {
+    if regular_file_size(&path)?.is_some() {
         return load_key(directory);
     }
 
@@ -174,6 +190,7 @@ fn load_or_create_key(directory: &Path) -> Result<[u8; KEY_LENGTH], String> {
     getrandom::getrandom(&mut key)
         .map_err(|_| "Не вдалося створити ключ шифрування.".to_string())?;
     write_private(&path, &key)?;
+    transfer::sync_directory(directory)?;
     Ok(key)
 }
 
@@ -195,8 +212,14 @@ fn save_to_directory(directory: &Path, variant: &str, payload: &str) -> Result<(
         .map_err(|_| "Не вдалося створити системну папку програми.".to_string())?;
     let _profile = profile_lock(directory)?;
     transfer::recover_pending_unlocked(directory)?;
+    let path = draft_path(directory, variant);
+    if let Some(size) = regular_file_size(&path)? {
+        check_stored_size(size)?;
+    }
     let stored = encode_payload_unlocked(directory, variant, payload)?;
-    write_private(&draft_path(directory, variant), &stored)
+    write_private(&path, &stored)?;
+    // A successful save acknowledges both the flushed file and its new name.
+    transfer::sync_directory(directory)
 }
 
 fn encode_payload_unlocked(
@@ -207,28 +230,27 @@ fn encode_payload_unlocked(
     if payload.len() > MAX_DRAFT_SIZE {
         return Err("Чернетка завелика для автоматичного збереження.".into());
     }
-    serde_json::from_str::<serde_json::Value>(payload)
-        .map_err(|_| "Чернетка має неправильний формат.".to_string())?;
+    validation::validate(payload).map_err(|_| "Чернетка має неправильний формат.".to_string())?;
 
     let key_bytes = load_or_create_key(directory)?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes));
     let mut nonce_bytes = [0u8; NONCE_LENGTH];
     getrandom::getrandom(&mut nonce_bytes)
         .map_err(|_| "Не вдалося створити шифр чернетки.".to_string())?;
-    let ciphertext = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce_bytes),
-            Payload {
-                msg: payload.as_bytes(),
-                aad: variant.as_bytes(),
-            },
-        )
-        .map_err(|_| "Не вдалося зашифрувати чернетку.".to_string())?;
-
-    let mut stored = Vec::with_capacity(MAGIC.len() + NONCE_LENGTH + ciphertext.len());
+    // Keep the BCSDRAFT1 layout while avoiding a second full ciphertext buffer.
+    let offset = MAGIC.len() + NONCE_LENGTH;
+    let mut stored = Vec::with_capacity(offset + payload.len() + AUTHENTICATION_TAG_LENGTH);
     stored.extend_from_slice(MAGIC);
     stored.extend_from_slice(&nonce_bytes);
-    stored.extend_from_slice(&ciphertext);
+    stored.extend_from_slice(payload.as_bytes());
+    let tag = cipher
+        .encrypt_in_place_detached(
+            Nonce::from_slice(&nonce_bytes),
+            variant.as_bytes(),
+            &mut stored[offset..],
+        )
+        .map_err(|_| "Не вдалося зашифрувати чернетку.".to_string())?;
+    stored.extend_from_slice(&tag);
     Ok(stored)
 }
 
@@ -254,10 +276,7 @@ fn backup_to_directory(directory: &Path, variant: &str) -> Result<Option<String>
 
 fn backup_to_directory_unlocked(directory: &Path, variant: &str) -> Result<Option<String>, String> {
     let original_path = draft_path(directory, variant);
-    if !original_path
-        .try_exists()
-        .map_err(|_| "Не вдалося перевірити чернетку для резервного копіювання.".to_string())?
-    {
+    if regular_file_size(&original_path)?.is_none() {
         return Ok(None);
     }
     let mut stored = Vec::new();
@@ -282,6 +301,7 @@ fn backup_to_directory_unlocked(directory: &Path, variant: &str) -> Result<Optio
         "workspace-{variant}-{timestamp}-{suffix:016x}.bcsbackup"
     ));
     write_private(&backup_path, &stored)?;
+    transfer::sync_directory(directory)?;
     Ok(Some(backup_path.to_string_lossy().into_owned()))
 }
 
@@ -295,45 +315,49 @@ fn load_from_directory(directory: &Path, variant: &str) -> Result<Option<String>
     load_from_directory_unlocked(directory, variant)
 }
 
+fn check_stored_size(size: u64) -> Result<(), String> {
+    let overhead = MAGIC.len() + NONCE_LENGTH + AUTHENTICATION_TAG_LENGTH;
+    if size <= overhead as u64 || size > MAX_STORED_SIZE as u64 {
+        return Err("Захищена чернетка пошкоджена. Дані не змінено.".into());
+    }
+    Ok(())
+}
+
 fn load_from_directory_unlocked(directory: &Path, variant: &str) -> Result<Option<String>, String> {
     let path = draft_path(directory, variant);
-    if !path
-        .try_exists()
-        .map_err(|_| "Не вдалося перевірити захищену чернетку.".to_string())?
-    {
+    let Some(size) = regular_file_size(&path)? else {
         return Ok(None);
-    }
-
-    let mut stored = Vec::new();
-    File::open(path)
-        .and_then(|file| {
-            file.take((MAX_STORED_SIZE + 1) as u64)
-                .read_to_end(&mut stored)
-        })
-        .map_err(|_| "Не вдалося прочитати захищену чернетку.".to_string())?;
-    if stored.len() > MAX_STORED_SIZE
-        || stored.len() < MAGIC.len() + NONCE_LENGTH + AUTHENTICATION_TAG_LENGTH
-        || &stored[..MAGIC.len()] != MAGIC
-    {
+    };
+    check_stored_size(size)?;
+    let read_error = "Не вдалося прочитати захищену чернетку.";
+    let file = File::open(&path).map_err(|_| read_error)?;
+    let mut stored = Vec::with_capacity(size as usize + 1);
+    file.take(size + 1)
+        .read_to_end(&mut stored)
+        .map_err(|_| read_error)?;
+    if stored.len() != size as usize || !stored.starts_with(MAGIC) {
         return Err("Захищена чернетка пошкоджена.".into());
     }
 
     let key_bytes = load_key(directory)?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes));
-    let nonce_start = MAGIC.len();
-    let ciphertext_start = nonce_start + NONCE_LENGTH;
-    let plaintext = cipher
-        .decrypt(
-            Nonce::from_slice(&stored[nonce_start..ciphertext_start]),
-            Payload {
-                msg: &stored[ciphertext_start..],
-                aad: variant.as_bytes(),
-            },
+    let offset = MAGIC.len() + NONCE_LENGTH;
+    let end = stored.len() - AUTHENTICATION_TAG_LENGTH;
+    let (body, tag) = stored.split_at_mut(end);
+    let (header, ciphertext) = body.split_at_mut(offset);
+    cipher
+        .decrypt_in_place_detached(
+            Nonce::from_slice(&header[MAGIC.len()..]),
+            variant.as_bytes(),
+            ciphertext,
+            Tag::from_slice(tag),
         )
         .map_err(|_| "Не вдалося розшифрувати чернетку.".to_string())?;
+    stored.copy_within(offset..end, 0);
+    stored.truncate(end - offset);
     let payload =
-        String::from_utf8(plaintext).map_err(|_| "Захищена чернетка пошкоджена.".to_string())?;
-    serde_json::from_str::<serde_json::Value>(&payload)
+        String::from_utf8(stored).map_err(|_| "Захищена чернетка пошкоджена.".to_string())?;
+    validation::validate(&payload)
         .map_err(|_| "Захищена чернетка має неправильний формат.".to_string())?;
     Ok(Some(payload))
 }
@@ -341,6 +365,7 @@ fn load_from_directory_unlocked(directory: &Path, variant: &str) -> Result<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aes_gcm::aead::{Aead, Payload};
     use serde_json::json;
 
     fn data_file_count(directory: &Path) -> usize {
@@ -348,6 +373,78 @@ mod tests {
             .unwrap()
             .filter(|entry| entry.as_ref().unwrap().file_name() != PROFILE_LOCK_FILE)
             .count()
+    }
+
+    #[test]
+    fn abrupt_exit_keeps_the_last_complete_encrypted_revision() {
+        const CHILD: &str = "SUMMARY_BCS_TEST_INTERRUPTED_SAVE";
+        const LAST: &str = r#"{"revision":2,"text":"Збережено"}"#;
+        if std::env::var_os(CHILD).is_some() {
+            let path = Path::new("isolated-draft");
+            fs::create_dir(path).unwrap();
+            save_to_directory(path, "editor", r#"{"revision":1}"#).unwrap();
+            save_to_directory(path, "editor", LAST).unwrap();
+            let _lock = profile_lock(path).unwrap();
+            let next = encode_payload_unlocked(path, "editor", r#"{"revision":3}"#).unwrap();
+            let mut temp = private_options()
+                .open(path.join(".workspace-editor.bcsdata.0000000000000000.tmp"))
+                .unwrap();
+            temp.write_all(&next[..next.len() / 2]).unwrap();
+            temp.sync_all().unwrap();
+            // No cleanup or destructors, and the OS must release the profile lock.
+            std::process::exit(77);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "draft::tests::abrupt_exit_keeps_the_last_complete_encrypted_revision",
+            ])
+            .current_dir(directory.path())
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(77));
+        let path = directory.path().join("isolated-draft");
+        assert_eq!(
+            load_from_directory(&path, "editor").unwrap().as_deref(),
+            Some(LAST)
+        );
+        save_to_directory(&path, "editor", r#"{"revision":4}"#).unwrap();
+        assert_eq!(
+            load_from_directory(&path, "editor").unwrap().as_deref(),
+            Some(r#"{"revision":4}"#)
+        );
+    }
+
+    #[test]
+    fn truncated_file_is_not_replaced_by_a_new_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        save_to_directory(directory.path(), "editor", "{}").unwrap();
+        let file = draft_path(directory.path(), "editor");
+        fs::write(&file, MAGIC).unwrap();
+        assert!(load_from_directory(directory.path(), "editor").is_err());
+        assert!(save_to_directory(directory.path(), "editor", "{}").is_err());
+        assert_eq!(fs::read(file).unwrap(), MAGIC);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redirected_data_and_key_are_not_followed_or_replaced() {
+        use std::os::unix::fs::symlink;
+        let directory = tempfile::tempdir().unwrap();
+        let file = draft_path(directory.path(), "editor");
+        let absent = directory.path().join("missing");
+        symlink(&absent, &file).unwrap();
+        assert!(load_from_directory(directory.path(), "editor").is_err());
+        assert!(save_to_directory(directory.path(), "editor", "{}").is_err());
+        assert!(file.is_symlink());
+        fs::remove_file(file).unwrap();
+        let key = directory.path().join(".bcs-draft.key");
+        symlink(&absent, &key).unwrap();
+        assert!(save_to_directory(directory.path(), "editor", "{}").is_err());
+        assert!(key.is_symlink());
+        assert!(!absent.exists());
     }
 
     #[test]

@@ -53,7 +53,7 @@ function stringValue(value: unknown): string {
 /** One restore path for encrypted drafts and imported BCS files. Invalid drafts must never autosave defaults. */
 export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null {
   const raw = record(value);
-  if (!raw || raw.version !== 1 || !Array.isArray(raw.blocks) || raw.blocks.length === 0) return null;
+  if (!raw || raw.version !== 1 || !Array.isArray(raw.blocks) || !raw.blocks.length || raw.blocks.length > 2_000) return null;
   if (typeof raw.unitName !== "string" || typeof raw.reportDate !== "string"
     || typeof raw.authorizedStrength !== "number" || !Number.isFinite(raw.authorizedStrength)) return null;
   if (raw.battalionHeading !== undefined && !validBattalionHeading(raw.battalionHeading)) return null;
@@ -67,6 +67,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   const knownKinds = new Set(BLOCK_TYPES.map((item) => item.value));
   const seenIds = new Set<string>();
   const blocks: StructureBlock[] = [];
+  let slotsTotal = 0;
   for (const value of raw.blocks) {
     const block = record(value);
     if (!block || typeof block.id !== "string" || !block.id || seenIds.has(block.id)
@@ -75,6 +76,8 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     const kind = block.kind as BlockKind;
     const slots = typeof block.slots === "number" ? block.slots : 1;
     if (!Number.isInteger(slots) || slots < 1 || slots > 2_000) return null;
+    slotsTotal += slots;
+    if (slotsTotal > 20_000) return null;
     blocks.push({
       id: block.id, kind,
       name: normalizeLegacyBlockName(kind, stringValue(block.name)) || defaultBlockName(kind),
@@ -139,14 +142,19 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   const data = normalizeEditorData(
     reconcileBlocksForStructure(structureType, preservedBlocks), peopleBySlot, raw.positions, raw.positionByBlock,
   );
+  // Reconciliation may reveal hidden legacy rows. Check before allocating row objects.
+  if (data.blocks.length > 2_000 || data.blocks.some((block) => block.slots > 2_000)
+    || data.blocks.reduce((count, block) => count + block.slots, 0) > 20_000) return null;
+  const crewIds = new Set(data.blocks.filter((block) => block.kind === "crew").map((block) => block.id));
   const commanderByBlock: Record<string, string> = {};
   if (raw.commanderByBlock !== undefined) {
     const selections = record(raw.commanderByBlock);
     if (!selections) return null;
-    const personnel = editorPersonnelRows(data);
+    const personnel = new Map(editorPersonnelRows(data).map((row) => [row.key, row]));
     for (const [blockId, key] of Object.entries(selections)) {
-      if (typeof key !== "string" || !personnel.some((row) => row.block.kind === "crew"
-        && row.block.id === blockId && row.key === key && /[^\s\u0085]/u.test(row.person.fullName))) return null;
+      if (typeof key !== "string" || !crewIds.has(blockId)) return null;
+      const row = personnel.get(key);
+      if (row?.block.id !== blockId || !/[^\s\u0085]/u.test(row.person.fullName)) return null;
       commanderByBlock[blockId] = key;
     }
   }
@@ -166,7 +174,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
         const weather = record(flight.weatherValues);
         if (!weather || FLIGHT_WEATHER_FIELDS.some(({ key }) => typeof weather[key] !== "string")) return null;
       }
-      if (data.blocks.some((block) => block.id === id && block.kind === "crew")) flightPlanByBlock[id] = crewFlightData(flight);
+      if (crewIds.has(id)) flightPlanByBlock[id] = crewFlightData(flight);
     }
   }
   const draft: WorkspaceDraft = {

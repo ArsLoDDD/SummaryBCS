@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ChevronDown, ChevronUp, Download, LoaderCircle, Minus, Plus, Trash2, Upload, Users } from "lucide-react";
+import WorkspaceCloseGuard from "./WorkspaceCloseGuard";
+import { ArrowRightLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, LoaderCircle, Minus, Plus, Trash2, Upload, Users } from "lucide-react";
 import CustomSelect, { type CustomSelectOption } from "./CustomSelect";
 import BcsDataPanel, { type BcsDataTab } from "./BcsDataPanel";
 import ReportDateControl from "./ReportDateControl";
@@ -15,14 +15,21 @@ import { journalDate } from "./documentDate";
 import { validCrewDate } from "./crewRegister";
 import { EditorDialog } from "./EditorDialog";
 import {
+  assignEditorPerson,
+  clearEditorSlot,
   normalizeEditorData,
+  type EditorPersonnelRow,
   removeEditorBlock,
   updateEditorBlock,
   type BcsEditorData,
 } from "./bcsEditorData";
 import { restoreWorkspaceDraft, type RestoredWorkspace, type WorkspaceDraft } from "./bcsWorkspaceDraft";
 import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
-import { flushWorkspaceSaves, registerWorkspaceFlush } from "./workspaceClose";
+import { registerWorkspaceFlush } from "./workspaceClose";
+import { bcsTablePages } from "./bcsTablePages";
+import { nameConflict, rosterConflict, rosterIndex } from "./rosterIdentity";
+import RosterNameField from "./RosterNameField";
+import { MovePersonDialog } from "./BlockRoster";
 import { buildBcsSheetSummary } from "./bcsSummary";
 import { reconcileCrewCommanders, type SharedEditorBridge } from "./editorShared";
 import { crewFlightData, type CrewFlightData, type FlightPlanByBlock } from "./flightPlan";
@@ -67,6 +74,7 @@ import {
 
 interface Props {
   variant: "template" | "editor";
+  active?: boolean;
   view?: "bcs" | "data";
   onSharedState?: (bridge: SharedEditorBridge) => void;
   externalBusy?: boolean;
@@ -226,7 +234,7 @@ function BcsColGroup() {
   );
 }
 
-export default function BcsWorkspace({ variant, view, onSharedState, externalBusy = false, dataTab, onDataTabChange }: Props) {
+export default function BcsWorkspace({ variant, view, active = true, onSharedState, externalBusy = false, dataTab, onDataTabChange }: Props) {
   const isEditor = variant === "editor";
   const [unitName, setUnitName] = useState("");
   const [battalionHeading, setBattalionHeading] = useState(DEFAULT_BATTALION_HEADING);
@@ -247,7 +255,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
   externalBusyRef.current = externalBusy;
   const paymentAvailabilityRef = useRef({ ready: false, blocked: false, busy: false });
   const [structureType, setStructureType] = useState<StructureType>("company");
-  const [authorizedStrength, setAuthorizedStrength] = useState(10);
+  const [authorizedStrength, setAuthorizedStrength] = useState(1);
   const [core, setCore] = useState<{ data: BcsEditorData; commanderByBlock: Record<string, string>; paymentRosterData?: BcsEditorData } & PaymentBcsLiveBinding>(() => ({
     data: normalizeEditorData(createDefaultCompanyBlocks(), {}),
     commanderByBlock: {},
@@ -306,7 +314,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
   const [openBlocks, setOpenBlocks] = useState<Set<string>>(() => new Set());
   const [editorTab, setEditorTab] = useState<"bcs" | "data">("bcs");
   const currentView = view ?? editorTab;
-  const [blockToDelete, setBlockToDelete] = useState<string | null>(null);
+  const [rosterAction, setRosterAction] = useState<{ kind: "move" | "clear"; row: EditorPersonnelRow } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const changeDocumentRequisites = useCallback((next: DocumentRequisites) => {
@@ -326,12 +334,15 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
   paymentAvailabilityRef.current = { ready: draftReady, blocked: draftLoadBlocked, busy };
   const [paymentSnapshot, setPaymentSnapshot] = useState<BcsPaymentSnapshot>();
   const [tableZoom, setTableZoom] = useState(80);
+  const [pageIndex, setPageIndex] = useState(0);
+  const tablePages = useMemo(() => bcsTablePages(blocks), [blocks]);
+  const page = Math.min(pageIndex, Math.max(0, tablePages.length - 1));
+  const visiblePage = tablePages[page];
   const saveQueue = useMemo(() => new WorkspaceSaveQueue((payload) =>
     invoke<void>("save_workspace_draft", { variant, payload }),
   ), [variant]);
   const latestDraftPayload = useRef("");
   const saveGeneration = useRef(0);
-  const closeInProgress = useRef(false);
   const busyRef = useRef(false);
   busyRef.current = busy;
 
@@ -345,11 +356,14 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     authorizedStrength,
     exportBlocks,
   );
+  const identities = useMemo(() => rosterIndex(editorData), [editorData]);
+  const rosterError = isEditor ? rosterConflict(editorData, identities) : "";
   const personValidation = useMemo(() => {
     const missing = new Set<string>();
     let incompleteCount = 0;
     if (isEditor) {
       people.forEach((person) => {
+        if (!personHasAnyData(person)) return;
         const missingForPerson = missingRequiredPersonFields(person);
         if (missingForPerson.length > 0) incompleteCount += 1;
         missingForPerson.forEach((field) => missing.add(field));
@@ -358,9 +372,9 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     return { incompleteCount, missingFields: [...missing] };
   }, [isEditor, people]);
   const personValidationError = personValidation.incompleteCount > 0
-    ? `Не заповнено місць: ${personValidation.incompleteCount}. Для кожного вкажіть: ${personValidation.missingFields.join(", ")}.`
+    ? `Неповних карток: ${personValidation.incompleteCount}. Для кожного вкажіть: ${personValidation.missingFields.join(", ")}.`
     : "";
-  const exportUnavailableReason = !validBattalionHeading(battalionHeading) ? "Перевірте назву старшого підрозділу в Даних: не більше 500 символів без переносів рядків." : workspaceValidationError || personValidationError;
+  const exportUnavailableReason = !validBattalionHeading(battalionHeading) ? "Перевірте назву старшого підрозділу в Даних: не більше 500 символів без переносів рядків." : rosterError || workspaceValidationError || personValidationError;
   const sheetSummary = useMemo(() => buildBcsSheetSummary(authorizedStrength, blocks, peopleBySlot),
     [authorizedStrength, blocks, peopleBySlot]);
   const tauriAvailable = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -439,10 +453,12 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     ...[...new Set(blocks.map((block) => block.uavType).filter((value) => value && !UAV_TYPES.some((type) => type === value)))].map((value) => ({ value, label: `${value} (невідоме значення)`, disabled: true })),
   ];
   const rankOptions = [
+    { value: "", label: "Не вказано" },
     ...RANKS.map((value) => ({ value, label: value })),
     ...[...new Set(people.map((person) => person.rank).filter((value) => value && !RANKS.some((rank) => rank === value)))].map((value) => ({ value, label: value, disabled: true })),
   ];
   const locationOptions = [
+    { value: "", label: "Не вказано" },
     ...LOCATIONS.map((value) => ({ value, label: value })),
     ...[...new Set(people.map((person) => person.location).filter((value) => value && !LOCATIONS.includes(value)))].map((value) => ({ value, label: `${value} (невідоме значення)`, disabled: true })),
   ];
@@ -454,6 +470,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
   }, []);
   const applyRestoredWorkspace = useCallback(({ draft, data }: RestoredWorkspace) => {
     applySettings(draft);
+    setPageIndex(0);
     const today = journalDate();
     // Infer the mode of a legacy draft without changing the date it saved.
     const follows = isEditor && validCrewDate(draft.reportDate) && draft.reportDate <= today
@@ -611,36 +628,11 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
   useEffect(() => {
     if (!tauriAvailable) return;
     return registerWorkspaceFlush(async () => {
+      if (busyRef.current) throw new Error("Триває робота з файлом БЧС. Дочекайтеся завершення імпорту або експорту.");
       if (!draftReady || draftLoadBlocked) return;
       await saveQueue.enqueue(latestDraftPayload.current);
       await saveQueue.flush();
     });
-  }, [tauriAvailable, draftReady, draftLoadBlocked, saveQueue]);
-
-  useEffect(() => {
-    if (!tauriAvailable) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    const appWindow = getCurrentWindow();
-    void appWindow.onCloseRequested((event) => {
-      event.preventDefault();
-      if (busyRef.current || externalBusyRef.current) return;
-      if (closeInProgress.current) return;
-      closeInProgress.current = true;
-      setBusy(true);
-      void (draftReady && !draftLoadBlocked ? saveQueue.enqueue(latestDraftPayload.current) : Promise.resolve())
-        .then(() => saveQueue.flush())
-        .then(() => flushWorkspaceSaves())
-        .then(() => appWindow.destroy())
-        .catch((cause) => {
-          closeInProgress.current = false;
-          setBusy(false);
-          setDraftStatus("error");
-          setError(`Зміни ще не збережено. Вікно залишено відкритим: ${messageFrom(cause)}`);
-        });
-    }).then((stop) => { if (disposed) stop(); else unlisten = stop; })
-      .catch((cause) => setError(`Не вдалося ввімкнути збереження перед закриттям: ${messageFrom(cause)}`));
-    return () => { disposed = true; unlisten?.(); };
   }, [tauriAvailable, draftReady, draftLoadBlocked, saveQueue]);
 
   useEffect(() => {
@@ -693,18 +685,27 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
   }
 
   function addBlock(kind: BlockKind) {
-    if (isRequiredManagementBlock(structureType, kind)) return;
+    if (kind === "unassigned" || isRequiredManagementBlock(structureType, kind)) return;
     if (structureType === "platoon" && kind === "companyManagement") return;
     if (isSingletonBlockKind(kind) && blockExists(kind)) return;
-    setEditorData(normalizeEditorData(
-      sortBlocksByBcsOrder([...blocks, createBlock(kind)]), peopleBySlot, positions, positionByBlock,
-    ));
+    const added = createBlock(kind);
+    if (blocks.length >= 2_000 || places + added.slots > 20_000) {
+      setError("У структурі може бути до 2 000 блоків і до 20 000 місць.");
+      return;
+    }
+    const next = normalizeEditorData(
+      sortBlocksByBcsOrder([...blocks, added]), peopleBySlot, positions, positionByBlock,
+    );
+    setEditorData(next);
+    const addedPage = bcsTablePages(next.blocks).findIndex(({ segments }) =>
+      segments.some(({ block }) => block.id === added.id));
+    if (addedPage >= 0) setPageIndex(addedPage);
   }
 
   function changeBlockKind(id: string, kind: BlockKind) {
     const currentBlock = blocks.find((block) => block.id === id);
     if (currentBlock && isRequiredManagementBlock(structureType, currentBlock.kind)) return;
-    if (isRequiredManagementBlock(structureType, kind)) return;
+    if (kind === "unassigned" || isRequiredManagementBlock(structureType, kind)) return;
     if (structureType === "platoon" && kind === "companyManagement") return;
     if (isSingletonBlockKind(kind) && blockExists(kind, id)) {
       setError("Такий одиничний блок уже є у структурі.");
@@ -728,7 +729,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
       peopleBySlot[personKey(id, index)],
     ).some((person) => person && personHasAnyData(person));
     if (hasPeople) {
-      setBlockToDelete(id);
+      setError("Спочатку переведіть або виключіть усіх людей із цього підрозділу.");
       return;
     }
     setEditorData(removeEditorBlock(editorData, id));
@@ -740,6 +741,10 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     field: keyof Omit<PersonInput, "blockId">,
     value: string,
   ) {
+    if (blocks.find((block) => block.id === blockId)?.kind === "unassigned") {
+      setError("Спочатку оберіть підрозділ для цієї людини через «Перемістити».");
+      return;
+    }
     const key = personKey(blockId, index);
     const nextValue = field === "fullName" ? formatFullName(value) : value;
     applyEditorData((current) => ({
@@ -749,6 +754,20 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
         [key]: { ...(current.peopleBySlot[key] ?? emptyPerson(blockId)), [field]: nextValue },
       },
     }), field === "location" || field === "rank", field === "location");
+  }
+
+  function applyRosterAction(destination?: string) {
+    if (!rosterAction) return;
+    const { row, kind } = rosterAction;
+    try {
+      if (editorData.peopleBySlot[row.key] !== row.person) throw new Error("Дані змінилися. Повторно оберіть людину.");
+      const source = { blockId: row.block.id, index: row.index };
+      if (kind === "move" && !destination) throw new Error("Виберіть підрозділ для переведення.");
+      const next = destination ? assignEditorPerson(editorData, source, destination, row.person)
+        : clearEditorSlot(editorData, source.blockId, source.index);
+      setEditorData(next);
+      setRosterAction(null);
+    } catch (error) { setError(messageFrom(error)); }
   }
 
   async function applyWorkbookImport(restored: RestoredWorkspace) {
@@ -792,6 +811,8 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
       const imported = await invoke<Record<string, unknown>>("import_bcs_editor", { path: selected });
       const restored = restoreWorkspaceDraft({ ...imported, importWarnings: imported.warnings });
       if (!restored) throw new Error("Не вдалося відновити структуру імпортованого БЧС.");
+      const duplicate = rosterConflict(restored.data);
+      if (duplicate) throw new Error(`Файл не імпортовано. ${duplicate}`);
       setBusy(false);
       const hasCurrentData = unitName.trim() || people.some(personHasAnyData) || positions.length > 0 || draftLoadBlocked;
       if (hasCurrentData) setPendingImport(restored);
@@ -862,6 +883,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
     {notification && <TransientNotification kind={notification.kind} message={notification.text} />}
     {importWarnings.length > 0 && <TransientNotification kind="warning" message={`У файлі БЧС є зауваження: ${importWarnings.length}. ${importWarnings[0].slice(0, 240)} Переглянути всі можна через «Зауваження імпорту».`} />}
   </>;
+  if (isEditor && !active) return transientFeedback;
   const recoveryDialogs = <>
     {retryDraftOpen && <EditorDialog title="Повторно відкрити чернетку?" onClose={() => setRetryDraftOpen(false)} onSubmit={(event) => { event.preventDefault(); setRetryDraftOpen(false); setLoadAttempt((current) => current + 1); }} submitLabel="Відкрити повторно">
       <p>Поточні незбережені зміни у вікні буде замінено даними чернетки. Початковий файл не змінюється.</p>
@@ -884,16 +906,12 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
           onClose={() => setPendingImport(null)} onSubmit={(event) => { event.preventDefault(); void applyWorkbookImport(pendingImport); }}>
           <p>Файл містить {pendingImport.data.blocks.length} підрозділів і {totalSlots(pendingImport.data.blocks)} місць для людей. Поточні дані будуть замінені. Перед заміною програма збереже їхню зашифровану резервну копію.</p>
         </EditorDialog>}
-        {blockToDelete && (
-          <EditorDialog title="Видалити підрозділ?" className="editor-confirm-dialog" destructive submitLabel="Видалити"
-            onClose={() => setBlockToDelete(null)} onSubmit={(event) => {
-              event.preventDefault();
-              setEditorData(removeEditorBlock(editorData, blockToDelete));
-              setBlockToDelete(null);
-            }}>
-            <p>Блок «{blocks.find((block) => block.id === blockToDelete)?.name}» і всі заповнені в ньому люди будуть видалені. Щоб зберегти людей, спочатку перенесіть їх у вкладці «Дані».</p>
-          </EditorDialog>
-        )}
+        {rosterAction?.kind === "move" && <MovePersonDialog data={editorData} row={rosterAction.row}
+          onClose={() => setRosterAction(null)} onMove={applyRosterAction} />}
+        {rosterAction?.kind === "clear" && <EditorDialog title="Виключити людину з БЧС?" className="editor-confirm-dialog" destructive submitLabel="Виключити"
+          onClose={() => setRosterAction(null)} onSubmit={(event) => { event.preventDefault(); applyRosterAction(); }}>
+          <p>Картку «{rosterAction.row.person.fullName || "Без ПІБ"}» буде видалено з поточного БЧС і довідника. Місце залишиться вільним. Щоб зберегти картку, скористайтеся дією «Перемістити».</p>
+        </EditorDialog>}
         <section className="workspace-panel bcs-document-panel">
           {(view === undefined || currentView === "bcs") && <nav className="bcs-editor-tabs" aria-label="Розділи редактора">
             {view === undefined && <>
@@ -908,7 +926,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
               <input
                 value={unitName}
                 onChange={(event) => setUnitName(event.target.value)}
-                placeholder="Наприклад: 1 РУБАК"
+                placeholder="Назва підрозділу"
               />
             </label>
             <ReportDateControl value={reportDate} onChange={changeReportDate} disabled={busy || !draftReady || draftLoadBlocked} label="Дата БЧС" previousLabel="Попередня дата БЧС" nextLabel="Наступна дата БЧС" />
@@ -955,6 +973,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
               onCommanderChange={changeCommander}
             />
           ) : <>
+          {rosterError && <div className="bcs-roster-conflict" role="alert">{rosterError}</div>}
           <div className="bcs-toolbar">
             <strong>Додати блок</strong>
             <div className="add-block-row" aria-label="Додати блок структури">
@@ -973,6 +992,21 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
                 );
               })}
             </div>
+            {tablePages.length > 1 && (
+              <div className="bcs-zoom-control bcs-page-control" role="group" aria-label="Рядки таблиці БЧС">
+                <button type="button" aria-label="Попередні рядки БЧС" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>
+                  <ChevronLeft size={16} />
+                </button>
+                <select aria-label="Показати рядки БЧС" value={page} onChange={(event) => setPageIndex(Number(event.target.value))}>
+                  {tablePages.map(({ offset, count }, index) => (
+                    <option key={offset} value={index}>{offset + 1}–{offset + count} із {places}</option>
+                  ))}
+                </select>
+                <button type="button" aria-label="Наступні рядки БЧС" disabled={page === tablePages.length - 1} onClick={() => setPageIndex(page + 1)}>
+                  <ChevronRight size={16} />
+                </button>
+              </div>
+            )}
             <div className="bcs-zoom-control" aria-label="Масштаб таблиці">
               <span>Масштаб</span>
               <button
@@ -995,7 +1029,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
             </div>
           </div>
 
-          <div className="bcs-table-scroll">
+          <div className="bcs-table-scroll" key={page}>
             <div
               className="bcs-table-scale"
               style={{ "--bcs-table-zoom": tableZoom / 100 } as CSSProperties}
@@ -1012,7 +1046,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
                           aria-label="Назва підрозділу в заголовку БЧС"
                           value={unitName}
                           onChange={(event) => setUnitName(event.target.value)}
-                          placeholder="1 РУБАК"
+                          placeholder="Назва підрозділу"
                         />
                         {battalionHeading && <span>{battalionHeading}</span>}
                       </div>
@@ -1026,13 +1060,13 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
                   {BCS_HEADERS.map((header) => <th key={header}>{header}</th>)}
                 </tr>
                 <tr className="bcs-sheet-unit-row">
-                  <th colSpan={16}>{unitName.trim() || "1 РУБАК"}</th>
+                  <th colSpan={16}>{unitName.trim() || "Підрозділ"}</th>
                 </tr>
               </thead>
-              {blocks.map((block) => {
-                const rowCount = normalizedSlots(block.slots);
+              {visiblePage?.segments.map(({ block, start, count: rowCount }) => {
                 const requiredManagement = isRequiredManagementBlock(structureType, block.kind);
                 const blockOptions = BLOCK_TYPES.filter((item) => {
+                  if (item.value === "unassigned") return block.kind === item.value;
                   if (structureType === "company" && item.value === "companyManagement") {
                     return item.value === block.kind;
                   }
@@ -1050,12 +1084,14 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
 
                 return (
                   <tbody key={block.id} className={`bcs-block ${blockClass}`}>
-                    {Array.from({ length: rowCount }, (_, personIndex) => {
+                    {Array.from({ length: rowCount }, (_, localIndex) => {
+                      const personIndex = start + localIndex;
                       const key = personKey(block.id, personIndex);
                       const person = peopleBySlot[key] ?? emptyPerson(block.id);
+                      const occupied = personHasAnyData(person);
                       return (
                         <tr key={key}>
-                          {personIndex === 0 && (
+                          {localIndex === 0 && (
                             <>
                               <td rowSpan={rowCount} className="bcs-block-cell bcs-section-cell">
                                 <div className={`bcs-cell-stack${blockNameIsSection(block.kind) ? " bcs-cell-stack-named" : ""}`}>
@@ -1171,7 +1207,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
                             </>
                           )}
                           <td><input aria-label={`Посада по штату, рядок ${personIndex + 1}`} value={person.position} onChange={(event) => updatePerson(block.id, personIndex, "position", event.target.value)} /></td>
-                          <td className={!person.rank.trim() ? "bcs-warning-cell" : ""}>
+                          <td className={occupied && !person.rank.trim() ? "bcs-warning-cell" : ""}>
                             <CustomSelect
                               ariaLabel={`Військове звання, рядок ${personIndex + 1}`}
                               value={person.rank}
@@ -1180,9 +1216,21 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
                               onChange={(value) => updatePerson(block.id, personIndex, "rank", value)}
                             />
                           </td>
-                          <td className={!person.fullName.trim() ? "bcs-warning-cell" : ""}><input aria-label={`П.І.Б., рядок ${personIndex + 1}`} value={person.fullName} onChange={(event) => updatePerson(block.id, personIndex, "fullName", event.target.value)} /></td>
+                          <td className={identities.duplicates.has(key) || (occupied && !person.fullName.trim()) ? "bcs-warning-cell" : ""}>
+                            <div className="bcs-roster-cell">
+                              <RosterNameField label={`П.І.Б., рядок ${personIndex + 1}`} value={person.fullName}
+                                validate={(value) => nameConflict(editorData, key, formatFullName(value), identities)}
+                                onChange={(value) => updatePerson(block.id, personIndex, "fullName", value)} onError={setError} />
+                              {occupied && <div>
+                                <button type="button" title="Перемістити" aria-label={`Перемістити ${person.fullName || "з місця " + (personIndex + 1)}`}
+                                  onClick={() => setRosterAction({ kind: "move", row: { key, block, index: personIndex, person } })}><ArrowRightLeft size={15} /></button>
+                                <button type="button" title="Виключити з БЧС" aria-label={`Виключити з БЧС ${person.fullName || "з місця " + (personIndex + 1)}`}
+                                  onClick={() => setRosterAction({ kind: "clear", row: { key, block, index: personIndex, person } })}><Trash2 size={15} /></button>
+                              </div>}
+                            </div>
+                          </td>
                           <td><input aria-label={`Функціональні обов'язки, рядок ${personIndex + 1}`} value={person.duties} onChange={(event) => updatePerson(block.id, personIndex, "duties", event.target.value)} /></td>
-                          <td className={!LOCATIONS.includes(person.location) ? "bcs-warning-cell" : ""}>
+                          <td className={occupied && !LOCATIONS.includes(person.location) ? "bcs-warning-cell" : ""}>
                             <CustomSelect
                               ariaLabel={`Де знаходиться, рядок ${personIndex + 1}`}
                               value={person.location}
@@ -1204,7 +1252,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
                 <tr className="bcs-summary-gap"><td colSpan={16} /></tr>
                 <tr className="bcs-summary-title-row">
                   <td colSpan={4} />
-                  <td className="bcs-summary-title">БЧС {unitName.trim() || "1 РУБАК"}:</td>
+                  <td className="bcs-summary-title">БЧС {unitName.trim() || "Підрозділ"}:</td>
                   <td />
                   <td colSpan={2} />
                   <td className="bcs-summary-title">БЧС по функціоналу:</td>
@@ -1269,6 +1317,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
 
   return (
     <main className="app-shell workspace-shell">
+      <WorkspaceCloseGuard />
       {transientFeedback}
       {recoveryDialogs}
       <header className="app-header workspace-header">
@@ -1289,7 +1338,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
             <input
               value={unitName}
               onChange={(event) => setUnitName(event.target.value)}
-              placeholder="Наприклад: 1 РУБАК"
+              placeholder="Назва підрозділу"
             />
           </label>
           <ReportDateControl value={reportDate} onChange={changeReportDate} disabled={busy || !draftReady || draftLoadBlocked} label="Дата БЧС" previousLabel="Попередня дата БЧС" nextLabel="Наступна дата БЧС" />
@@ -1348,6 +1397,7 @@ export default function BcsWorkspace({ variant, view, onSharedState, externalBus
           {blocks.map((block, index) => {
             const requiredManagement = isRequiredManagementBlock(structureType, block.kind);
             const blockOptions = BLOCK_TYPES.filter((item) => {
+              if (item.value === "unassigned") return block.kind === item.value;
               if (structureType === "company" && item.value === "companyManagement") {
                 return item.value === block.kind;
               }

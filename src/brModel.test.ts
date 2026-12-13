@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
-  BR_MAX_DRAFT_BYTES, brDocumentMarkers, brFileName, brMarkerLabel, buildBrParagraphEdits,
+  BR_MAX_DRAFT_BYTES, BR_MAX_TEMPLATE_BYTES, brDocumentMarkers, brFileName, brMarkerLabel, buildBrParagraphEdits,
   createBrDocument, createBrLiteralInsertion, createBrWorkspace, decodeManualDocumentBytes, duplicateBrDocument,
   encodeManualDocumentBytes, restoreBrWorkspace, serializeBrWorkspace, validateBrDraftPayload,
   type BrDocument, type ImportedManualDocument,
@@ -34,6 +34,36 @@ describe("manual Word document model", () => {
     original.bytes[4] = 99; original.paragraphs[0].text = "Стороння зміна";
     expect(decodeManualDocumentBytes(created.template)[4]).toBe(0);
     expect(created.template.paragraphs[0].text).toBe("Назва: {{Назва}}");
+  });
+  it("checks a shared maximum-size template once without decoding its full contents on restore", () => {
+    const doc = document();
+    const value = btoa("PK\x03\x04" + "\0".repeat(BR_MAX_TEMPLATE_BYTES - 4));
+    doc.template.contentBase64 = value;
+    const copy = structuredClone(doc);
+    copy.id = "copy";
+    const decode = vi.spyOn(globalThis, "atob");
+    try {
+      const restored = restoreBrWorkspace({ ...state(doc), documents: [doc, copy] });
+      expect(restored.documents).toHaveLength(2);
+      expect(decode.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(decode.mock.calls.every(([input]) => input.length <= 8)).toBe(true);
+    } finally { decode.mockRestore(); }
+    expect(decodeManualDocumentBytes(doc.template)).toHaveLength(BR_MAX_TEMPLATE_BYTES);
+    // One extra byte fits the same encoded length by removing one padding character.
+    copy.template.contentBase64 = value.slice(0, -4) + "AAA=";
+    expect(() => restoreBrWorkspace({ ...state(doc), documents: [doc, copy] })).toThrow("Word");
+  });
+  it("accepts only canonical Base64 padding, a strict alphabet and the complete ZIP signature", () => {
+    const doc = document();
+    for (const [index, value] of ["UEsDBA==", "UEsDBAA=", "UEsDBAAA"].entries()) {
+      doc.template.contentBase64 = value;
+      expect(decodeManualDocumentBytes(restoreBrWorkspace(state(doc)).documents[0].template)).toHaveLength(index + 4);
+    }
+    for (const value of ["UEsDBB==", "UEsDBAB=", "UEsDBA=", "UEsDB===", "UEsD=A==", "UEsDBA==AAAA", "UEsDBA \n", "UEsDBA-_", "UEsDBQ=="]) {
+      doc.template.contentBase64 = value;
+      expect(() => restoreBrWorkspace(state(doc)), value).toThrow();
+      expect(() => decodeManualDocumentBytes(doc.template), value).toThrow();
+    }
   });
   it("derives fields only from markers in user text, never from roster or document semantics", () => {
     const doc = document();

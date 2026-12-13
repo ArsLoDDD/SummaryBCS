@@ -269,13 +269,13 @@ fn read_optional(path: &Path, maximum: usize) -> Result<Option<Vec<u8>>, String>
 }
 
 #[cfg(unix)]
-fn sync_directory(directory: &Path) -> Result<(), String> {
+pub(super) fn sync_directory(directory: &Path) -> Result<(), String> {
     File::open(directory)
         .and_then(|file| file.sync_all())
         .map_err(|_| "Не вдалося зафіксувати зміни каталогу на диску.".into())
 }
 #[cfg(not(unix))]
-fn sync_directory(_directory: &Path) -> Result<(), String> {
+pub(super) fn sync_directory(_directory: &Path) -> Result<(), String> {
     Ok(())
 }
 

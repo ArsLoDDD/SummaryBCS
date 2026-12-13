@@ -1,7 +1,22 @@
-import { editorPersonnelRows, normalizeEditorData, type BcsEditorData, type BcsPosition } from "./bcsEditorData";
-import { crewFlightData, FLIGHT_TASKS, type CrewFlightData, type FlightPlanByBlock } from "./flightPlan";
-import { formatFlightWeather, type FlightWeatherValues } from "./flightWeather";
-import { emptyPerson, personKey, type PersonInput, type StructureBlock } from "./structure";
+import { editorPersonnelRows, normalizeEditorData, type BcsEditorData, type BcsPosition } from "../bcsEditorData";
+import { crewFlightData, FLIGHT_TASKS, type CrewFlightData, type FlightPlanByBlock } from "../flightPlan";
+import { formatFlightWeather, type FlightWeatherValues } from "../flightWeather";
+import { createBlock, emptyPerson, personKey, type PersonInput, type StructureBlock } from "../structure";
+
+export function createTestCompanyBlocks(): StructureBlock[] {
+  const crews = Array.from({ length: 6 }, (_, index) => ({
+    ...createBlock("crew"),
+    name: `ЕКІПАЖ ${index + 1}`,
+  }));
+  const department = createBlock("department");
+  return [
+    ...crews,
+    createBlock("companyManagement"),
+    createBlock("platoonManagement"),
+    { ...department, name: "Відділення 1" },
+    createBlock("custom"),
+  ];
+}
 
 export interface FlightPlanTestSnapshot {
   unitName: string;

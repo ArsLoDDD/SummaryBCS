@@ -50,7 +50,8 @@ export function trackCrewExport(pending: { current: Promise<void> | null }, acti
   return operation;
 }
 
-export default function SharedCrewRegister({ source, onOpenData }: {
+export default function SharedCrewRegister({ source, onOpenData, active = true }: {
+  active?: boolean;
   source: SharedEditorBridge | null;
   onOpenData: () => void;
 }) {
@@ -66,9 +67,9 @@ export default function SharedCrewRegister({ source, onOpenData }: {
   const exportPromise = useRef<Promise<void> | null>(null);
   const legacyRead = useRef<Promise<LegacyResult> | null>(null);
   const native = nativeAvailable();
-  const document = useMemo(() => source?.ready && !source.blocked ? projectSharedCrewDocument(source) : null, [source]);
+  const document = useMemo(() => active && source?.ready && !source.blocked ? projectSharedCrewDocument(source) : null, [source, active]);
   const flightDocument = useMemo(() => source?.ready && !source.blocked ? projectFlightPlan(source) : null, [source]);
-  const issues = useMemo(() => source?.ready && !source.blocked ? flightPlanIssues(source) : [], [source]);
+  const issues = useMemo(() => source?.ready && !source.blocked ? flightPlanIssues(source, flightDocument) : [], [source, flightDocument]);
   const unavailable = !source || !source.ready || source.blocked;
   const exportError = flightDocument ? issues[0] ?? "" : "Дочекайтеся завантаження спільних даних.";
   const priorArchive = useRef({ date: "", content: "" });
@@ -141,6 +142,7 @@ export default function SharedCrewRegister({ source, onOpenData }: {
     return operation;
   }
 
+  if (!active) return null;
   return <section className="crew-register shared-crew-register" aria-label="План польотів зі спільних даних">
     <header className="crew-register-header">
       <h2>План польотів</h2>

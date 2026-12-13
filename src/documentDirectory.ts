@@ -11,6 +11,24 @@ function names(rows: readonly DirectoryName[]): DirectoryName[] {
   return rows.map(({ id, name }) => ({ id, name: line(name) })).filter((row) => row.name).sort(byName);
 }
 
+/** A text field borrows only existing crew labels, never a new directory row. */
+export function crewStrips(data?: BcsEditorData) {
+  const byCrew = new Map<string, string>();
+  const unique = new Map<string, DirectoryName>();
+  if (data) {
+    const linked = new Map(data.positions.map((position) => [position.id, position.workSector]));
+    for (const block of data.blocks) {
+      if (block.kind !== "crew") continue;
+      const name = line(linked.get(data.positionByBlock[block.id]) ?? "") || line(block.workSector);
+      if (!name || name.length > 250) continue;
+      byCrew.set(block.id, name);
+      const key = name.toLocaleUpperCase("uk");
+      if (!unique.has(key)) unique.set(key, { id: key, name });
+    }
+  }
+  return { byCrew, rows: [...unique.values()].sort(byName) };
+}
+
 function displayPeople(data: BcsEditorData): DirectoryPerson[] {
   return editorPersonnelRows(data).flatMap(({ key, block, person }: EditorPersonnelRow) => {
     const name = line(person.fullName);

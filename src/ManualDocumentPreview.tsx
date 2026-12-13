@@ -1,3 +1,4 @@
+import { wordPreviews } from "./wordPreviewQueue";
 import { journalDocument, type JournalSheet } from "./journalSheet";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -68,11 +69,17 @@ export default function ManualDocumentPreview({ template = noTemplate, edits = n
       shownId.current = documentId;
       if (viewportRef.current) { viewportRef.current.scrollTop = 0; viewportRef.current.scrollLeft = 0; }
     }
-    if (!active || !native || (!template.length && !journalSheet)) { setBusy(false); return; }
+    if (!active || !native || (!template.length && !journalSheet)) {
+      if (!active) contentRef.current?.replaceChildren();
+      setBusy(false);
+      return;
+    }
     let disposed = false;
     const timer = window.setTimeout(() => {
       setBusy(true);
-      void (journalSheet ? invoke<number[]>("journal_render_day", { sheet: journalDocument(journalSheet) }) : invoke<number[]>("manual_document_render", { template, edits })).then(async (bytes) => {
+      void wordPreviews.enqueue(async () => {
+        if (disposed || generation.current !== current) return;
+        const bytes = await (journalSheet ? invoke<number[]>("journal_render_day", { sheet: journalDocument(journalSheet) }) : invoke<number[]>("manual_document_render", { template, edits }));
         if (disposed || generation.current !== current) return;
         const { renderAsync } = await import("docx-preview");
         if (disposed || generation.current !== current) return;

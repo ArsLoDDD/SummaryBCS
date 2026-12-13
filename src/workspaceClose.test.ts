@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { captureWorkspaceSaves, flushWorkspaceSaves, registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCloseController, captureWorkspaceSaves, flushWorkspaceSaves, registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 
 describe("saving all editor documents before close", () => {
   it("tracks the whole export dialog and write, prevents duplicate operations and waits across tabs", async () => {
@@ -111,5 +111,90 @@ describe("saving all editor documents before close", () => {
     finish();
     await expect(operation).rejects.toThrow("failed captured save");
     expect(settled).toBe(true);
+  });
+});
+
+describe("bounded native window close", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  function make(save: () => Promise<void>, destroy = vi.fn(async (): Promise<void> => {})) {
+    const publish = vi.fn();
+    const acknowledge = vi.fn(async (): Promise<void> => {});
+    const guard = createCloseController(save, destroy, publish, acknowledge);
+    const event = { preventDefault: vi.fn() };
+    return { guard, event, publish, destroy, acknowledge };
+  }
+  it("prevents each native default and coalesces repeated requests while saving and closing", async () => {
+    const save = vi.fn(async () => undefined);
+    const { guard, event, destroy, publish, acknowledge } = make(save);
+    acknowledge.mockImplementationOnce(() => new Promise(() => {})).mockRejectedValueOnce("IPC unavailable");
+    guard.request(event); guard.request(event);
+    expect(acknowledge).toHaveBeenCalledTimes(2);
+    expect(save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    guard.request(event);
+    expect(event.preventDefault).toHaveBeenCalledTimes(3);
+    expect(acknowledge).toHaveBeenCalledTimes(3);
+    expect(save).toHaveBeenCalledOnce();
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(publish.mock.calls.map(([s]) => s.phase)).toEqual(["saving", "closing"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("keeps an endless save bounded and requires a separate user choice to discard changes", async () => {
+    const { guard, event, destroy, publish } = make(() => new Promise(() => {}));
+    guard.request(event);
+    guard.discard();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed", step: "saving" }));
+    guard.request(event);
+    expect(destroy).not.toHaveBeenCalled();
+    guard.discard(); guard.discard();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(destroy).toHaveBeenCalledOnce();
+  });
+  it("never destroys a window after a late save, whether timed out, cancelled, or unmounted", async () => {
+    for (const action of ["timeout", "cancel", "dispose"] as const) {
+      let finish!: () => void;
+      const { guard, event, destroy } = make(() => new Promise<void>((resolve) => { finish = resolve; }));
+      guard.request(event);
+      await vi.advanceTimersByTimeAsync(0);
+      if (action === "timeout") await vi.advanceTimersByTimeAsync(10_000);
+      else guard[action]();
+      finish();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+  it("allows cancel and retry without auto-discarding after a rejected or synchronous failure", async () => {
+    const save = vi.fn(async () => undefined).mockRejectedValueOnce("Помилка запису").mockImplementationOnce(() => { throw new Error("Перевірте файл"); });
+    const { guard, event, publish, destroy } = make(save);
+    guard.request(event);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(publish).toHaveBeenLastCalledWith({ phase: "failed", step: "saving", detail: "Помилка запису" });
+    guard.cancel();
+    expect(publish).toHaveBeenLastCalledWith(null);
+    guard.request(event);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(destroy).not.toHaveBeenCalled();
+    guard.retry(); guard.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(destroy).toHaveBeenCalledOnce();
+  });
+  it("handles a stuck or rejected destroy call without repeating a completed save", async () => {
+    const save = vi.fn(async () => undefined);
+    const destroy = vi.fn(async (): Promise<void> => {}).mockImplementationOnce(() => new Promise(() => {})).mockRejectedValueOnce("Відмова");
+    const { guard, event, publish } = make(save, destroy);
+    guard.request(event);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed", step: "closing" }));
+    guard.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(publish).toHaveBeenLastCalledWith({ phase: "failed", step: "closing", detail: "Відмова" });
+    guard.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(destroy).toHaveBeenCalledTimes(3);
+    expect(save).toHaveBeenCalledOnce();
   });
 });

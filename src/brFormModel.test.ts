@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BR_ACKNOWLEDGEMENTS_MARKER, BR_FORM_SECTION_MARKERS, isBrFormTemplate, restoreBrAcknowledgements } from "./brFormModel";
+import { BR_ACKNOWLEDGEMENTS_MARKER, BR_FORM_SECTION_MARKERS, BR_SECTION_THREE_LEAD_KEY, isBrFormTemplate, restoreBrAcknowledgements } from "./brFormModel";
 import { applyBrAdministrativeDefaults, brAdministrativeDefaults, createNewBrDraft } from "./brRequisites";
 import { buildBrParagraphEdits, createBrDocument, duplicateBrDocument, restoreBrWorkspace, serializeBrWorkspace } from "./brModel";
 
@@ -16,10 +16,10 @@ const entries = [{ id: "a", position: "Посада 1", rank: "Звання 1", 
   { id: "b", position: "Посада 2", rank: "", fullName: "Приклад 2" }];
 
 describe("manual BR form", () => {
-  it("initializes the editable recipient only for a new built-in document", async () => {
+  it("leaves the recipient unset on new documents and preserves an intentional blank", async () => {
     const imported = { fileName: "Форма.docx", bytes: [80, 75, 3, 4], paragraphs: fixture().template.paragraphs };
     const doc = await createNewBrDraft(null, async () => imported, now);
-    expect(doc.fieldValues["{{Кому адресована БР}}"]).toBe("Командирам 1 та 2 взводу");
+    expect(doc.fieldValues).not.toHaveProperty("{{Кому адресована БР}}");
     expect(doc.fieldValues).not.toHaveProperty("{{Номер БР}}");
     doc.fieldValues["{{Кому адресована БР}}"] = "";
     const restored = restoreBrWorkspace({ version: 1, documents: [doc], selectedId: doc.id });
@@ -84,6 +84,29 @@ describe("manual BR form", () => {
     expect(reloaded.sectionThreeBlocks).toEqual(doc.sectionThreeBlocks);
     expect(render({ ...reloaded, sectionThreeBlocks: reloaded.sectionThreeBlocks?.slice(1) })).toBe("Збережений вступ\nПопередня вставка\n3.1. Другий блок\n3.1.1. Ручний пункт");
     expect(duplicateBrDocument(reloaded, now).sectionThreeBlocks).toEqual([]);
+  });
+
+  it("keeps the optional unnumbered line after legacy insertions and before 3.1, including on restore", () => {
+    const doc = fixture();
+    const render = (document: ReturnType<typeof fixture>) => buildBrParagraphEdits(document).find(({ id }) => id === "p:4")?.text;
+    doc.fieldValues[BR_SECTION_THREE_LEAD_KEY] = "НАКАЗУЮ:";
+    expect(render(doc)).toBe("НАКАЗУЮ:");
+    doc.fieldValues["{{Розділ 3}}"] = "Вступ\n  Наказую:  ";
+    doc.literalInsertions = [{ id: "past", paragraphId: "p:4", text: "Збережений текст" }];
+    doc.sectionThreeBlocks = [
+      { id: "b1", text: "Блок А", items: [{ id: "i1", text: "Пункт А" }] },
+      { id: "b2", text: "Блок Б", items: [] },
+    ];
+    const reloaded = restoreBrWorkspace(JSON.parse(serializeBrWorkspace({ version: 1, documents: [doc], selectedId: doc.id }))).documents[0];
+    expect(render(reloaded)).toBe("Вступ\nЗбережений текст\nНАКАЗУЮ:\n3.1. Блок А\n3.1.1. Пункт А\n3.2. Блок Б");
+    expect(reloaded.fieldValues).toEqual(doc.fieldValues);
+    expect(render({ ...reloaded, sectionThreeBlocks: doc.sectionThreeBlocks.slice(1) })).toBe("Вступ\nЗбережений текст\nНАКАЗУЮ:\n3.1. Блок Б");
+    reloaded.fieldValues[BR_SECTION_THREE_LEAD_KEY] = "";
+    expect(render(reloaded)).toContain("Вступ\n  Наказую:  \nЗбережений текст\n3.1.");
+    reloaded.fieldValues["{{Розділ 3}}"] = "";
+    reloaded.fieldValues[BR_SECTION_THREE_LEAD_KEY] = "Рядок {{Розділ 1}}";
+    expect(render(reloaded)).toContain("Збережений текст\nРядок {{Розділ 1}}\n3.1.");
+    expect(duplicateBrDocument(reloaded, now).fieldValues).not.toHaveProperty(BR_SECTION_THREE_LEAD_KEY);
   });
 
   it("rejects malformed numbered blocks and changes exceeding the Word paragraph limit", () => {

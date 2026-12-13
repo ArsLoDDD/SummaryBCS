@@ -7,6 +7,7 @@ import { createEditorPosition, type BcsEditorData } from "./bcsEditorData";
 import { createBlock, emptyPerson, personKey } from "./structure";
 import CustomSelect from "./CustomSelect";
 import DocumentTextEditor from "./DocumentTextEditor";
+import DocumentPeopleFields from "./DocumentPeopleFields";
 import { spreadsheetPattern } from "./documentPlaceholders";
 import { fillDocumentText, missingFields, restoreDocumentFill, startDocumentText } from "./documentTextFields";
 
@@ -29,14 +30,14 @@ function nodes(node: ReactNode): Element[] {
 function editor(pattern: string) {
   const ids = ["А", "Б", "В"];
   const data: BcsEditorData = {
-    blocks: ids.map((id) => ({ ...createBlock("crew"), name: "Група " + id, id, slots: 1 })),
+    blocks: ids.map((id) => ({ ...createBlock("crew"), name: "Група " + id, id, slots: 1, workSector: id === "В" ? "" : "Відділ " + id })),
     positions: ids.map((id) => ({
       ...createEditorPosition(), id: "p" + id, name: "Зала " + id,
       locality: id === "В" ? "" : "Місто " + id, mgrs: id === "В" ? "" : "ТЕСТ-" + id,
     })),
     positionByBlock: Object.fromEntries(ids.map((id) => [id, "p" + id])),
     peopleBySlot: Object.fromEntries(ids.map((id) => [
-      personKey(id, 0), { ...emptyPerson(id), fullName: "Редактор " + id },
+      personKey(id, 0), { ...emptyPerson(id), fullName: "Редактор " + id, rank: "Ранг " + id },
     ])),
   };
   const original = structuredClone(data);
@@ -64,10 +65,49 @@ function editor(pattern: string) {
     (field.props.onChange as (event: unknown) => void)({ target: { value } });
     return check();
   }
-  return { select, type, missing: () => missingFields(value.fill!), data, read: () => value };
+  function insert(key: string) {
+    const tree = render();
+    const input = tree.find((e) => e.props.id === "doc")!;
+    const { ref } = input as Element & { ref: { current: unknown } };
+    ref.current = { selectionStart: value.text.length, selectionEnd: value.text.length };
+    const menu = tree.find((e) => e.props.ariaLabel === "Інші поля шаблону")!;
+    expect(menu.props.options).toContainEqual(expect.objectContaining({ value: key }));
+    (menu.props.onChange as (key: string) => void)(key);
+    return check();
+  }
+  return { select, type, insert, render, missing: () => missingFields(value.fill!), data, read: () => value };
 }
 
 describe("shared text editor", () => {
+  it("keeps repeated toolbar fields separate, including when the template is reopened", () => {
+    const { insert, render, read, type, missing } = editor("Автор ");
+    expect(insert("person")).toBe("Автор {{Звання і ПІБ}}");
+    const controls = () => render().find((e) => e.type === DocumentPeopleFields)!.props as unknown as ComponentProps<typeof DocumentPeopleFields>;
+    controls().onChange([controls().people[0]]);
+    type("Текст", read().text + " — ");
+    expect(insert("person")).toBe("Автор Ранг А Редактор А — {{Звання і ПІБ 2}}");
+    expect(missing()).toEqual(["Особа 2"]);
+    expect(controls()).toMatchObject({ minimum: 2, indexed: true });
+    controls().onChange(controls().people.slice(0, 2));
+    expect(read().text).toBe("Автор Ранг А Редактор А — Ранг Б Редактор Б");
+    expect(missing()).toEqual([]);
+    const saved = "{{Звання і ПІБ 1}};\n{{Звання і ПІБ 2}}.";
+    expect(spreadsheetPattern(saved)).toBe(saved);
+  });
+
+  it("offers an existing crew strip, supports manual text and replaces a previous selection", () => {
+    const { select, insert, render, read, missing } = editor("{{Екіпаж}} · ");
+    select("Екіпаж у тексті", "А");
+    expect(insert("strip")).toBe("Група А · Відділ А");
+    expect(select("Смуга у тексті", "ВІДДІЛ Б")).toBe("Група А · Відділ Б");
+    expect(select("Екіпаж у тексті", "В")).toBe("Група В · {{Смуга}}");
+    expect(missing()).toEqual(["Смуга"]);
+    const control = render().find((e) => e.props.label === "Смуга у тексті")!;
+    (control.props.onManualChange as (row: unknown) => void)({ id: "manual-field", name: "Зразок" });
+    expect(read().text).toBe("Група В · Зразок");
+    expect(select("Екіпаж у тексті", "Б")).toBe("Група Б · Відділ Б");
+    expect(spreadsheetPattern("ТЕСТ_СМУГА / НАЗВА_СМУГИ")).toBe("{{Смуга}} / {{Смуга}}");
+  });
   it("refreshes both linked fields on a group or position change, clears absent data and permits corrections", () => {
     const { select, type, missing } = editor("ТЕСТЕКІПАЖ. «ТЕСТПОЗИЦІЯ». {{Список ПІБ}}");
     expect(select("Екіпаж у тексті", "А")).toBe("Група А. «Зала А» (ТЕСТ-А), н. п. Місто А. Редактор А");

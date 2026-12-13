@@ -1,4 +1,4 @@
-use crate::bcs_rules::{is_tvo_position, person_key, validated_kind};
+use crate::bcs_rules::{assignment_key, is_tvo_position, person_key, validated_kind};
 use crate::xlsx::{self, Cell, SheetRow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,6 +19,10 @@ struct Schema {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct BcsRow {
+    // Blank Excel rows can be skipped during parsing. Retain the actual line
+    // for diagnostics only, without changing comparison history on disk.
+    #[serde(skip)]
+    source_row: usize,
     #[serde(default)]
     source_unit: String,
     kind: String,
@@ -77,6 +81,10 @@ struct ParsedBcs {
     is_summary: bool,
     authorized_strength: i64,
     unit_authorized: BTreeMap<String, i64>,
+    // Only present when the verified sum of the unit rows differs from the
+    // explicitly entered total. Older comparison snapshots omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit_authorized_sum: Option<i64>,
     rows: Vec<BcsRow>,
 }
 
@@ -114,6 +122,8 @@ pub struct ExportRequest {
     battalion_name: String,
     #[serde(default)]
     battalion_heading: Option<String>,
+    #[serde(default)]
+    authorized_strength: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -396,23 +406,32 @@ fn kind_is_external(kind: &str) -> bool {
     )
 }
 
+const SUMMARY_STRENGTH: &str = "Загальний штат";
+const UNIT_STRENGTH_SUM: &str = "Сума штатів";
+const MAX_SUMMARY_STRENGTH: i64 = 999_999_999_999_999;
+
+fn sum_authorized_strength(units: &[ParsedBcs]) -> Result<i64, String> {
+    units.iter().try_fold(0i64, |total, unit| {
+        total
+            .checked_add(unit.authorized_strength)
+            .ok_or_else(|| "Сума штатної чисельності завелика.".to_string())
+    })
+}
+
 fn unit_authorized_from_analytics(
     archive: &mut ZipArchive<File>,
     total: i64,
     names: &BTreeSet<String>,
-) -> BTreeMap<String, i64> {
-    let Ok(rows) = xlsx::read_sheet(archive, "Аналітика") else {
-        return BTreeMap::new();
-    };
-    let Some(header) = rows.iter().find(|row| row.number == 5) else {
-        return BTreeMap::new();
-    };
+) -> Option<(BTreeMap<String, i64>, Option<i64>)> {
+    let rows = xlsx::read_sheet(archive, "Аналітика").ok()?;
+    let header = rows.iter().find(|row| row.number == 5)?;
     if normalize(&cell(header, 0).value) != "підрозділ"
         || normalize(&cell(header, 1).value) != "по штату"
     {
-        return BTreeMap::new();
+        return None;
     }
     let mut counts = BTreeMap::new();
+    let mut sum = 0i64;
     for row in rows.iter().filter(|row| row.number >= 6) {
         let name = cell(row, 0);
         let count = cell(row, 1);
@@ -420,24 +439,37 @@ fn unit_authorized_from_analytics(
             break;
         }
         if name.has_formula || count.has_formula {
-            return BTreeMap::new();
+            return None;
         }
-        let Ok(count) = parse_integer(&count.value, "По штату") else {
-            return BTreeMap::new();
-        };
+        let count = parse_integer(&count.value, "По штату").ok()?;
+        sum = sum.checked_add(count)?;
         if counts.insert(normalize(&name.value), count).is_some() {
-            return BTreeMap::new();
+            return None;
         }
     }
-    if counts.keys().cloned().collect::<BTreeSet<_>>() != *names
-        || counts
-            .values()
-            .try_fold(0i64, |sum, value| sum.checked_add(*value))
-            != Some(total)
-    {
-        return BTreeMap::new();
+    if counts.keys().ne(names.iter()) {
+        return None;
     }
-    counts
+
+    // A different overall total is legitimate only when both direct numbers
+    // in the exported analytics row agree with the footer and source rows.
+    let totals = rows.iter().find(|row| row.number == 3);
+    if let Some(row) = totals.filter(|row| {
+        cell(row, 0).value == SUMMARY_STRENGTH || cell(row, 2).value == UNIT_STRENGTH_SUM
+    }) {
+        if (0..4).any(|index| cell(row, index).has_formula)
+            || cell(row, 0).value != SUMMARY_STRENGTH
+            || cell(row, 2).value != UNIT_STRENGTH_SUM
+            || parse_integer(&cell(row, 1).value, SUMMARY_STRENGTH).ok()? != total
+            || parse_integer(&cell(row, 3).value, UNIT_STRENGTH_SUM).ok()? != sum
+            || !(1..=MAX_SUMMARY_STRENGTH).contains(&total)
+        {
+            return None;
+        }
+    } else if sum != total {
+        return None;
+    }
+    Some((counts, (sum != total).then_some(sum)))
 }
 
 fn color_key(style: Option<usize>, section: &str, crew_status: &str) -> String {
@@ -723,6 +755,7 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         let crew_status = values[7].clone();
         let full_name = person_key(&values[12]);
         rows.push(BcsRow {
+            source_row: source.number,
             source_unit,
             kind: kind.to_string(),
             is_temporary: matches!(kind, "temporary" | "temporaryActing"),
@@ -775,10 +808,11 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
             unit_names.insert(normalize(&row.source_unit));
         }
     }
-    let unit_authorized = if is_summary {
+    let (unit_authorized, unit_authorized_sum) = if is_summary {
         unit_authorized_from_analytics(&mut archive, authorized_strength, &unit_names)
+            .unwrap_or_default()
     } else {
-        BTreeMap::new()
+        (BTreeMap::new(), None)
     };
 
     Ok(ParsedBcs {
@@ -790,6 +824,7 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         is_summary,
         authorized_strength,
         unit_authorized,
+        unit_authorized_sum,
         rows,
     })
 }
@@ -840,6 +875,25 @@ fn parse_collection(paths: &[PathBuf]) -> Result<Vec<ParsedBcs>, String> {
     if units.iter().any(|unit| unit.is_summary) {
         return Err("Для зведення додавайте лише окремі БЧС підрозділів, а не готовий зведений файл: інакше люди та штат можуть порахуватися двічі. Готові зведення можна завантажувати у вкладку «Порівняння».".into());
     }
+    // Both preview and export re-read these files. Historical comparisons use
+    // parse_date_group directly and must keep all records, including homonyms.
+    let mut assignments = HashMap::new();
+    for unit in &units {
+        for row in &unit.rows {
+            if row.full_name.is_empty() {
+                continue;
+            }
+            let origin = (&unit.unit_name, row.source_row);
+            if let Some((first_unit, first_row)) =
+                assignments.insert(assignment_key(&row.full_name), origin)
+            {
+                return Err(format!(
+                    "Зведення БЧС. Однакове ПІБ у двох місцях — «{first_unit}», рядок №{first_row} та «{}», рядок №{}. Перевірте стовпець M у вихідних файлах.",
+                    unit.unit_name, row.source_row
+                ));
+            }
+        }
+    }
     Ok(units)
 }
 
@@ -887,6 +941,12 @@ pub fn export_request(request: ExportRequest) -> Result<String, String> {
     {
         return Err("Файл зведення повинен мати розширення .xlsx.".into());
     }
+    if request
+        .authorized_strength
+        .is_some_and(|count| !(1..=MAX_SUMMARY_STRENGTH).contains(&count))
+    {
+        return Err("Штатна чисельність має бути цілим додатним числом до 15 цифр.".into());
+    }
     let battalion_name = request.battalion_name.trim();
     if let Some(heading) = &request.battalion_heading {
         crate::crew_register::validate_text(heading, "Старший підрозділ у заголовку БЧС", 500)?;
@@ -894,11 +954,12 @@ pub fn export_request(request: ExportRequest) -> Result<String, String> {
             return Err("Старший підрозділ у заголовку БЧС містить недопустимий символ.".into());
         }
     }
-    if request.continuous {
-        if battalion_name.is_empty() {
-            return Err("Вкажіть коротку назву батальйону для суцільного БЧС.".into());
-        }
-        crate::crew_register::validate_text(battalion_name, "Назва батальйону", 250)?;
+    if request.continuous && battalion_name.is_empty() {
+        return Err("Вкажіть коротку назву батальйону для суцільного БЧС.".into());
+    }
+    crate::crew_register::validate_text(battalion_name, "Назва батальйону", 250)?;
+    if battalion_name.chars().any(char::is_control) {
+        return Err("Коротка назва батальйону має бути в один рядок.".into());
     }
     let paths = request.paths.iter().map(PathBuf::from).collect::<Vec<_>>();
     let parsed = parse_collection(&paths)?;
@@ -934,19 +995,14 @@ pub fn export_request(request: ExportRequest) -> Result<String, String> {
     }) {
         return Err("Не можна перезаписати один із вхідних файлів.".into());
     }
-    if let Some(heading) = request.battalion_heading.as_deref() {
-        export_workbook_with_titles(
-            &output,
-            &ordered,
-            request.continuous,
-            Some(battalion_name),
-            Some(heading.trim()),
-        )?;
-    } else if request.continuous {
-        export_workbook_with_heading(&output, &ordered, true, Some(battalion_name))?;
-    } else {
-        export_workbook(&output, &ordered)?;
-    }
+    export_workbook_with_titles(
+        &output,
+        &ordered,
+        request.continuous,
+        Some(battalion_name),
+        request.battalion_heading.as_deref().map(str::trim),
+        request.authorized_strength,
+    )?;
     Ok(output.to_string_lossy().into_owned())
 }
 
@@ -1846,6 +1902,14 @@ fn validate_comparison_snapshot(value: &BcsComparisonSnapshot) -> Result<(), Str
                 source_names.insert(normalize(&row.source_unit));
             }
         }
+        if unit.unit_authorized_sum.is_some_and(|sum| {
+            !unit.is_summary
+                || unit.unit_authorized.is_empty()
+                || sum == unit.authorized_strength
+                || !(1..=MAX_SUMMARY_STRENGTH).contains(&unit.authorized_strength)
+        }) {
+            return Err(invalid());
+        }
         if !unit.unit_authorized.is_empty()
             && (unit.unit_authorized.values().any(|value| *value < 0)
                 || unit
@@ -1858,7 +1922,7 @@ fn validate_comparison_snapshot(value: &BcsComparisonSnapshot) -> Result<(), Str
                     .unit_authorized
                     .values()
                     .try_fold(0i64, |sum, count| sum.checked_add(*count))
-                    != Some(unit.authorized_strength))
+                    != Some(unit.unit_authorized_sum.unwrap_or(unit.authorized_strength)))
         {
             return Err(invalid());
         }
@@ -2285,6 +2349,7 @@ fn write_two_column_table(
 fn build_analytics_sheet(
     units: &[ParsedBcs],
     locations: &[String],
+    manual_totals: Option<(i64, i64)>,
 ) -> Result<(String, Vec<ChartSpec>), String> {
     let data = analytics_data(units, locations)?;
     let mut rows = BTreeMap::<usize, BTreeMap<usize, String>>::new();
@@ -2310,6 +2375,12 @@ fn build_analytics_sheet(
             5,
         ),
     );
+    if let Some((total, unit_sum)) = manual_totals {
+        insert_cell(&mut rows, 3, 0, text_cell(0, 3, SUMMARY_STRENGTH, 181));
+        insert_cell(&mut rows, 3, 1, number_cell(1, 3, total, 180));
+        insert_cell(&mut rows, 3, 2, text_cell(2, 3, UNIT_STRENGTH_SUM, 181));
+        insert_cell(&mut rows, 3, 3, number_cell(3, 3, unit_sum, 180));
+    }
     insert_cell(
         &mut rows,
         4,
@@ -2749,10 +2820,12 @@ fn write_summary_package(
     Ok(())
 }
 
+#[cfg(test)]
 fn export_workbook(path: &Path, units: &[ParsedBcs]) -> Result<(), String> {
     export_workbook_with_layout(path, units, false)
 }
 
+#[cfg(test)]
 fn export_workbook_with_layout(
     path: &Path,
     units: &[ParsedBcs],
@@ -2761,13 +2834,14 @@ fn export_workbook_with_layout(
     export_workbook_with_heading(path, units, continuous, None)
 }
 
+#[cfg(test)]
 fn export_workbook_with_heading(
     path: &Path,
     units: &[ParsedBcs],
     continuous: bool,
     battalion_name: Option<&str>,
 ) -> Result<(), String> {
-    export_workbook_with_titles(path, units, continuous, battalion_name, None)
+    export_workbook_with_titles(path, units, continuous, battalion_name, None, None)
 }
 
 fn export_workbook_with_titles(
@@ -2776,21 +2850,23 @@ fn export_workbook_with_titles(
     continuous: bool,
     battalion_name: Option<&str>,
     battalion_heading: Option<&str>,
+    authorized_strength: Option<i64>,
 ) -> Result<(), String> {
     if units.is_empty() {
         return Err("Додайте БЧС для експорту.".into());
     }
     let schema = schema()?;
     let date = &units[0].date;
-    let battalion_name = battalion_name.filter(|name| continuous && !name.trim().is_empty());
+    // The workbook title identifies the battalion in either layout. Only a
+    // continuous table gets a separate shared heading in row 6.
+    let battalion_name = battalion_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let shared_heading = battalion_name.filter(|_| continuous);
     let mut merges = vec!["A1:O2".to_string()];
     // Only a shared battalion heading belongs to the frozen area. In the
     // divided layout row 6 names the first company and must scroll with it.
-    let frozen_rows = if continuous && battalion_name.is_some() {
-        6
-    } else {
-        5
-    };
+    let frozen_rows = if shared_heading.is_some() { 6 } else { 5 };
     let first_scrolling_row = frozen_rows + 1;
     let mut sheet = format!("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"{frozen_rows}\" topLeftCell=\"A{first_scrolling_row}\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols>");
     for (index, width) in schema.widths.iter().enumerate() {
@@ -2841,7 +2917,7 @@ fn export_workbook_with_titles(
     sheet.push_str("</row>");
 
     let mut cursor = 6usize;
-    if let Some(name) = battalion_name {
+    if let Some(name) = shared_heading {
         sheet.push_str(&format!(
             "<row r=\"6\" ht=\"20\" customHeight=\"1\">{}{}{}</row>",
             text_cell(0, 6, name, 6),
@@ -2865,17 +2941,16 @@ fn export_workbook_with_titles(
     }
     let data_end = cursor.saturating_sub(1);
     let summary = cursor + 2;
-    if let Some(name) = battalion_name {
-        write_summary_with_title(
-            &mut sheet,
-            summary,
-            units,
-            &schema.locations,
-            &format!("БЧС {name}:"),
-        )?;
-    } else {
-        write_summary(&mut sheet, summary, units, &schema.locations)?;
-    }
+    let unit_sum = sum_authorized_strength(units)?;
+    let title = battalion_name.map(|name| format!("БЧС {name}:"));
+    write_summary_with_title(
+        &mut sheet,
+        summary,
+        units,
+        &schema.locations,
+        title.as_deref().unwrap_or("ЗВЕДЕНИЙ БЧС:"),
+        authorized_strength.unwrap_or(unit_sum),
+    )?;
     sheet.push_str(&format!(
         "</sheetData><autoFilter ref=\"A4:P{data_end}\"/><mergeCells count=\"{}\">{}</mergeCells><pageMargins left=\"0.25\" right=\"0.25\" top=\"0.3\" bottom=\"0.3\" header=\"0\" footer=\"0\"/><pageSetup paperSize=\"8\" orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/></worksheet>",
         merges.len(),
@@ -2885,7 +2960,13 @@ fn export_workbook_with_titles(
             .collect::<String>()
     ));
 
-    let (analytics_sheet, charts) = build_analytics_sheet(units, &schema.locations)?;
+    let (analytics_sheet, charts) = build_analytics_sheet(
+        units,
+        &schema.locations,
+        authorized_strength
+            .filter(|total| *total != unit_sum)
+            .map(|total| (total, unit_sum)),
+    )?;
     write_summary_package(
         path,
         &sheet,
@@ -2896,13 +2977,21 @@ fn export_workbook_with_titles(
     )
 }
 
+#[cfg(test)]
 fn write_summary(
     sheet: &mut String,
     summary: usize,
     units: &[ParsedBcs],
     locations: &[String],
 ) -> Result<(), String> {
-    write_summary_with_title(sheet, summary, units, locations, "ЗВЕДЕНИЙ БЧС:")
+    write_summary_with_title(
+        sheet,
+        summary,
+        units,
+        locations,
+        "ЗВЕДЕНИЙ БЧС:",
+        sum_authorized_strength(units)?,
+    )
 }
 
 fn write_summary_with_title(
@@ -2911,6 +3000,7 @@ fn write_summary_with_title(
     units: &[ParsedBcs],
     locations: &[String],
     title: &str,
+    authorized: i64,
 ) -> Result<(), String> {
     let rows = units.iter().flat_map(|unit| &unit.rows).collect::<Vec<_>>();
     let personnel = rows
@@ -2939,11 +3029,6 @@ fn write_summary_with_title(
         .iter()
         .filter(|row| !row.is_external && !ABSENT_LOCATIONS.contains(&row.location.as_str()))
         .count() as i64;
-    let authorized = units.iter().try_fold(0i64, |total, unit| {
-        total
-            .checked_add(unit.authorized_strength)
-            .ok_or_else(|| "Сума штатної чисельності завелика.".to_string())
-    })?;
     let labels = [
         "По штату",
         "По списку",
@@ -3122,6 +3207,7 @@ mod tests {
             is_summary: false,
             authorized_strength: authorized,
             unit_authorized: BTreeMap::new(),
+            unit_authorized_sum: None,
             rows: vec![BcsRow {
                 color_key: "crew-working".into(),
                 group_key: format!("group-{unit}"),
@@ -3805,6 +3891,7 @@ mod tests {
             continuous: false,
             battalion_name: String::new(),
             battalion_heading: None,
+            authorized_strength: None,
         })
         .unwrap_err();
 

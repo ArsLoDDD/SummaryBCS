@@ -6,7 +6,7 @@ import type { DirectoryName, DirectoryPerson } from "./documentDirectory";
 
 export const textFieldNames = {
   area: "Район", locality: "Населений пункт", localities: "Населені пункти", coordinates: "Координати", unit: "Підрозділ", office: "Назва КСП",
-  vehicle: "Автомобіль", plate: "Номер авто",
+  strip: "Смуга", vehicle: "Автомобіль", plate: "Номер авто",
   title1: "Назва 1", title2: "Назва 2", title3: "Назва 3", title4: "Назва 4",
   extra1: "Значення 1", extra2: "Значення 2", extra3: "Значення 3", extra4: "Значення 4",
 } as const;
@@ -41,8 +41,10 @@ const aliases = new Map<string, DocumentField>([
   ["назва екіпажу", "crew"], ["назва позиції", "position"], ["людина", "name"], ["особи", "name"], ["особа", "name"],
   ["піб осіб", "name"], ["звання та піб", "person"], ["тестекіпаж", "crew"], ["тестпозиція", "position"],
   ["тест екіпаж", "crew"], ["тест позиція", "position"], ["коротка назва екіпажу", "crew"],
+  ["смуга відповідальності", "strip"], ["назва смуги", "strip"], ["сектор роботи", "strip"],
+  ["тестсмуга", "strip"], ["тест смуга", "strip"],
 ]);
-const marker = /\{\{([^{}\r\n]{1,80})\}\}|(?<![\p{L}\p{N}_])(?:ТЕСТ_?(?:ЕКІПАЖ|ПОЗИЦІЯ|РОЗИЦІЯ|НП|КОРИ|КООРДИНАТИ|MGRS)|КОРОТКА_НАЗВА_ЕКІПАЖУ)(?![\p{L}\p{N}_])/giu;
+const marker = /\{\{([^{}\r\n]{1,80})\}\}|(?<![\p{L}\p{N}_])(?:ТЕСТ_?(?:ЕКІПАЖ|СМУГА|ПОЗИЦІЯ|РОЗИЦІЯ|НП|КОРИ|КООРДИНАТИ|MGRS)|КОРОТКА_НАЗВА_ЕКІПАЖУ)(?![\p{L}\p{N}_])/giu;
 export const timeFields: DocumentField[] = ["hours", "hoursName", "hoursProfile"];
 export const personFields: DocumentField[] = [...timeFields, "name", "person", "job", "rank", "profile", "names", "roster", "profiles"];
 interface Occurrence { field: DocumentField; index?: number; token: string; start: number; end: number }
@@ -111,6 +113,45 @@ type NameFormat = typeof nameFormats[number];
 const timeFormats = { name: "hoursName", person: "hours", profile: "hoursProfile" } as const;
 const listFormats = { name: "names", person: "roster", profile: "profiles" } as const;
 
+/** Only repeated singular fields get slots. A single field, an explicit list
+ * and a deliberate reference to an existing number keep their own semantics. */
+export function independentPersonPattern(pattern: string, inserted?: { start: number; end: number }): string {
+  const first = pattern.indexOf("{{");
+  if (first < 0 || pattern.indexOf("{{", first + 2) < 0) return pattern;
+  const groups = new Map<string, Occurrence[]>();
+  for (const item of occurrences(pattern)) {
+    const { field, token } = item;
+    if (field === "name" && /^\{\{\s*(?:піб[\s_]+осіб|особи)\s*\}\}$/iu.test(token)) continue;
+    const group = field === "rank" || field === "job" ? field
+      : field === "name" || field === "person" || field === "profile" ? "identity" : undefined;
+    if (!group) continue;
+    const groupRows = groups.get(group) ?? [];
+    groupRows.push(item);
+    groups.set(group, groupRows);
+  }
+  const replacements = new Map<number, string>();
+  for (const rows of groups.values()) {
+    if (rows.length < 2) continue;
+    if (inserted) {
+      // Inserting before an already filled name must not move it to the new field.
+      const added = (item: Occurrence) => Number(item.start >= inserted.start && item.end <= inserted.end);
+      rows.sort((a, b) => added(a) - added(b));
+    }
+    const occupied = new Set(rows.map(({ index }) => index));
+    let slot = 0;
+    for (const { start, field, index } of rows) {
+      if (index !== undefined) continue;
+      while (occupied.has(slot)) slot++;
+      if (slot >= 100) {
+        if (inserted) throw new Error("В одному фрагменті може бути до 100 різних осіб.");
+        return pattern;
+      }
+      replacements.set(start, "{{" + documentFieldNames[field] + " " + (++slot) + "}}");
+    }
+  }
+  return replacements.size ? pattern.replace(marker, (token, _label, start) => replacements.get(start) ?? token) : pattern;
+}
+
 // Offer a single format selector only for uniform name fields. Leave a mixture
 // of different formats or separate rank/job columns as authored.
 export function currentNameFormat(keys: DocumentField[]): NameFormat | undefined {
@@ -177,6 +218,7 @@ export function makeSpreadsheetFill(pattern: string, unitName?: string, office?:
 }
 /** Fill optional saved defaults only when they fit. A long source can still be shortened in the editor. */
 export function startDocumentText(pattern: string, limit: number, unitName?: string, office?: string, date?: string): FieldText {
+  pattern = independentPersonPattern(pattern);
   if (personRecords(pattern)) pattern = resizePersonRecords(pattern, [], []);
   if (pattern.length > limit) return { text: pattern };
   const times = date ? defaultHours(date) : undefined;
@@ -265,6 +307,10 @@ function render(fill: DocumentFill, max: number) {
 
 /** Keep only the columns actually used in this fragment. */
 export function fillDocumentText(input: DocumentFill, max: number): FieldText {
+  return fillFields({ ...input, pattern: independentPersonPattern(input.pattern) }, max);
+}
+
+function fillFields(input: DocumentFill, max: number): FieldText {
   if (input.people?.length) {
     const current = personRecords(input.pattern);
     if (current && current.records.length !== input.people.length) {
@@ -311,7 +357,12 @@ export function patchDocumentText(previous: FieldText, start: number, end: numbe
     }
     return result + text.slice(cursor, b);
   }
-  const pattern = sourceSlice(0, start) + replacement + sourceSlice(end, text.length);
+  const prefix = sourceSlice(0, start);
+  const pattern = prefix + replacement + sourceSlice(end, text.length);
+  if (replacement.includes("{{")) {
+    const inserted = fill?.people?.length ? { start: prefix.length, end: prefix.length + replacement.length } : { start: 0, end: pattern.length };
+    return fillFields({ ...fill, pattern: independentPersonPattern(pattern, inserted) }, max);
+  }
   return fillDocumentText({ ...fill, pattern }, max);
 }
 
@@ -355,7 +406,9 @@ export function restoreDocumentFill(value: unknown, text: string, max: number): 
     || [value.people, value.additional].some((rows) => rows !== undefined &&
       (!Array.isArray(rows) || !rows.length || rows.length > 100 || !Array.from(rows).every((p) => validName(p, true))
         || new Set(rows.map((p) => p.id)).size !== rows.length))) throw invalid();
-  const restored = fillDocumentText(value as unknown as DocumentFill, max);
+  // An earlier version could repeat the same unnumbered person at several
+  // locations. Reopen the historical snapshot exactly as the author saved it.
+  const restored = fillFields(value as unknown as DocumentFill, max);
   if (!restored.fill || restored.text !== text || Object.keys(restored.fill).length !== Object.keys(value).length) throw invalid();
   return restored.fill;
 }

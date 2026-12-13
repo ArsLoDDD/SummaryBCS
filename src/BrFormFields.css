@@ -5,6 +5,9 @@
 .br-form-section { display: grid; gap: 10px; min-width: 0; }
 .br-form-section > .br-field > span { font-weight: 600; }
 .br-form-section > .br-field > textarea { min-height: 80px; max-height: 360px; }
+.br-form-lead { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.br-form-lead > .br-field > span { font-weight: 600; }
+.br-form-lead > .crew-button { min-height: 38px; font-size: 12px; }
 .br-form-acknowledgements { display: flex; flex-direction: column; gap: 12px; padding-top: 13px; border-top: 1px solid #e2e7ef; }
 .br-form-acknowledgements > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .br-form-acknowledgements h3 { margin: 0; color: #344054; font-size: 13px; font-weight: 600; }

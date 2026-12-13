@@ -74,9 +74,10 @@ describe("explicit dated attendance periods", () => {
     const explicit = { ...person, attendancePeriods: [period("manual", "2026-12-01", "ВІДП", "2026-12-08")], attendanceHistoryFrom: "2026-12-01" };
     expect(recordPersonAttendanceChange(person, explicit, "2026-12-10", "2026-12-09").attendancePeriods).toEqual(explicit.attendancePeriods);
   });
-  it("does not borrow an older person's history when a homonym is added in another slot", () => {
+  it("does not borrow an older person's history when a legacy file contains a homonym in another slot", () => {
     const initial = normalizeEditorData([{ ...createBlock("crew"), id: "crew", slots: 2 }], { "crew:0": person });
-    const duplicate = updateEditorPerson(initial, "crew", 1, { ...person, location: "ЛІК" });
+    expect(() => updateEditorPerson(initial, "crew", 1, { ...person, location: "ЛІК" })).toThrow(/уже є/u);
+    const duplicate = normalizeEditorData(initial.blocks, { ...initial.peopleBySlot, "crew:1": { ...person, location: "ЛІК" } });
     const changed = recordBcsAttendanceEdit(initial, duplicate, "2026-12-12", "2026-12-09");
     expect(changed.peopleBySlot["crew:1"].attendancePeriods).toMatchObject([{ location: "ЛІК", startDate: "2026-12-12" }]);
     expect(changed.peopleBySlot["crew:1"].attendancePeriods).toHaveLength(1);

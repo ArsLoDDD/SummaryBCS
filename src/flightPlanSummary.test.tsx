@@ -132,9 +132,9 @@ describe("full fourteen-column flight plan summary", () => {
     const workflow = renderToStaticMarkup(createElement(FlightPlanSummary));
     expect(workflow).toContain("По підрозділах");
     expect(workflow).toContain('type="checkbox"');
-    expect(workflow.match(/<input[^>]*type="checkbox"[^>]*>/u)?.[0]).not.toContain("checked");
-    expect(workflow).toContain("Коротка назва батальйону");
-    expect(workflow).toContain("назва батальйону (назва підрозділу з редактора)");
+    expect(workflow.match(/<input[^>]*type="checkbox"[^>]*>/u)?.[0]).toContain("checked");
+    expect(workflow).not.toContain("Коротка назва батальйону");
+    expect(workflow).toContain("Зберігаються назви підрозділів із редактора");
     expect(workflow).not.toContain("<textarea");
   });
 });

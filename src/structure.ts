@@ -207,18 +207,7 @@ export function createBlock(kind: BlockKind): StructureBlock {
 }
 
 export function createDefaultCompanyBlocks(): StructureBlock[] {
-  const crews = Array.from({ length: 6 }, (_, index) => ({
-    ...createBlock("crew"),
-    name: `ЕКІПАЖ ${index + 1}`,
-  }));
-  const department = createBlock("department");
-  return [
-    ...crews,
-    createBlock("companyManagement"),
-    createBlock("platoonManagement"),
-    { ...department, name: "Відділення 1" },
-    createBlock("custom"),
-  ];
+  return reconcileBlocksForStructure("company", []);
 }
 
 export function requiredManagementKind(structureType: StructureType): BlockKind | null {
@@ -358,7 +347,7 @@ function hasMeaningfulText(value: string): boolean {
 }
 
 export function personHasAnyData(person: PersonInput): boolean {
-  return [
+  return Boolean(person.trainingLocation || person.attendanceHistoryFrom || person.attendancePeriods?.length) || [
     person.callsign ?? "",
     person.phone ?? "",
     person.attachedFrom ?? "",

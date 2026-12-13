@@ -115,6 +115,8 @@ describe("PBD catalogue constructor UI", () => {
     const members = [included, excluded]; const before = structuredClone(members);
     const markup = renderToStaticMarkup(createElement(PbdMembersEditor, { members, participants: [], date: "2026-12-08", disabled: false, onChange: () => undefined, reportOnly: true }));
     expect(markup).toContain("Фактичний склад · до ПБД 1 із 2");
+    expect(markup).toContain("Періоди участі");
+    expect(markup).toContain("з 18:01 год 07.12.2026 по 18:00 год 08.12.2026");
     expect(markup).toContain('aria-label="Подавати в ПБД · ПРИКЛАД Іван"');
     expect(markup).toContain('aria-label="Подавати в ПБД · ТЕСТОВИЙ Петро"');
     expect(markup).toContain("is-excluded");

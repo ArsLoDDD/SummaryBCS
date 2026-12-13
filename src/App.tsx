@@ -23,6 +23,12 @@ const titles: Record<AppMode, string> = {
   "strips-registry": "Реєстр позицій та екіпажів",
 };
 document.title = titles[mode];
+if (mode === "editor") {
+  const icon = document.createElement("link");
+  icon.rel = "icon";
+  icon.href = new URL("../src-tauri/icons/editor/32x32.png", import.meta.url).href;
+  document.head.append(icon);
+}
 
 export default function App() {
   const content = mode === "template" ? <BcsWorkspace variant="template" /> : mode === "editor" ? <EditorApp /> : mode === "strips" ? <StripsWorkspace /> : mode === "strips-registry" ? <StripsRegistryWorkspace /> : <SummaryApp />;

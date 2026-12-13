@@ -141,27 +141,11 @@ describe("structure helpers", () => {
     expect(quickBlockTypesForStructure("platoon").map((item) => item.value)).not.toContain("platoonManagement");
   });
 
-  it("creates the default company structure with six crews and singleton blocks", () => {
+  it("starts with only the required management block and no sample roster", () => {
     const defaults = createDefaultCompanyBlocks();
-    expect(defaults).toHaveLength(10);
-    expect(defaults.filter((block) => block.kind === "crew")).toHaveLength(6);
-    expect(defaults.filter((block) => block.kind === "companyManagement")).toHaveLength(1);
-    expect(defaults.filter((block) => block.kind === "platoonManagement")).toHaveLength(1);
-    expect(defaults.filter((block) => block.kind === "custom")).toHaveLength(1);
-    expect(defaults.find((block) => block.kind === "department")?.name).toBe("Відділення 1");
-    expect(defaults.every((block) => block.name.trim())).toBe(true);
-    expect(defaults.map((block) => block.kind)).toEqual([
-      "crew",
-      "crew",
-      "crew",
-      "crew",
-      "crew",
-      "crew",
-      "companyManagement",
-      "platoonManagement",
-      "department",
-      "custom",
-    ]);
+    expect(defaults.map((block) => block.kind)).toEqual(["companyManagement"]);
+    expect(defaults[0].name).toBe("Управління роти");
+    expect(peopleForExport(defaults, {}).every((person) => !personHasAnyData(person))).toBe(true);
   });
 
   it("keeps the required management block fixed for company and platoon", () => {

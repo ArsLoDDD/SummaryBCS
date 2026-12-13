@@ -1,7 +1,7 @@
 import EditorArchiveControl from "./EditorArchiveControl";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import WorkspaceCloseGuard from "./WorkspaceCloseGuard";
 import { LoaderCircle } from "lucide-react";
 import BcsWorkspace from "./BcsWorkspace";
 import SharedCrewRegister from "./SharedCrewRegister";
@@ -14,7 +14,6 @@ import type { SharedEditorBridge } from "./editorShared";
 import type { PbdWorkspaceState } from "./pbdModel";
 import EditorDataTransferControls from "./EditorDataTransferControls";
 import { captureWorkspaceSaves, flushWorkspaceSaves } from "./workspaceClose";
-import { notifyTransient } from "./notifications";
 import "./documentWorkspace.css";
 
 export default function EditorApp() {
@@ -61,16 +60,9 @@ export default function EditorApp() {
       throw failure;
     }
   }, [afterTransfer]);
-  useEffect(() => {
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
-    let disposed = false; let unlisten: (() => void) | undefined;
-    void getCurrentWindow().onCloseRequested((event) => {
-      if (transferRef.current) event.preventDefault();
-    }).then((stop) => { if (disposed) stop(); else { unlisten = stop; setTransferProtectionReady(true); } }).catch(() => notifyTransient("error", "Не вдалося ввімкнути захист закриття під час перенесення даних. Перезапустіть програму перед імпортом."));
-    return () => { disposed = true; unlisten?.(); };
-  }, []);
   return (
     <div className="editor-document-shell">
+      <WorkspaceCloseGuard transfer={transferRef} onReady={setTransferProtectionReady} />
       <nav className="document-tabs" role="tablist" aria-label="Розділи редактора" {...(transfer ? { inert: "" } : {})}>
         <button role="tab" aria-selected={tab === "bcs"} onClick={() => setTab("bcs")}>БЧС</button>
         <button role="tab" aria-selected={tab === "crew-register"} onClick={() => setTab("crew-register")}>План польотів</button>
@@ -87,10 +79,10 @@ export default function EditorApp() {
       </header>
       {workspacesMounted && <BrTextCatalogProvider key={epoch}><div className="editor-workspaces" {...(transfer ? { inert: "" } : {})}>
       <div className="editor-document-body" role="tabpanel" hidden={tab !== "bcs" && tab !== "data"}>
-        <BcsWorkspace variant="editor" view={tab === "data" ? "data" : "bcs"} dataTab={dataTab} onDataTabChange={setDataTab} onSharedState={setSource} externalBusy={Boolean(transfer)} />
+        <BcsWorkspace variant="editor" active={tab === "bcs" || tab === "data"} view={tab === "data" ? "data" : "bcs"} dataTab={dataTab} onDataTabChange={setDataTab} onSharedState={setSource} externalBusy={Boolean(transfer)} />
       </div>
       <div className="editor-document-body" role="tabpanel" hidden={tab !== "crew-register"}>
-        <SharedCrewRegister source={source} onOpenData={() => setTab("data")} />
+        <SharedCrewRegister source={source} active={tab === "crew-register"} onOpenData={() => setTab("data")} />
       </div>
       <div className="editor-document-body" role="tabpanel" hidden={tab !== "pbd"}>
         <PbdWorkspace source={source} onOpenSignerSettings={openSettings} active={tab === "pbd"} onOpenData={() => setTab("data")} onSharedState={setPbdSource}

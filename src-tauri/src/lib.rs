@@ -1,6 +1,7 @@
 mod archive_io;
 mod bcs;
 mod bcs_rules;
+mod close_fallback;
 mod crew_register;
 mod draft;
 mod editor_archive;
@@ -12,6 +13,7 @@ mod journal;
 mod journal_archive;
 mod manual_document;
 mod manual_text_cells;
+mod native_work;
 mod payments;
 mod pbd;
 mod report_history;
@@ -20,43 +22,38 @@ mod xlsx;
 
 use bcs::{ComparisonRequest, ComparisonResult, ExportRequest, ImportPreview};
 use generator::{FilledBcsRequest, TemplateRequest};
+use native_work::{ARCHIVE, DRAFT, FILES, PREVIEW};
 use std::path::PathBuf;
 use tauri::Manager;
 
 #[tauri::command]
-fn import_bcs_files(paths: Vec<String>) -> Result<ImportPreview, String> {
-    let paths = paths.into_iter().map(PathBuf::from).collect::<Vec<_>>();
-    bcs::preview_files(&paths)
+async fn import_bcs_files(paths: Vec<String>) -> Result<ImportPreview, String> {
+    FILES
+        .run(move || {
+            let paths = paths.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+            bcs::preview_files(&paths)
+        })
+        .await
 }
 
 #[tauri::command]
-fn export_summary(request: ExportRequest) -> Result<String, String> {
-    bcs::export_request(request)
+async fn export_summary(request: ExportRequest) -> Result<String, String> {
+    FILES.run(move || bcs::export_request(request)).await
 }
 
 #[tauri::command]
-fn compare_bcs_files(request: ComparisonRequest) -> Result<ComparisonResult, String> {
-    bcs::compare_request(request)
+async fn compare_bcs_files(request: ComparisonRequest) -> Result<ComparisonResult, String> {
+    FILES.run(move || bcs::compare_request(request)).await
 }
 
 #[tauri::command]
-fn export_flight_plan(request: flight_plan::FlightPlanRequest) -> Result<String, String> {
-    flight_plan::export(request)
+async fn export_flight_plan(request: flight_plan::FlightPlanRequest) -> Result<String, String> {
+    FILES.run(move || flight_plan::export(request)).await
 }
 
 #[tauri::command]
 async fn journal_render_day(sheet: journal::JournalSheet) -> Result<Vec<u8>, String> {
-    tauri::async_runtime::spawn_blocking(move || journal::render(&sheet))
-        .await
-        .map_err(|_| "Не вдалося створити перегляд ЖБД.".to_string())?
-}
-
-async fn archive_task<T: Send + 'static>(
-    run: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(run)
-        .await
-        .map_err(|_| "Не вдалося завершити роботу з архівом.".to_string())?
+    PREVIEW.run(move || journal::render(&sheet)).await
 }
 
 #[tauri::command]
@@ -64,33 +61,40 @@ async fn editor_archive_init(
     app: tauri::AppHandle,
     date: String,
 ) -> Result<editor_archive::Location, String> {
-    archive_task(move || {
-        let location = editor_archive::location(&app)?;
-        editor_archive::initialize(&location.path, &date)?;
-        Ok(location)
-    })
-    .await
+    ARCHIVE
+        .run(move || {
+            let location = editor_archive::location(&app)?;
+            editor_archive::initialize(&location.path, &date)?;
+            Ok(location)
+        })
+        .await
 }
 #[tauri::command]
 async fn editor_archive_open(app: tauri::AppHandle) -> Result<(), String> {
-    archive_task(move || editor_archive::open(&editor_archive::location(&app)?.path)).await
+    FILES
+        .run(move || editor_archive::open(&editor_archive::location(&app)?.path))
+        .await
 }
 #[tauri::command]
 async fn editor_settings_read(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    archive_task(move || editor_archive::read_settings(&editor_archive::location(&app)?.path)).await
+    ARCHIVE
+        .run(move || editor_archive::read_settings(&editor_archive::location(&app)?.path))
+        .await
 }
 #[tauri::command]
 async fn editor_settings_write(app: tauri::AppHandle, payload: String) -> Result<(), String> {
-    archive_task(move || {
-        editor_archive::write_settings(&editor_archive::location(&app)?.path, &payload)
-    })
-    .await
+    ARCHIVE
+        .run(move || {
+            editor_archive::write_settings(&editor_archive::location(&app)?.path, &payload)
+        })
+        .await
 }
 #[tauri::command]
 async fn editor_archive_latest_bcs(
     app: tauri::AppHandle,
 ) -> Result<Option<editor_import::ImportedEditorWorkspace>, String> {
-    archive_task(move || editor_archive_excel::latest_bcs(&editor_archive::location(&app)?.path))
+    ARCHIVE
+        .run(move || editor_archive_excel::latest_bcs(&editor_archive::location(&app)?.path))
         .await
 }
 #[tauri::command]
@@ -98,33 +102,39 @@ async fn editor_archive_write(
     app: tauri::AppHandle,
     item: editor_archive::Document,
 ) -> Result<(), String> {
-    archive_task(move || editor_archive::archive(&editor_archive::location(&app)?.path, item)).await
+    ARCHIVE
+        .run(move || editor_archive::archive(&editor_archive::location(&app)?.path, item))
+        .await
 }
 #[tauri::command]
 async fn journal_save_as(sheet: journal::JournalSheet, output_path: String) -> Result<(), String> {
-    archive_task(move || {
-        editor_archive::save_journal_as(std::path::Path::new(&output_path), &sheet)
-    })
-    .await
+    ARCHIVE
+        .run(move || editor_archive::save_journal_as(std::path::Path::new(&output_path), &sheet))
+        .await
 }
 
 #[tauri::command]
-fn pbd_render_document(document: pbd::PbdDocument) -> Result<Vec<u8>, String> {
-    pbd::render_document(document)
+async fn pbd_render_document(document: pbd::PbdDocument) -> Result<Vec<u8>, String> {
+    PREVIEW.run(move || pbd::render_document(document)).await
 }
 
 #[tauri::command]
-fn pbd_export_document(document: pbd::PbdDocument, output_path: String) -> Result<String, String> {
-    pbd::export_document(document, output_path)
+async fn pbd_export_document(
+    document: pbd::PbdDocument,
+    output_path: String,
+) -> Result<String, String> {
+    FILES
+        .run(move || pbd::export_document(document, output_path))
+        .await
 }
 
 #[tauri::command]
 async fn manual_document_import(
     path: String,
 ) -> Result<manual_document::ImportedManualDocument, String> {
-    tauri::async_runtime::spawn_blocking(move || manual_document::import_document(path))
+    FILES
+        .run(move || manual_document::import_document(path))
         .await
-        .map_err(|_| "Не вдалося завершити читання Word-шаблону.".to_string())?
 }
 
 #[tauri::command]
@@ -132,26 +142,26 @@ async fn manual_document_builtin(
     template_id: String,
     previous: Option<Vec<u8>>,
 ) -> Result<Option<manual_document::ImportedManualDocument>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        if previous
-            .as_deref()
-            .is_some_and(|bytes| !manual_document::is_outdated_builtin_form(bytes))
-        {
-            return Ok(None);
-        }
-        manual_document::builtin_document(template_id).map(Some)
-    })
-    .await
-    .map_err(|_| "Не вдалося відкрити вбудований Word-шаблон.".to_string())?
+    FILES
+        .run(move || {
+            if previous
+                .as_deref()
+                .is_some_and(|bytes| !manual_document::is_outdated_builtin_form(bytes))
+            {
+                return Ok(None);
+            }
+            manual_document::builtin_document(template_id).map(Some)
+        })
+        .await
 }
 
 #[tauri::command]
 async fn manual_document_text_cells(
     path: String,
 ) -> Result<manual_text_cells::ImportedTextCells, String> {
-    tauri::async_runtime::spawn_blocking(move || manual_text_cells::import_text_cells(path))
+    FILES
+        .run(move || manual_text_cells::import_text_cells(path))
         .await
-        .map_err(|_| "Не вдалося завершити читання текстових клітинок XLSX.".to_string())?
 }
 
 #[tauri::command]
@@ -161,11 +171,9 @@ async fn manual_document_default_text_cells(
     let Ok(downloads) = app.path().download_dir() else {
         return Ok(None);
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        manual_text_cells::import_default_text_cells(&downloads)
-    })
-    .await
-    .map_err(|_| "Не вдалося завершити читання початкового Excel.".to_string())?
+    FILES
+        .run(move || manual_text_cells::import_default_text_cells(&downloads))
+        .await
 }
 
 #[tauri::command]
@@ -173,9 +181,9 @@ async fn manual_document_render(
     template: Vec<u8>,
     edits: Vec<manual_document::ManualParagraphEdit>,
 ) -> Result<Vec<u8>, String> {
-    tauri::async_runtime::spawn_blocking(move || manual_document::render_document(template, edits))
+    PREVIEW
+        .run(move || manual_document::render_document(template, edits))
         .await
-        .map_err(|_| "Не вдалося завершити перегляд Word-документа.".to_string())?
 }
 
 #[tauri::command]
@@ -184,11 +192,9 @@ async fn manual_document_export(
     edits: Vec<manual_document::ManualParagraphEdit>,
     output_path: String,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        manual_document::export_document(template, edits, output_path)
-    })
-    .await
-    .map_err(|_| "Не вдалося завершити збереження Word-документа.".to_string())?
+    FILES
+        .run(move || manual_document::export_document(template, edits, output_path))
+        .await
 }
 
 #[tauri::command]
@@ -196,135 +202,168 @@ async fn payments_export_report(
     report: payments::PaymentReport,
     output_path: String,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || payments::export_report(report, output_path))
+    FILES
+        .run(move || payments::export_report(report, output_path))
         .await
-        .map_err(|_| "Не вдалося завершити формування рапорту виплат.".to_string())?
 }
 
 #[tauri::command]
-fn flight_import_document(path: String) -> Result<flight_plan::FlightPlanDocument, String> {
-    flight_plan::import_document(path)
+async fn flight_import_document(path: String) -> Result<flight_plan::FlightPlanDocument, String> {
+    FILES.run(move || flight_plan::import_document(path)).await
 }
 
 #[tauri::command]
-fn flight_preview_documents(paths: Vec<String>) -> Result<flight_plan::FlightPlanPreview, String> {
-    flight_plan::preview_documents(paths)
+async fn flight_preview_documents(
+    paths: Vec<String>,
+) -> Result<flight_plan::FlightPlanPreview, String> {
+    FILES
+        .run(move || flight_plan::preview_documents(paths))
+        .await
 }
 
 #[tauri::command]
-fn flight_merge_documents(request: flight_plan::FlightPlanMergeRequest) -> Result<String, String> {
-    flight_plan::merge_documents(request)
+async fn flight_merge_documents(
+    request: flight_plan::FlightPlanMergeRequest,
+) -> Result<String, String> {
+    FILES
+        .run(move || flight_plan::merge_documents(request))
+        .await
 }
 
 #[tauri::command]
-fn crew_import_document(path: String) -> Result<crew_register::CrewDocument, String> {
-    crew_register::import_document(path)
+async fn crew_import_document(path: String) -> Result<crew_register::CrewDocument, String> {
+    FILES
+        .run(move || crew_register::import_document(path))
+        .await
 }
 
 #[tauri::command]
-fn crew_preview_documents(paths: Vec<String>) -> Result<crew_register::CrewDocument, String> {
-    crew_register::preview_documents(paths)
+async fn crew_preview_documents(paths: Vec<String>) -> Result<crew_register::CrewDocument, String> {
+    FILES
+        .run(move || crew_register::preview_documents(paths))
+        .await
 }
 
 #[tauri::command]
-fn crew_export_document(request: crew_register::CrewExportRequest) -> Result<String, String> {
-    crew_register::export_document(request)
+async fn crew_export_document(request: crew_register::CrewExportRequest) -> Result<String, String> {
+    FILES
+        .run(move || crew_register::export_document(request))
+        .await
 }
 
 #[tauri::command]
-fn crew_export_backup_document(
+async fn crew_export_backup_document(
     request: crew_register::CrewExportRequest,
 ) -> Result<String, String> {
-    crew_register::export_backup_document(request)
+    FILES
+        .run(move || crew_register::export_backup_document(request))
+        .await
 }
 
 #[tauri::command]
-fn crew_merge_documents(request: crew_register::CrewMergeRequest) -> Result<String, String> {
-    crew_register::merge_documents(request)
+async fn crew_merge_documents(request: crew_register::CrewMergeRequest) -> Result<String, String> {
+    FILES
+        .run(move || crew_register::merge_documents(request))
+        .await
 }
 
 #[tauri::command]
-fn compare_saved_report(
+async fn compare_saved_report(
     app: tauri::AppHandle,
     request: report_history::HistoryRequest,
 ) -> Result<report_history::HistoryComparison, String> {
-    report_history::compare(app, request)
+    FILES
+        .run(move || report_history::compare(app, request))
+        .await
 }
 
 #[tauri::command]
-fn report_baseline_info(
+async fn report_baseline_info(
     app: tauri::AppHandle,
     kind: report_history::ReportKind,
 ) -> Result<Option<report_history::BaselineInfo>, String> {
-    report_history::info(app, kind)
+    FILES.run(move || report_history::info(app, kind)).await
 }
 
 #[tauri::command]
-fn set_report_baseline(
+async fn set_report_baseline(
     app: tauri::AppHandle,
     kind: report_history::ReportKind,
     paths: Vec<String>,
 ) -> Result<report_history::BaselineInfo, String> {
-    report_history::set_baseline(app, kind, paths)
+    FILES
+        .run(move || report_history::set_baseline(app, kind, paths))
+        .await
 }
 
 #[tauri::command]
-fn export_bcs_template(
+async fn export_bcs_template(
     request: TemplateRequest,
     battalion_heading: Option<String>,
 ) -> Result<String, String> {
-    match battalion_heading {
-        Some(heading) => generator::export_template_with_heading(request, heading),
-        None => generator::export_template(request),
-    }
+    FILES
+        .run(move || match battalion_heading {
+            Some(heading) => generator::export_template_with_heading(request, heading),
+            None => generator::export_template(request),
+        })
+        .await
 }
 
 #[tauri::command]
-fn export_filled_bcs(
+async fn export_filled_bcs(
     request: FilledBcsRequest,
     battalion_heading: Option<String>,
 ) -> Result<String, String> {
-    match battalion_heading {
-        Some(heading) => generator::export_filled_with_heading(request, heading),
-        None => generator::export_filled(request),
-    }
+    FILES
+        .run(move || match battalion_heading {
+            Some(heading) => generator::export_filled_with_heading(request, heading),
+            None => generator::export_filled(request),
+        })
+        .await
 }
 
 #[tauri::command]
-fn import_bcs_editor(path: String) -> Result<editor_import::ImportedEditorWorkspace, String> {
-    editor_import::import_bcs_editor(path)
+async fn import_bcs_editor(path: String) -> Result<editor_import::ImportedEditorWorkspace, String> {
+    FILES
+        .run(move || editor_import::import_bcs_editor(path))
+        .await
 }
 
 #[tauri::command]
-fn export_strips_workbook(request: strips::StripsExportRequest) -> Result<String, String> {
-    strips::export_strips(request)
+async fn export_strips_workbook(request: strips::StripsExportRequest) -> Result<String, String> {
+    FILES.run(move || strips::export_strips(request)).await
 }
 
 #[tauri::command]
-fn import_strips_registry(path: String) -> Result<strips::ImportedStripsRegistry, String> {
-    strips::import_strips_registry(path)
+async fn import_strips_registry(path: String) -> Result<strips::ImportedStripsRegistry, String> {
+    FILES
+        .run(move || strips::import_strips_registry(path))
+        .await
 }
 
 #[tauri::command]
-fn save_workspace_draft(
+async fn save_workspace_draft(
     app: tauri::AppHandle,
     variant: String,
     payload: String,
 ) -> Result<(), String> {
-    draft::save(app, variant, payload)
+    DRAFT.run(move || draft::save(app, variant, payload)).await
 }
 
 #[tauri::command]
-fn load_workspace_draft(app: tauri::AppHandle, variant: String) -> Result<Option<String>, String> {
-    draft::load(app, variant)
-}
-
-#[tauri::command]
-fn backup_workspace_draft(
+async fn load_workspace_draft(
     app: tauri::AppHandle,
     variant: String,
 ) -> Result<Option<String>, String> {
-    draft::backup(app, variant)
+    DRAFT.run(move || draft::load(app, variant)).await
+}
+
+#[tauri::command]
+async fn backup_workspace_draft(
+    app: tauri::AppHandle,
+    variant: String,
+) -> Result<Option<String>, String> {
+    DRAFT.run(move || draft::backup(app, variant)).await
 }
 
 #[tauri::command]
@@ -332,16 +371,16 @@ async fn editor_data_export_bundle(
     app: tauri::AppHandle,
     created_at: String,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || draft::transfer::export_bundle(app, created_at))
+    DRAFT
+        .run(move || draft::transfer::export_bundle(app, created_at))
         .await
-        .map_err(|_| "Не вдалося завершити підготовку JSON-пакета.".to_string())?
 }
 
 #[tauri::command]
 async fn editor_data_read_file(app: tauri::AppHandle, path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || draft::transfer::read_file(app, path))
+    FILES
+        .run(move || draft::transfer::read_file(app, path))
         .await
-        .map_err(|_| "Не вдалося завершити читання JSON-файла.".to_string())?
 }
 
 #[tauri::command]
@@ -350,9 +389,9 @@ async fn editor_data_write_file(
     path: String,
     payload: String,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || draft::transfer::write_file(app, path, payload))
+    FILES
+        .run(move || draft::transfer::write_file(app, path, payload))
         .await
-        .map_err(|_| "Не вдалося завершити запис JSON-файла.".to_string())?
 }
 
 #[tauri::command]
@@ -360,16 +399,19 @@ async fn editor_data_import_bundle(
     app: tauri::AppHandle,
     payload: String,
 ) -> Result<draft::transfer::EditorImportResult, String> {
-    tauri::async_runtime::spawn_blocking(move || draft::transfer::import_bundle(app, payload))
+    DRAFT
+        .run(move || draft::transfer::import_bundle(app, payload))
         .await
-        .map_err(|_| "Не вдалося завершити імпорт даних редактора.".to_string())?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(close_fallback::CloseWatch::default())
+        .on_window_event(close_fallback::observe)
         .invoke_handler(tauri::generate_handler![
+            close_fallback::acknowledge_window_close,
             import_bcs_files,
             export_summary,
             export_flight_plan,

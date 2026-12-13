@@ -15,8 +15,8 @@ export interface PbdSection { id: string; title: string; fields: PbdField[] }
 export interface PbdParticipant { id: string; fullName: string; rank: string; position: string; callsign: string; unitName: string; category?: PaymentCategory }
 export interface PbdEvent { fragments?: ReportFragment[]; id: string; date: string; time: string; text: string; included: boolean; participants: PbdParticipant[] }
 export interface PbdShelling { id: string; time: string; shellingType: string; target: string; direction: string; response: string }
-export interface PbdDay { date: string; values: Record<string, string>; events: PbdEvent[]; shellings: PbdShelling[]; structured?: PbdStructured; facts?: PbdSectionFacts; kspPositionId?: string }
-export interface PbdWorkspaceState { version: 1; selectedDate: string; days: Record<string, PbdDay> }
+export interface PbdDay { date: string; values: Record<string, string>; events: PbdEvent[]; shellings: PbdShelling[]; structured?: PbdStructured; facts?: PbdSectionFacts; kspPositionId?: string; pendingCountDefaults?: boolean }
+export interface PbdWorkspaceState { version: 1; selectedDate: string; days: Record<string, PbdDay>; zeroNewCounts?: boolean }
 export interface PbdBlockLine { text: string; kind: "paragraph" | "item" | "continuation"; bold?: boolean; runs?: { text: string; bold?: boolean }[] }
 export interface PbdDocument {
   values: Record<string, string>;
@@ -142,15 +142,51 @@ export function openPbdDate(state: PbdWorkspaceState, date: string, unitName: st
   if (!validCrewDate(date)) throw new Error("Вкажіть коректну дату ПБД.");
   if (state.days[date]) return { ...state, selectedDate: date };
   if (Object.keys(state.days).length >= maxDays) throw new Error("Досягнуто ліміт збережених дат ПБД.");
-  return { ...state, selectedDate: date, days: { ...state.days, [date]: emptyDay(date, unitName, state.days[state.selectedDate], settings) } };
+  const day = emptyDay(date, unitName, state.days[state.selectedDate], settings);
+  if (state.zeroNewCounts) day.pendingCountDefaults = true;
+  return { ...state, selectedDate: date, days: { ...state.days, [date]: day } };
 }
 export function updatePbdDay(state: PbdWorkspaceState, update: (day: PbdDay) => PbdDay): PbdWorkspaceState {
   const current = state.days[state.selectedDate];
   if (!current) throw new Error("Спочатку оберіть дату ПБД.");
-  const next = update(current);
+  const next = update(withPbdCountDefaults(current));
   if (next.date !== state.selectedDate) throw new Error("Дата донесення змінюється окремо від його вмісту.");
   return { ...state, days: { ...state.days, [state.selectedDate]: next } };
 }
+
+/** Only an explicit edit confirms that empty counts are zero. */
+export function fillEmptyPbdCounts(day: PbdDay, section?: PbdSection): PbdDay {
+  const empty = (section?.fields ?? fields).filter(({ key, numeric }) => numeric && !day.values[key]?.trim());
+  if (!empty.length) return day;
+  const values = { ...day.values };
+  for (const { key } of empty) values[key] = "0";
+  return { ...day, values };
+}
+
+// The preview can show defaults without adding 94 real values to a date the
+// user merely browsed. The first edit commits them once, so later clears stick.
+export function withPbdCountDefaults(day: PbdDay): PbdDay {
+  if (!day.pendingCountDefaults) return day;
+  const next = { ...day };
+  delete next.pendingCountDefaults;
+  return fillEmptyPbdCounts(next);
+}
+
+export function setPbdCountDefaults(state: PbdWorkspaceState, enabled: boolean): PbdWorkspaceState {
+  if (enabled === Boolean(state.zeroNewCounts)) return state;
+  if (enabled) {
+    return updatePbdDay({ ...state, zeroNewCounts: true }, (day) => fillEmptyPbdCounts(day));
+  }
+  // Discard only unused previews. Edited days retain their saved numbers.
+  const days = { ...state.days };
+  for (const [date, day] of Object.entries(days)) {
+    if (!day.pendingCountDefaults) continue;
+    days[date] = { ...day };
+    delete days[date].pendingCountDefaults;
+  }
+  return { ...state, zeroNewCounts: false, days };
+}
+
 export function createPbdEvent(date: string): PbdEvent {
   return { id: crypto.randomUUID(), date, time: "", text: "", included: true, participants: [] };
 }
@@ -171,12 +207,14 @@ export function restorePbdWorkspace(value: unknown): PbdWorkspaceState {
   const raw = record(value);
   const storedDays = record(raw?.days);
   if (!raw || raw.version !== 1 || typeof raw.selectedDate !== "string" || !validCrewDate(raw.selectedDate)
+    || raw.zeroNewCounts !== undefined && typeof raw.zeroNewCounts !== "boolean"
     || !storedDays || !Object.keys(storedDays).length || Object.keys(storedDays).length > maxDays
     || JSON.stringify(raw).length > 16 * 1024 * 1024) return invalid();
   const days: Record<string, PbdDay> = {};
   for (const [date, stored] of Object.entries(storedDays)) {
     const day = record(stored); const storedValues = record(day?.values);
     if (!validCrewDate(date) || !day || day.date !== date || !storedValues
+      || day.pendingCountDefaults !== undefined && typeof day.pendingCountDefaults !== "boolean"
       || !Array.isArray(day.events) || day.events.length > maxEvents
       || !Array.isArray(day.shellings) || day.shellings.length > maxEvents) return invalid();
     const values: Record<string, string> = {};
@@ -203,9 +241,10 @@ export function restorePbdWorkspace(value: unknown): PbdWorkspaceState {
       return { id: text(row.id), time: text(row.time), shellingType: text(row.shellingType), target: text(row.target), direction: text(row.direction), response: text(row.response) };
     }));
     days[date] = { date, values, events, shellings, ...(day.structured === undefined ? {} : { structured: restorePbdStructured(day.structured, text, invalid) }), ...(day.facts === undefined ? {} : { facts: restorePbdSectionFacts(day.facts, text, invalid) }), ...(day.kspPositionId === undefined ? {} : { kspPositionId: text(day.kspPositionId) }) };
+    if (day.pendingCountDefaults !== undefined) days[date].pendingCountDefaults = day.pendingCountDefaults;
   }
   if (!days[raw.selectedDate]) return invalid();
-  return { version: 1, selectedDate: raw.selectedDate, days };
+  return { version: 1, selectedDate: raw.selectedDate, days, ...(raw.zeroNewCounts === undefined ? {} : { zeroNewCounts: raw.zeroNewCounts }) };
 }
 
 /** Never replace a readable draft with data that this same version cannot reopen. */
@@ -236,7 +275,8 @@ function lines(value: string): PbdBlockLine[] {
     return { text, kind: inList ? /^\s*[-–]/u.test(text) ? "item" : "continuation" : "paragraph" };
   });
 }
-export function buildPbdDocument(day: PbdDay): PbdDocument {
+export function buildPbdDocument(storedDay: PbdDay): PbdDocument {
+  const day = withPbdCountDefaults(storedDay);
   const values: Record<string, string> = {};
   for (const key of PBD_TEMPLATE_KEYS) {
     if (key !== "shelling_rows") values[key] = day.values[key]?.trim() || (fieldByKey.get(key)?.numeric ? "—" : "не заповнено");

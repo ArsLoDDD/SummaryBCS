@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { normalizeEditorData, setEditorBlockPosition, updateEditorBlock } from "./bcsEditorData";
 import { restoreWorkspaceDraft, type WorkspaceDraft } from "./bcsWorkspaceDraft";
 import { crewFlightData, projectFlightPlan } from "./flightPlan";
-import { fillFlightPlanTestData } from "./flightPlanFixtures";
+import { fillFlightPlanTestData } from "./__fixtures__/flightPlan";
 import { createBlock, type StructureBlock } from "./structure";
 import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
 

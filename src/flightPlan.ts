@@ -1,5 +1,4 @@
-import { editorPersonnelRows } from "./bcsEditorData";
-import type { SharedEditorBridge } from "./editorShared";
+import { personnelByBlock, type SharedEditorBridge } from "./editorShared";
 import { emptyFlightWeather, FLIGHT_WEATHER_FIELDS, flightWeatherIssues, formatFlightWeather, parseFlightWeather, type FlightWeatherValues } from "./flightWeather";
 
 export const FLIGHT_PLAN_HEADERS = [
@@ -154,11 +153,11 @@ function flightTaskText(task: string): string {
 
 /** The same values feed the on-screen sheet and XLSX. Never change the BCS roster here. */
 export function projectFlightPlan(source: FlightSource): FlightPlanDocument {
-  const people = editorPersonnelRows(source.data);
+  const people = personnelByBlock(source.data);
   const rows = source.data.blocks.filter((block) => block.kind === "crew").flatMap((block): FlightPlanRow[] => {
     const flight = crewFlightData(source.flightPlanByBlock?.[block.id], block.status === "Працюючий");
     if (!flight.included) return [];
-    const members = people.filter((row) => row.block.id === block.id && row.person.fullName.trim()).sort((left, right) => {
+    const members = (people.get(block.id) ?? []).filter((row) => row.person.fullName.trim()).sort((left, right) => {
       return rankWeight(left.person.rank) - rankWeight(right.person.rank)
         || left.person.fullName.localeCompare(right.person.fullName, "uk") || left.index - right.index;
     });
@@ -183,13 +182,14 @@ export function projectFlightPlan(source: FlightSource): FlightPlanDocument {
   return { unitName: source.unitName, reportDate: source.reportDate, rows };
 }
 
-export function flightPlanIssues(source: FlightSource): string[] {
+export function flightPlanIssues(source: FlightSource, projected?: FlightPlanDocument | null): string[] {
   if (!source.unitName.trim()) return ["Вкажіть коротку назву підрозділу у Даних."];
-  const document = projectFlightPlan(source);
+  const document = projected ?? projectFlightPlan(source);
   if (!document.rows.length) return ["Оберіть хоча б один екіпаж для плану польотів."];
-  const people = editorPersonnelRows(source.data);
+  const people = personnelByBlock(source.data);
+  const blocks = new Map(source.data.blocks.map((block) => [block.id, block]));
   return document.rows.flatMap((row) => {
-    const block = source.data.blocks.find((item) => item.id === row.crewId)!;
+    const block = blocks.get(row.crewId)!;
     const flight = crewFlightData(source.flightPlanByBlock?.[block.id]);
     const missing: string[] = [];
     if (flight.aircraft === undefined ? !block.uavName.trim() : !flight.aircraft.some((item) => item.name.trim())) missing.push("назва БпАК");
@@ -198,7 +198,7 @@ export function flightPlanIssues(source: FlightSource): string[] {
     });
     if (!row.cells[5]) missing.push("командир екіпажу");
     if (!row.cells[6]) missing.push("склад екіпажу");
-    const withoutCallsign = people.filter((person) => person.block.id === row.crewId && person.person.fullName.trim() && !person.person.callsign?.trim());
+    const withoutCallsign = (people.get(row.crewId) ?? []).filter((person) => person.person.fullName.trim() && !person.person.callsign?.trim());
     if (withoutCallsign.length) missing.push(`позивні: ${withoutCallsign.map((person) => person.person.fullName).join(", ")}`);
     if (!flightRouteText(flight)) missing.push(FLIGHT_DATA_LABELS.route.toLocaleLowerCase("uk-UA"));
     if (!flightAreaText(flight)) missing.push(FLIGHT_DATA_LABELS.area.toLocaleLowerCase("uk-UA"));

@@ -6,10 +6,8 @@ import {
   createPosition,
   createStrip,
 } from "./strips";
-import {
-  createDemoStripsRegistry,
-  registryToStripsReport,
-} from "./stripsRegistry";
+import { registryToStripsReport } from "./stripsRegistry";
+import { createDemoStripsRegistry } from "./__fixtures__/stripsRegistry";
 import { calculateStripsOperationalStats } from "./stripsOperationalStats";
 
 describe("strips operational statistics", () => {

@@ -13,7 +13,7 @@ import { validCrewDate } from "./crewRegister";
 import { defaultHours, validHours } from "./attendanceHours";
 import DocumentSampleDates from "./DocumentSampleDates";
 import DocumentPeopleFields from "./DocumentPeopleFields";
-import { documentDirectory, groupDisplay, positionFields, type DirectoryName } from "./documentDirectory";
+import { crewStrips, documentDirectory, groupDisplay, positionFields, type DirectoryName } from "./documentDirectory";
 import { rosterPattern } from "./rosterPattern";
 import { newSpreadsheetPattern } from "./documentPlaceholders";
 import { useBrTextCatalogState } from "./brTextCatalogWorkspace";
@@ -30,7 +30,7 @@ interface Props {
   id: string; label: string; value: FieldText; max: number; data?: BcsEditorData; selectedDate?: string;
   disabled: boolean; onChange: (next: FieldText) => void; source?: PatternSource;
 }
-const others: DocumentField[] = ["area", "locality", "localities", "coordinates", "person", "profile", "roster", "hours", "rank", "job", "unit", "office", "vehicle", "plate"];
+const others: DocumentField[] = ["area", "locality", "localities", "coordinates", "strip", "person", "profile", "roster", "hours", "rank", "job", "unit", "office", "vehicle", "plate"];
 const shortcuts: DocumentField[] = ["crew", "position", "name"];
 function DirectorySelect({ rows, selected, disabled, label, onChange, onManualChange }: {
   rows: DirectoryName[]; selected?: DirectoryName; disabled: boolean; label: string;
@@ -75,6 +75,9 @@ export default function DocumentTextEditor({ value: savedValue, source, data, id
     [source, persons.indexed, pattern]);
   const nameFormat = currentNameFormat(keys);
   const options = useMemo(() => documentDirectory(hasDirectory ? data : undefined), [data, hasDirectory]);
+  const hasStripSource = keys.includes("strip") || keys.includes("crew") || persons.minimum > 0;
+  const strips = useMemo(() => crewStrips(hasStripSource ? data : undefined), [data, hasStripSource]);
+  const strip = fill.strip && (strips.rows.find((row) => row.name === fill.strip) ?? { id: "manual-field", name: fill.strip });
   const missing = missingFields(fill);
   const [poolId, setPoolId] = useState("");
   const pool = fill.crew?.id ?? poolId;
@@ -114,7 +117,7 @@ export default function DocumentTextEditor({ value: savedValue, source, data, id
     const profile = groupDisplay(data, crew?.id);
     // Copy the name fields requested by this pattern only. Never write to the directory.
     const people = persons.indexed && profile.people.length > persons.minimum ? [] : profile.people;
-    choose({ crew, ...profile, people });
+    choose({ crew, ...profile, people, strip: crew && strips.byCrew.get(crew.id) });
   }
   function choosePosition(position?: DirectoryName) {
     const row = data?.positions.find((item) => item.id === position?.id);
@@ -130,7 +133,11 @@ export default function DocumentTextEditor({ value: savedValue, source, data, id
       return p;
     };
     const start = offset(target.selectionStart), end = offset(target.selectionEnd);
-    apply(() => patchDocumentText(value, start, end, fieldMarker(key), max));
+    apply(() => {
+      const updated = patchDocumentText(value, start, end, fieldMarker(key), max);
+      if (key !== "strip" || keys.includes("strip") || !updated.fill || !pool) return updated;
+      return fillDocumentText({ ...updated.fill, strip: strips.byCrew.get(pool) }, max);
+    });
   }
   async function store() {
     if (!source || !savePattern || locked) return;
@@ -168,7 +175,9 @@ export default function DocumentTextEditor({ value: savedValue, source, data, id
           if (fill.position && !fill.position.id.startsWith("manual-")) choosePosition(position);
           else choose({ position });
         }} />}
-      {textKeys.filter((key) => keys.includes(key)).map((key) => key === "localities" ?
+      {keys.includes("strip") && <DirectorySelect key={"strip-" + pool} rows={strips.rows} label="Смуга у тексті" selected={strip || undefined}
+        disabled={locked} onChange={(row) => choose({ strip: row?.name })} onManualChange={(row) => choose({ strip: row?.name })} />}
+      {textKeys.filter((key) => key !== "strip" && keys.includes(key)).map((key) => key === "localities" ?
         <DocumentLocalities key={key} rows={localityRows(fill.localities, fill.localityCount)} max={max} disabled={locked}
           onChange={(rows) => choose(localityFields(rows))} /> :
         <label className="dt-select" key={key}><span>{key === "area" ? "Район вручну" : documentFieldCaption(pattern, key)}</span>
@@ -182,8 +191,8 @@ export default function DocumentTextEditor({ value: savedValue, source, data, id
           onChange={(format) => choose({ pattern: changeNameFormat(pattern, format) })} />
       </div>}
       {updatedList !== pattern && <div className="dt-population">
-        <span>У чернетці залишилися рядки зі зразка.</span>
-        <button type="button" disabled={locked} onClick={() => choose({ pattern: updatedList })}>Оновити список</button>
+        <span>Окремі поля ПІБ можна об’єднати в один список.</span>
+        <button type="button" disabled={locked} onClick={() => choose({ pattern: updatedList })}>Об’єднати в список</button>
       </div>}
       {asHours !== pattern && <div className="dt-hours-switch">
         <label><input type="checkbox" checked={!!fill.times} disabled={locked} onChange={switchHours} />
@@ -197,7 +206,7 @@ export default function DocumentTextEditor({ value: savedValue, source, data, id
           {withinGroup ? "Шукати серед усіх" : "Лише цей екіпаж"}</button>
       </div>}
       {sections && <small className="dt-people-hint">Кожна людина має окремий абзац. Перевірте приклади з таблиці перед вставленням.</small>}
-      {persons.minimum > 0 && <DocumentPeopleFields key={"people-" + (pool || "") + "-" + withinGroup} {...persons} people={candidates} fullDirectory={options.people} disabled={locked}
+      {persons.minimum > 0 && <DocumentPeopleFields key={"people-" + (pool || "") + "-" + withinGroup + "-" + persons.minimum} {...persons} people={candidates} fullDirectory={options.people} disabled={locked}
         selected={fill.people ?? []} onChange={(people) => choose({ people })} />}
       {sections && !!fill.people?.length && <div className="dt-paragraphs">
         {sections.records.map((item, i) => <details key={fill.people?.[i]?.id ?? i}>

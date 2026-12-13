@@ -305,6 +305,15 @@ fn block_kind(section: &str, is_crew: bool) -> &'static str {
     }
 }
 
+fn has_person_data(row: &SheetRow) -> bool {
+    (10..16).any(|column| {
+        cell(row, column)
+            .value
+            .chars()
+            .any(|c| !c.is_whitespace() && c != '\u{feff}')
+    })
+}
+
 fn person_from_row(row: &SheetRow, block_id: &str) -> ImportedPerson {
     ImportedPerson {
         block_id: block_id.to_string(),
@@ -464,7 +473,7 @@ fn parse_workspace(
     let mut groups: Vec<Vec<&SheetRow>> = Vec::new();
     let mut current_end = 0usize;
     for row in data_rows {
-        let has_person = (10..16).any(|column| !value(row, column).is_empty());
+        let has_person = has_person_data(row);
         let has_block = (0..10).any(|column| !value(row, column).is_empty());
         let merged_group = merges.iter().find(|merge| {
             merge.first_column == 0 && merge.last_column == 0 && merge.first_row == row.number
@@ -708,19 +717,24 @@ fn parse_workspace(
                 },
                 |row| person_from_row(row, id),
             );
-            if person.rank.is_empty() || person.full_name.is_empty() || person.location.is_empty() {
-                incomplete_people += 1;
-            }
-            if person.location.is_empty() {
-                missing_locations += 1;
-            } else if let Some(location) = schema
-                .locations
-                .iter()
-                .find(|location| normalized(location) == normalized(&person.location))
-            {
-                person.location.clone_from(location);
-            } else {
-                unknown_locations += 1;
+            if source.is_some_and(|row| has_person_data(row)) {
+                if person.rank.is_empty()
+                    || person.full_name.is_empty()
+                    || person.location.is_empty()
+                {
+                    incomplete_people += 1;
+                }
+                if person.location.is_empty() {
+                    missing_locations += 1;
+                } else if let Some(location) = schema
+                    .locations
+                    .iter()
+                    .find(|location| normalized(location) == normalized(&person.location))
+                {
+                    person.location.clone_from(location);
+                } else {
+                    unknown_locations += 1;
+                }
             }
             if kind == "temporary"
                 && !person.position.to_uppercase().contains("ТВО")

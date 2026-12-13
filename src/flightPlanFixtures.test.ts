@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { fillFlightPlanTestData, type FlightPlanTestSnapshot } from "./flightPlanFixtures";
+import { createTestCompanyBlocks, fillFlightPlanTestData, type FlightPlanTestSnapshot } from "./__fixtures__/flightPlan";
 import { editorPersonnelRows, normalizeEditorData } from "./bcsEditorData";
 import { crewFlightData, flightPlanIssues, projectFlightPlan } from "./flightPlan";
-import { createDefaultCompanyBlocks, emptyPerson, personKey } from "./structure";
+import { emptyPerson, personKey } from "./structure";
 
 function blank(): FlightPlanTestSnapshot {
   return {
     unitName: "", reportDate: "2026-12-08",
-    data: normalizeEditorData(createDefaultCompanyBlocks(), {}),
+    data: normalizeEditorData(createTestCompanyBlocks(), {}),
     commanderByBlock: {}, flightPlanByBlock: {},
   };
 }

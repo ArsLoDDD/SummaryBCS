@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_BATTALION_HEADING } from "./bcsSettings";
+import { LEGACY_BATTALION_HEADING } from "./bcsSettings";
 import { restoreWorkspaceDraft } from "./bcsWorkspaceDraft";
 import { createBlock } from "./structure";
 import { DOCUMENT_REQUISITE_FIELDS, isConfiguredBattalionHeading, restoreDocumentRequisites, validDocumentRequisites, type DocumentRequisites } from "./documentRequisites";
@@ -99,20 +99,20 @@ describe("shared administrative document requisites", () => {
     expect(isConfiguredBattalionHeading(undefined)).toBe(false);
     expect(isConfiguredBattalionHeading(undefined, true)).toBe(false);
     expect(isConfiguredBattalionHeading("", true)).toBe(false);
-    expect(isConfiguredBattalionHeading(DEFAULT_BATTALION_HEADING)).toBe(false);
-    expect(isConfiguredBattalionHeading(` ${DEFAULT_BATTALION_HEADING} `)).toBe(false);
+    expect(isConfiguredBattalionHeading(LEGACY_BATTALION_HEADING)).toBe(false);
+    expect(isConfiguredBattalionHeading(` ${LEGACY_BATTALION_HEADING} `)).toBe(false);
     expect(isConfiguredBattalionHeading("УМОВНОГО БАТАЛЬЙОНУ")).toBe(true);
     expect(isConfiguredBattalionHeading("УМОВНОГО БАТАЛЬЙОНУ", false)).toBe(false);
-    expect(isConfiguredBattalionHeading(DEFAULT_BATTALION_HEADING, true)).toBe(true);
+    expect(isConfiguredBattalionHeading(LEGACY_BATTALION_HEADING, true)).toBe(true);
     const legacy = restoreWorkspaceDraft(originalDraft())!;
-    expect(legacy.draft.battalionHeading).toBe(DEFAULT_BATTALION_HEADING);
+    expect(legacy.draft.battalionHeading).toBe("");
     expect(legacy.draft.battalionHeadingConfigured).toBe(false);
     expect(restoreWorkspaceDraft(JSON.parse(JSON.stringify(legacy.draft)))).toEqual(legacy);
     expect(restoreWorkspaceDraft({ ...originalDraft(), battalionHeadingConfigured: true })?.draft.battalionHeadingConfigured).toBe(false);
   });
 
   it("retains the explicit heading flag and rejects damaged flag data", () => {
-    const configured = restoreWorkspaceDraft({ ...originalDraft(), battalionHeading: DEFAULT_BATTALION_HEADING, battalionHeadingConfigured: true })!;
+    const configured = restoreWorkspaceDraft({ ...originalDraft(), battalionHeading: LEGACY_BATTALION_HEADING, battalionHeadingConfigured: true })!;
     expect(configured.draft.battalionHeadingConfigured).toBe(true);
     for (const value of ["true", 1, null, {}]) expect(restoreWorkspaceDraft({ ...originalDraft(), battalionHeadingConfigured: value })).toBeNull();
   });

@@ -83,13 +83,139 @@ fn duplicate_names_use_one_unicode_normalized_key_before_export_and_in_formulas(
         blocks.push(block(&id, "crew", &id, 1));
         people.push(person(&id, name, ""));
     }
-    export_filled(request(&path, blocks, people)).unwrap();
-    let sheet = xml(&path);
+    // A user can still type duplicates in Excel after export. Exercise the
+    // underlying cached totals and live formulas separately from the guard.
+    let raw = request(&path, blocks, people);
+    let prepared = prepare(
+        raw.unit_name,
+        raw.report_date,
+        raw.structure_type,
+        raw.authorized_strength,
+        raw.blocks,
+        raw.people,
+        false,
+        raw.output_path,
+    )
+    .unwrap();
+    let sheet = build_bcs_sheet(&prepared, &schema().unwrap()).unwrap();
     assert_eq!(total(&sheet, "Екіпажів (ос-загально)"), 1);
     assert_eq!(total(&sheet, "Екіпажів (загально)"), 4);
     assert!(sheet.contains("$W$7:$W7"));
     assert!(sheet.contains("<f t=\"shared\" si=\"3\" ref=\"W7:W11\">TRIM("));
     assert!(sheet.contains("SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($W7,&quot;~&quot;,&quot;~~&quot;),&quot;*&quot;,&quot;~*&quot;),&quot;?&quot;,&quot;~?&quot;)"));
+}
+
+#[test]
+fn legacy_records_without_a_unit_require_explicit_reassignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unresolved.xlsx");
+    let data = json!({
+        "unitName": "АУДИТ", "reportDate": "08.10.2026", "structureType": "company",
+        "authorizedStrength": 1, "outputPath": path.to_string_lossy(),
+        "blocks": [block("m", "companyManagement", "Управління роти", 1),
+                   block("legacy", "unassigned", "Не розподілені", 1)],
+        "people": [{"blockId":"m"}, person("legacy", "Особа Один", "")]
+    });
+    let error = export_filled(serde_json::from_value(data).unwrap()).unwrap_err();
+    assert!(error.contains("Виберіть підрозділ"), "{error}");
+    assert!(!path.exists());
+}
+
+#[test]
+fn duplicate_assignment_is_rejected_before_manual_or_archive_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("protected.xlsx");
+    std::fs::write(&path, b"previous export").unwrap();
+    for (target, expected) in [("c", "блок №2, рядок №1"), ("m", "блок №1, рядок №3")]
+    {
+        for variant in [
+            " ДЕМ'ЯНЕНКО\u{a0}АННА-МАРІЯ ",
+            "демʼяненко  Анна‑Марія",
+            "Дем’яненко\u{feff}\u{85}Анна–Марія",
+        ] {
+            let data = json!({
+                "unitName": "АУДИТ", "reportDate": "08.10.2026", "structureType": "company",
+                "authorizedStrength": 3, "outputPath": path.to_string_lossy(),
+                "blocks": [
+                    block("m", "companyManagement", "Управління роти", if target == "m" {3} else {2}),
+                    block("c", "crew", "Група", 1)
+                ],
+                "people": [
+                    {"blockId":"m"},
+                    person("m", "Дем’яненко Анна-Марія", ""),
+                    person(target, variant, "Інша посада")
+                ]
+            });
+            for result in [
+                export_filled(serde_json::from_value(data.clone()).unwrap()).map(|_| ()),
+                crate::editor_archive_excel::write_bcs(&path, "2026-10-08", data, String::new()),
+            ] {
+                let error = result.unwrap_err();
+                assert!(error.contains("блок №1, рядок №2"), "{error}");
+                assert!(error.contains(expected), "{error}");
+                assert!(!error.contains("ДЕМ"));
+                assert_eq!(std::fs::read(&path).unwrap(), b"previous export");
+            }
+        }
+    }
+}
+
+#[test]
+fn vacant_slot_between_people_survives_archive_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vacancy.xlsx");
+    let data = json!({
+        "unitName": "АУДИТ", "reportDate": "08.10.2026", "structureType": "company",
+        "authorizedStrength": 3,
+        "blocks": [block("m", "companyManagement", "Управління роти", 3)],
+        "people": [
+            person("m", "ТЕСТ Іван", ""),
+            {"blockId":"m","position":" \u{feff}", "note":"\u{a0}", "phone":"\u{85}"},
+            person("m", "ТЕСТ Петро", "")
+        ]
+    });
+    crate::editor_archive_excel::write_bcs(&path, "2026-10-08", data, String::new()).unwrap();
+    let sheet = xml(&path);
+    assert_eq!(total(&sheet, "По списку"), 2);
+    assert_eq!(total(&sheet, "Загалом"), 2);
+    let restored = crate::editor_import::import_bcs_editor(path.to_string_lossy().into()).unwrap();
+    let restored = serde_json::to_value(restored).unwrap();
+    assert_eq!(
+        restored["peopleBySlot"]["imported-row-7:0"]["fullName"],
+        "ТЕСТ Іван"
+    );
+    assert_eq!(restored["peopleBySlot"]["imported-row-7:1"]["fullName"], "");
+    assert_eq!(
+        restored["peopleBySlot"]["imported-row-7:2"]["fullName"],
+        "ТЕСТ Петро"
+    );
+    assert_eq!(restored["warnings"], json!([]));
+}
+
+#[test]
+fn a_record_with_one_optional_field_is_not_a_vacancy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial.xlsx");
+    for field in [
+        "position",
+        "duties",
+        "note",
+        "callsign",
+        "phone",
+        "attachedFrom",
+    ] {
+        let mut input = json!({"blockId": "m"});
+        input[field] = json!("123");
+        let error = export_filled(request(
+            &path,
+            vec![block("m", "companyManagement", "Управління роти", 2)],
+            vec![json!({"blockId":"m"}), input],
+        ))
+        .unwrap_err();
+        assert!(error.contains("блок №1, рядок №2"), "{error}");
+        assert!(error.contains("Звання"), "{error}");
+        assert!(!path.exists());
+    }
 }
 
 #[test]

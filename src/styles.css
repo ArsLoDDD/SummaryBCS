@@ -227,6 +227,42 @@ button:disabled {
   text-underline-offset: 3px;
 }
 
+.summary-bcs-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  margin-top: 16px;
+  padding: 12px 18px;
+  border: 1px solid #d9dde3;
+  border-radius: 10px;
+  background: #fff;
+  color: #344054;
+  font-size: 14px;
+}
+
+.summary-strength { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; }
+.summary-strength input {
+  width: 112px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid #cbd2dc;
+  font-variant-numeric: tabular-nums;
+  color: #172033;
+}
+.summary-strength input[aria-invalid="true"] { border-color: #b42318; }
+.summary-bcs-options > span { color: #667085; font-size: 13px; }
+.summary-bcs-options > .summary-strength-error { color: #b42318; }
+.summary-bcs-options > button {
+  color: #1d4ed8;
+  padding: 5px 8px;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.summary-bcs-options + section { margin-top: 12px; }
+
 .summary-line {
   display: flex;
   flex-wrap: wrap;
@@ -240,6 +276,7 @@ button:disabled {
 }
 
 .summary-line b { color: #111827; }
+.summary-bcs-title { color: #344054; overflow-wrap: anywhere; }
 
 .unit-list {
   list-style: none;
@@ -1068,6 +1105,7 @@ button:disabled {
 
 .bcs-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   padding: 10px 16px;
@@ -1098,6 +1136,19 @@ button:disabled {
   font-size: 13px;
   font-weight: 600;
 }
+
+.bcs-page-control select {
+  width: auto;
+  min-height: 30px;
+  padding: 3px 6px;
+  color: inherit;
+  font: inherit;
+  border-radius: 5px;
+  background: #fff;
+  border: 1px solid #98a2b3;
+}
+
+.bcs-page-control + .bcs-zoom-control { margin-left: 0; }
 
 .bcs-zoom-control button {
   width: 30px;
@@ -1291,6 +1342,7 @@ button:disabled {
   padding: 0;
 }
 
+.bcs-editor-table .bcs-roster-cell > input,
 .bcs-editor-table td > input,
 .bcs-editor-table .bcs-block-cell > input,
 .bcs-editor-table .bcs-cell-stack > input,
@@ -1373,6 +1425,7 @@ button:disabled {
   border-radius: 0;
 }
 
+.bcs-editor-table .bcs-roster-cell > input:focus,
 .bcs-editor-table td > input:focus,
 .bcs-editor-table .bcs-block-cell > input:focus,
 .bcs-editor-table .bcs-cell-stack > input:focus,
@@ -2949,3 +3002,13 @@ button:disabled {
 .editor-archive-open span[role="status"] { color: #ab271e; font-size: 12px; }
 @media (max-width: 1150px) { .document-tabs button { padding-inline: 9px; } }
 .editor-document-shell:has(.journal-day-layout) .document-tabs .editor-archive-open:not(:has([role="status"])) { display: none; }
+
+
+.bcs-roster-cell { display: flex; align-items: center; width: 100%; }
+.bcs-roster-cell > input { flex: 1; min-width: 0; }
+.bcs-roster-cell > input[aria-invalid=true] { background: #ffe6df; }
+.bcs-roster-cell > div { display: grid; gap: 2px; padding: 2px 3px 2px 0; }
+.bcs-roster-cell button { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: #ffffff90; color: #174b86; cursor: pointer; }
+.bcs-roster-cell button:last-child { color: #a32c26; }
+.bcs-roster-cell button:is(:focus-visible, :hover) { background: #fff; outline: 1px solid currentColor; }
+@media print { .bcs-roster-cell > div { display: none; } }

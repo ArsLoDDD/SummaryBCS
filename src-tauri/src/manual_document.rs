@@ -1467,6 +1467,24 @@ mod tests {
     }
 
     #[test]
+    fn section_lead_is_a_single_unnumbered_paragraph_kept_with_the_first_block() {
+        let rendered = render_document(
+            BUILTIN_FORM.to_vec(),
+            vec![edit("p:14", "Вступ\nНАКАЗУЮ:\n3.1. Перший\n3.2. Другий")],
+        )
+        .unwrap();
+        let xml = body(&rendered);
+        let rows = parse_paragraphs(&xml).unwrap();
+        assert_eq!(xml.matches("НАКАЗУЮ:").count(), 1);
+        assert_eq!(rows[15].text(), "НАКАЗУЮ:");
+        assert_eq!(rows[16].text(), "3.1. Перший");
+        assert_eq!(rows[17].text(), "3.2. Другий");
+        let lead = &xml[rows[15].range.clone()];
+        assert!(lead.contains("<w:keepNext/>"));
+        assert!(!lead.contains("<w:numPr>"));
+    }
+
+    #[test]
     fn numbered_section_uses_individual_indented_paragraphs() {
         let rendered = render_document(
             BUILTIN_FORM.to_vec(),

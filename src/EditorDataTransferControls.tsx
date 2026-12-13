@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Download, LoaderCircle, Upload } from "lucide-react";
 import { EditorDialog } from "./EditorDialog";
-import { editorDataBundleSummary, parseEditorDataBundle, runEditorDataBarrier, type EditorDataBundle, type EditorTransferMode } from "./editorDataTransfer";
+import { editorDataBundleSummary, parseEditorDataBundle, parseEditorDataImport, runEditorDataBarrier, type EditorDataBundle, type EditorTransferMode } from "./editorDataTransfer";
 import { notifyTransient } from "./notifications";
 
 const message = (cause: unknown) => cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "Не вдалося перенести дані. Початкові файли не змінено.";
@@ -46,7 +46,7 @@ export default function EditorDataTransferControls({ disabled = false, beforeTra
       const path = await open({ title: "Імпортувати дані редактора", multiple: false, filters: [{ name: "Дані редактора SummaryBCS", extensions: ["json"] }] });
       if (typeof path !== "string") return;
       const raw = await invoke<string>("editor_data_read_file", { path });
-      setPreview(parseEditorDataBundle(raw));
+      setPreview(parseEditorDataImport(raw));
     });
   }
   async function importData() {

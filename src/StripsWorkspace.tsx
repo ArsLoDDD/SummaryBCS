@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { TransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
+import WorkspaceCloseGuard from "./WorkspaceCloseGuard";
+import { useStripsDraft } from "./useStripsDraft";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDown,
@@ -152,6 +154,7 @@ function ReasonModal({
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (event.target instanceof Element && event.target.closest(".workspace-close-dialog")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCancel();
@@ -216,6 +219,7 @@ function ConfirmationModal({
 }) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (event.target instanceof Element && event.target.closest(".workspace-close-dialog")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCancel();
@@ -266,6 +270,7 @@ function LinkCrewModal({
 }) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (event.target instanceof Element && event.target.closest(".workspace-close-dialog")) return;
       if (event.key === "Escape") onCancel();
     }
     window.addEventListener("keydown", onKeyDown);
@@ -532,6 +537,10 @@ function StripSummaryRow({ strip }: { strip: WorkStrip }) {
   );
 }
 
+function restoreDraft(payload: string | null) {
+  return payload === null ? undefined : normalizeStripsReport(JSON.parse(payload));
+}
+
 export default function StripsWorkspace() {
   const [report, setReport] = useState<StripsReport>(() => ({
     version: 1,
@@ -545,9 +554,9 @@ export default function StripsWorkspace() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [donePath, setDonePath] = useState("");
-  const [draftReady, setDraftReady] = useState(false);
-  const [draftStatus, setDraftStatus] = useState<"saved" | "saving" | "error">("saved");
-  const tauriAvailable = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const { ready: draftReady, status: draftStatus, native: tauriAvailable, retry } = useStripsDraft(
+    "strips", report, setReport, restoreDraft, busy, Boolean(pendingReason),
+  );
   const validationErrors = useMemo(() => validateStripsReportErrors(report), [report]);
   const summary = useMemo(() => calculateStripsSummary(report.strips), [report.strips]);
   const duplicateCrewNames = useMemo(() => {
@@ -573,36 +582,6 @@ export default function StripsWorkspace() {
   }, [pendingLink, report.strips]);
 
   useEffect(() => {
-    if (!tauriAvailable) {
-      setDraftReady(true);
-      return;
-    }
-    let disposed = false;
-    void invoke<string | null>("load_workspace_draft", { variant: "strips" })
-      .then((payload) => {
-        if (disposed || !payload) return;
-        const restored = normalizeStripsReport(JSON.parse(payload));
-        if (restored) setReport(restored);
-      })
-      .catch(() => setDraftStatus("error"))
-      .finally(() => {
-        if (!disposed) setDraftReady(true);
-      });
-    return () => { disposed = true; };
-  }, [tauriAvailable]);
-
-  useEffect(() => {
-    if (!tauriAvailable || !draftReady) return;
-    setDraftStatus("saving");
-    const timeout = window.setTimeout(() => {
-      void invoke("save_workspace_draft", { variant: "strips", payload: JSON.stringify(report) })
-        .then(() => setDraftStatus("saved"))
-        .catch(() => setDraftStatus("error"));
-    }, 250);
-    return () => window.clearTimeout(timeout);
-  }, [draftReady, report, tauriAvailable]);
-
-  useEffect(() => {
     if (!error) return;
     const timeout = window.setTimeout(() => setError(""), 10_000);
     return () => window.clearTimeout(timeout);
@@ -613,12 +592,6 @@ export default function StripsWorkspace() {
     const timeout = window.setTimeout(() => setDonePath(""), 10_000);
     return () => window.clearTimeout(timeout);
   }, [donePath]);
-
-  useEffect(() => {
-    if (draftStatus !== "error") return;
-    const timeout = window.setTimeout(() => setDraftStatus("saved"), 10_000);
-    return () => window.clearTimeout(timeout);
-  }, [draftStatus]);
 
   function updateStrip(stripId: string, update: (strip: WorkStrip) => WorkStrip) {
     setReport((current) => ({
@@ -853,8 +826,17 @@ export default function StripsWorkspace() {
     }
   }
 
+  if (!draftReady) return <main className="app-shell strips-shell">
+    <WorkspaceCloseGuard />
+    {draftStatus === "error" ? <div role="alert">
+      <p>Чернетку не вдалося відкрити. Збережені дані залишено без змін.</p>
+      <button type="button" className="secondary-button" onClick={retry}>Відкрити повторно</button>
+    </div> : <p role="status">Відкриваю збережені дані…</p>}
+  </main>;
+
   return (
     <main className="app-shell strips-shell">
+      <WorkspaceCloseGuard />
       {error && <Notification kind="error">{error}</Notification>}
       {donePath && <Notification kind="success">Файл збережено: {donePath}</Notification>}
       {pendingReason && (

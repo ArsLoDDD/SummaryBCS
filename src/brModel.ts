@@ -1,7 +1,7 @@
 import { restoreJournalSheets, type JournalSheet } from "./journalSheet";
 import { restoreJournal, type JournalEntry } from "./documentJournalModel";
 import { suggestedBrTitle } from "./brNaming";
-import { BR_ACKNOWLEDGEMENTS_MARKER, BR_FORM_MARKERS, BR_FORM_SECTION_MARKERS, formatBrAcknowledgements, isBrFormTemplate, restoreBrAcknowledgements, type BrAcknowledgement } from "./brFormModel";
+import { BR_ACKNOWLEDGEMENTS_MARKER, BR_FORM_MARKERS, BR_FORM_SECTION_MARKERS, BR_SECTION_THREE_LEAD_KEY, composeBrSectionThree, formatBrAcknowledgements, isBrFormTemplate, restoreBrAcknowledgements, type BrAcknowledgement } from "./brFormModel";
 import { formatBrSectionThree, restoreBrSectionThree, type BrSectionThreeBlock } from "./brSectionThree";
 
 /** Manual, user-authored document data. No report or task is derived from other modules. */
@@ -53,14 +53,25 @@ export function encodeManualDocumentBytes(bytes: readonly number[]): string {
   for (let index = 0; index < bytes.length; index += 32_768) chunks.push(String.fromCharCode(...bytes.slice(index, index + 32_768)));
   return btoa(chunks.join(""));
 }
+function validateTemplateBase64(value: string): void {
+  // Repeating a four-character group can exhaust the regexp stack on valid 4 MiB templates.
+  if (typeof value !== "string" || value.length < 8 || value.length > Math.ceil(BR_MAX_TEMPLATE_BYTES / 3) * 4
+    || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(value)) return fail("Некоректний файл шаблону.");
+  // Only the last quartet can have non-canonical padding bits. Inspect it and
+  // the ZIP signature without decoding entire documents during draft restore.
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const tail = value.slice(-4);
+  if (value.length / 4 * 3 - padding > BR_MAX_TEMPLATE_BYTES || !atob(value.slice(0, 8)).startsWith("PK\x03\x04")
+    || (padding && btoa(atob(tail)) !== tail)) return fail("Некоректний файл Word.");
+}
 export function decodeManualDocumentBytes(template: BrTemplate): number[] {
   const value = template.contentBase64;
-  if (typeof value !== "string" || value.length < 8 || value.length > Math.ceil(BR_MAX_TEMPLATE_BYTES / 3) * 4
-    || value.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value)) return fail("Некоректний файл шаблону.");
+  validateTemplateBase64(value);
   let binary: string;
   try { binary = atob(value); } catch { return fail("Не вдалося прочитати шаблон."); }
-  if (binary.length > BR_MAX_TEMPLATE_BYTES || btoa(binary) !== value || binary.charCodeAt(0) !== 80 || binary.charCodeAt(1) !== 75 || binary.charCodeAt(2) !== 3 || binary.charCodeAt(3) !== 4) return fail("Некоректний файл Word.");
-  return Array.from(binary, (character) => character.charCodeAt(0));
+  const bytes = new Array<number>(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 function restoreParagraphs(value: unknown): ManualDocumentParagraph[] {
   if (!Array.isArray(value) || value.length > 5000 || value.length === 0) return fail("У шаблоні немає доступних абзаців.");
@@ -140,8 +151,10 @@ export function buildBrParagraphEdits(document: BrDocument): ManualParagraphEdit
   const acknowledgements = restoreBrAcknowledgements(document.acknowledgements);
   const acknowledgementText = form ? formatBrAcknowledgements(acknowledgements ?? []) : "";
   const numberedText = formatBrSectionThree(restoreBrSectionThree(document.sectionThreeBlocks) ?? []);
-  const sectionThreeId = numberedText ? brSectionThreeTarget(document.template.paragraphs) : undefined;
-  if (numberedText && !sectionThreeId) return fail("У шаблоні немає окремого абзацу розділу 3.");
+  const lead = form ? document.fieldValues[BR_SECTION_THREE_LEAD_KEY] ?? "" : "";
+  const hasSectionThreeContent = numberedText || lead.trim();
+  const sectionThreeId = hasSectionThreeContent ? brSectionThreeTarget(document.template.paragraphs) : undefined;
+  if (hasSectionThreeContent && !sectionThreeId) return fail("У шаблоні немає окремого абзацу розділу 3.");
   const insertions = restoreLiteralInsertions(document.literalInsertions, new Set(document.template.paragraphs.map((paragraph) => paragraph.id))) ?? [];
   const literalByParagraph = new Map<string, string[]>();
   for (const insertion of insertions) {
@@ -167,7 +180,7 @@ export function buildBrParagraphEdits(document: BrDocument): ManualParagraphEdit
     // names, XML-like text or dollar signs as additional substitutions.
     const fragments = literalByParagraph.get(paragraph.id);
     if (fragments?.length) text = [...(text.length ? [text] : []), ...fragments].join("\n");
-    if (sectionThreeId === paragraph.id) text = text ? `${text}\n${numberedText}` : numberedText;
+    if (sectionThreeId === paragraph.id) text = composeBrSectionThree(text, lead, numberedText);
     if (text === paragraph.text) return [];
     if (!safeText(text)) return fail("Абзац перевищує 32 КБ або містить недопустимі символи.");
     total += byteLength(text);
@@ -193,6 +206,7 @@ export function restoreBrWorkspace(value: unknown): BrWorkspaceState {
   if (!object(value) || value.version !== 1 || !Array.isArray(value.documents) || value.documents.length > 100
     || value.initialized !== undefined && typeof value.initialized !== "boolean") return fail();
   const seen = new Set<string>();
+  const validatedTemplates = new Set<string>();
   const documents = value.documents.map((raw): BrDocument => {
     if (!object(raw) || !safeText(raw.id, 128) || !raw.id.trim() || unsafeKey(raw.id) || seen.has(raw.id) || !safeText(raw.title, 512)
       || !timestamp(raw.createdAt) || !timestamp(raw.updatedAt) || raw.updatedAt < raw.createdAt || !object(raw.template)
@@ -200,7 +214,10 @@ export function restoreBrWorkspace(value: unknown): BrWorkspaceState {
     seen.add(raw.id);
     const paragraphs = restoreParagraphs(raw.template.paragraphs);
     const template: BrTemplate = { fileName: raw.template.fileName, contentBase64: raw.template.contentBase64, paragraphs };
-    decodeManualDocumentBytes(template);
+    if (!validatedTemplates.has(template.contentBase64)) {
+      validateTemplateBase64(template.contentBase64);
+      validatedTemplates.add(template.contentBase64);
+    }
     const document = { ...restoreTitleOptions(raw), id: raw.id, title: raw.title, createdAt: raw.createdAt, updatedAt: raw.updatedAt, template,
       fieldValues: restoreValues(raw.fieldValues), paragraphEdits: restoreValues(raw.paragraphEdits, new Set(paragraphs.map((paragraph) => paragraph.id))),
       ...(raw.literalInsertions === undefined ? {} : { literalInsertions: restoreLiteralInsertions(raw.literalInsertions, new Set(paragraphs.map((paragraph) => paragraph.id))) }),

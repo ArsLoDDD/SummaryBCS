@@ -22,6 +22,16 @@ function legacyDraft() {
 }
 
 describe("BCS imported and saved workspace restoration", () => {
+  it("stops oversized drafts before expanding slots or allocating the worksheet", () => {
+    const draft = legacyDraft();
+    const blocks = (count: number, slots: number) => Array.from({ length: count }, (_, i) =>
+      ({ ...createBlock("crew"), id: "team-" + i, slots }));
+    for (const list of [blocks(2001, 1), blocks(11, 2000)]) {
+      expect(restoreWorkspaceDraft({ ...draft, blocks: list, peopleBySlot: {} })).toBeNull();
+    }
+    expect(restoreWorkspaceDraft({ ...draft, blocks: [draft.blocks[0], ...blocks(10, 1999)],
+      peopleBySlot: { "management:1999": { ...emptyPerson("management"), fullName: "Тест" } } })).toBeNull();
+  });
   it("preserves an optional parent unit across saves without changing legacy personnel", () => {
     const draft = legacyDraft();
     const person = draft.peopleBySlot["management:0"];

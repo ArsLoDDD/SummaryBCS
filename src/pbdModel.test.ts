@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   PBD_PARAMETER_FIELDS, PBD_SECTIONS, PBD_TEMPLATE_KEYS, buildPbdDocument, createPbdEvent,
-  createPbdShelling, createPbdWorkspace, initialPbdDate, openPbdDate, pbdDocumentText,
+  createPbdShelling, createPbdWorkspace, fillEmptyPbdCounts, initialPbdDate, openPbdDate, pbdDocumentText,
   pbdExportIssues, pbdFileName, pbdParticipants, pbdPeriod, pbdUnmappedTemplateKeys,
-  restorePbdWorkspace, shiftPbdDate, updatePbdDay, validatePbdDraftPayload,
+  restorePbdWorkspace, setPbdCountDefaults, shiftPbdDate, updatePbdDay, validatePbdDraftPayload, withPbdCountDefaults,
 } from "./pbdModel";
+import { changedJournalDays, hasReportContent } from "./documentArchive";
 import { normalizeEditorData } from "./bcsEditorData";
 import { createBlock, emptyPerson, personKey } from "./structure";
 
@@ -14,6 +15,80 @@ function readyDay() {
   return day;
 }
 describe("standalone PBD model", () => {
+  it("opts into zeros for this report and fresh dates without publishing a preview or changing history", () => {
+    const old = "2026-12-07", date = "2026-12-08", fresh = "2026-12-09";
+    const current = openPbdDate(createPbdWorkspace(old), date, "");
+    const snapshot = { enemy_personnel: "3", own_equipment_total: "", equipment_losses_details: "Рядок" };
+    Object.assign(current.days[date].values, snapshot);
+    const enabled = setPbdCountDefaults(current, true);
+    expect(current.days[date].values).toMatchObject(snapshot);
+    expect(enabled.days[old]).toBe(current.days[old]);
+    expect(enabled.days[date].values).toMatchObject({ ...snapshot, own_equipment_total: "0", own_personnel_total: "0" });
+    expect(setPbdCountDefaults(enabled, true)).toBe(enabled);
+
+    const opened = openPbdDate(enabled, fresh, "");
+    expect(changedJournalDays(enabled, opened)).toEqual([]);
+    const reload = restorePbdWorkspace(JSON.parse(validatePbdDraftPayload(JSON.stringify(opened))));
+    expect(reload).toEqual(opened);
+    expect(hasReportContent(reload.days[fresh])).toBe(false);
+    expect(withPbdCountDefaults(reload.days[fresh]).values.enemy_personnel).toBe("0");
+    expect(buildPbdDocument(reload.days[fresh]).values.own_equipment_total).toBe("0");
+    expect(reload.days[fresh].values.own_equipment_total).toBeUndefined();
+    expect(changedJournalDays(undefined, reload).map((sheet) => sheet.date)).toEqual([date]);
+
+    const edited = updatePbdDay(reload, (day) => ({ ...day, values: { ...day.values, own_personnel_total: "", enemy_personnel: "7" } }));
+    expect(hasReportContent(edited.days[fresh])).toBe(true);
+    expect(edited.days[fresh].values.own_equipment_total).toBe("0");
+    const saved = restorePbdWorkspace(JSON.parse(validatePbdDraftPayload(JSON.stringify(edited))));
+    expect(withPbdCountDefaults(saved.days[fresh]).values.own_personnel_total).toBe("");
+    expect(buildPbdDocument(saved.days[fresh]).values.own_personnel_total).toBe("—");
+    expect(withPbdCountDefaults(saved.days[old]).values.enemy_personnel).toBeUndefined();
+    const pending = openPbdDate(saved, "2026-12-10", "");
+    const disabled = setPbdCountDefaults(pending, false);
+    expect(disabled.days[fresh]).toBe(saved.days[fresh]);
+    expect(disabled.days[fresh].values.enemy_personnel).toBe("7");
+    expect(buildPbdDocument(disabled.days["2026-12-10"]).values.enemy_personnel).toBe("—");
+    expect(changedJournalDays(pending, disabled)).toEqual([]);
+    expect(openPbdDate(disabled, "2026-12-11", "").days["2026-12-11"].pendingCountDefaults).toBeUndefined();
+  });
+
+  it("keeps old draft payloads intact and rejects malformed zero preferences", () => {
+    const date = "2026-12-08";
+    const old = createPbdWorkspace(date);
+    expect(restorePbdWorkspace(old)).toStrictEqual(old);
+    expect(() => restorePbdWorkspace({ ...old, zeroNewCounts: "true" })).toThrow();
+    expect(() => restorePbdWorkspace({ ...old, days: { [date]: { ...old.days[date], pendingCountDefaults: 1 } } })).toThrow();
+  });
+  it.each(["enemy", "personnel-losses", "equipment-losses"])("fills empty counts only in the selected section %s and day", (sectionId) => {
+    const previousDate = "2026-12-08";
+    const date = "2026-12-09";
+    const state = openPbdDate(createPbdWorkspace(previousDate), date, "");
+    const section = PBD_SECTIONS.find(({ id }) => id === sectionId)!;
+    const counts = section.fields.filter((field) => field.numeric);
+    const [first, second, third] = counts;
+    const values = state.days[date].values;
+    values[first.key] = "8";
+    values[second.key] = "0";
+    values[third.key] = " ";
+    values.equipment_losses_details = "Ручний опис";
+    const before = structuredClone(state);
+    const edited = updatePbdDay(state, (day) => fillEmptyPbdCounts(day, section));
+    expect(state).toEqual(before);
+    expect(edited.days[previousDate]).toBe(state.days[previousDate]);
+    const current = edited.days[date];
+    const expected = { ...values };
+    for (const { key } of counts.slice(1)) expected[key] = "0";
+    expect(current.values).toEqual(expected);
+    expect(fillEmptyPbdCounts(current, section)).toBe(current);
+    const doc = buildPbdDocument(current);
+    for (const { key } of counts) expect(doc.values[key]).toBe(expected[key]);
+    current.values[third.key] = "4";
+    const saved = restorePbdWorkspace(JSON.parse(validatePbdDraftPayload(JSON.stringify(edited))));
+    expect(saved.days[date].values[third.key]).toBe("4");
+    expect(saved.days[previousDate]).toEqual(before.days[previousDate]);
+    const next = openPbdDate(saved, "2026-12-10", "");
+    expect(next.days["2026-12-10"].values[first.key]).toBeUndefined();
+  });
   it("addresses the report through the staff planning group in the visible preview", () => {
     const text = pbdDocumentText(readyDay());
     expect(text).toContain("(через групу планування штабу)");

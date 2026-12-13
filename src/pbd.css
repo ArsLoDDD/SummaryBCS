@@ -27,6 +27,12 @@
 .pbd-section > summary { cursor: pointer; font-weight: 600; font-size: 12px; padding: 12px; line-height: 1.45; }
 .pbd-section[open] > summary { border-bottom: 1px solid #e5eaf1; }
 .pbd-section-content { padding: 12px; }
+.pbd-count-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+.pbd-count-actions span { color: #667085; font-size: 11px; font-variant-numeric: tabular-nums; }
+.pbd-count-defaults { margin-bottom: 16px; align-items: flex-start; font-weight: 600; }
+.pbd-count-defaults input { margin: 1px 0 0; flex: none; }
+.pbd-count-defaults small { display: block; margin-top: 4px; color: #667085; font-size: 11px; font-weight: 400; }
+.pbd-show-crews { margin: 8px 0 14px; }
 .pbd-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 .pbd-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 12px; }
 .pbd-field > span { color: #475467; font-size: 11px; line-height: 1.4; }

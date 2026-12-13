@@ -1,9 +1,9 @@
 import type { ChangeEvent, ReactNode } from "react";
-import { Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Plus, RotateCcw, Trash2, X } from "lucide-react";
 import CustomSelect from "./CustomSelect";
 import SignerSummary from "./SignerSummary";
 import { primarySigner } from "./documentSigner";
-import { sameSignerProfile, normalizedSignerValue as normalized, BR_ACKNOWLEDGEMENTS_LIMIT, BR_FORM_SECTION_MARKERS, type BrAcknowledgement } from "./brFormModel";
+import { sameSignerProfile, normalizedSignerValue as normalized, BR_ACKNOWLEDGEMENTS_LIMIT, BR_FORM_SECTION_MARKERS, BR_SECTION_THREE_LEAD, BR_SECTION_THREE_LEAD_KEY, type BrAcknowledgement } from "./brFormModel";
 import BrSectionThreeFields, { type BrSectionThreeTextPicker } from "./BrSectionThreeFields";
 import type { BrSectionThreeBlock } from "./brSectionThree";
 import type { BcsEditorData } from "./bcsEditorData";
@@ -60,6 +60,7 @@ export default function BrFormFields({
     onFieldsChange(Object.fromEntries(issuerFields.map(({ key, marker }) => [marker, signer[key]])));
   }
   function field(key: string, value: string) { if (!disabled) onFieldChange(key, value); }
+  const lead = values[BR_SECTION_THREE_LEAD_KEY] ?? "";
   function changeAcknowledgement(id: string, key: "position" | "rank" | "fullName", value: string) {
     if (disabled) return;
     onAcknowledgementsChange(acknowledgements.map((person) => person.id === id ? { ...person, [key]: value } : person));
@@ -82,7 +83,22 @@ export default function BrFormFields({
     </div>
     <div className="br-form-sections">{BR_FORM_SECTION_MARKERS.map((key, index) => <div className="br-form-section" key={key}>
       <label className="br-field"><span>Розділ {index + 1}</span><textarea aria-label={`Розділ ${index + 1}`} rows={3} value={values[key] ?? ""} disabled={disabled} onChange={(event) => field(key, event.target.value)} /></label>
-      {index === 2 && sectionThreeBlocks && onSectionThreeChange && <BrSectionThreeFields unitName={values["КОРОТКА_НАЗВА_ПІДРОЗДІЛУ"] || unitName} office={values["{{Назва КСП}}"]} onBlockPending={onBlockPending} personnel={personnel} blocks={sectionThreeBlocks} disabled={disabled} onChange={onSectionThreeChange} textPicker={sectionThreeTextPicker} active={active} />}
+      {index === 2 && sectionThreeBlocks && onSectionThreeChange && <>
+        <div className="br-form-lead">
+          <label className="br-field"><span>Рядок перед 3.1</span>
+            <input aria-label="Рядок перед 3.1" type="text" value={lead} placeholder="За потреби" disabled={disabled}
+              onChange={(event) => field(BR_SECTION_THREE_LEAD_KEY, event.target.value)} />
+          </label>
+          {lead.trim() ? <button type="button" className="crew-button" aria-label="Очистити рядок перед 3.1"
+            disabled={disabled} onClick={() => field(BR_SECTION_THREE_LEAD_KEY, "")}>
+            <X size={14} aria-hidden="true" />Очистити
+          </button> : <button type="button" className="crew-button" aria-label="Вставити НАКАЗУЮ: перед 3.1"
+            disabled={disabled} onClick={() => field(BR_SECTION_THREE_LEAD_KEY, BR_SECTION_THREE_LEAD)}>
+            <Plus size={14} aria-hidden="true" />{BR_SECTION_THREE_LEAD}
+          </button>}
+        </div>
+        <BrSectionThreeFields unitName={values["КОРОТКА_НАЗВА_ПІДРОЗДІЛУ"] || unitName} office={values["{{Назва КСП}}"]} onBlockPending={onBlockPending} personnel={personnel} blocks={sectionThreeBlocks} disabled={disabled} onChange={onSectionThreeChange} textPicker={sectionThreeTextPicker} active={active} />
+      </>}
     </div>)}</div>
     {issuerFields.length > 0 && <section className="br-form-acknowledgements" aria-label="Підписант БР">
       <header>

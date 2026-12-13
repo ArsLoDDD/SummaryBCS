@@ -112,7 +112,9 @@
 .bcs-data-button:disabled, .bcs-data-icon-button:disabled { opacity: .4; cursor: not-allowed; }
 .bcs-data-panel button:focus-visible, .bcs-data-modal button:focus-visible { outline: 2px solid #2458d3; outline-offset: 2px; }
 
-.bcs-data-personnel-count { display: flex; gap: 18px; padding: 0 12px 12px; color: #526070; font-size: 12px; }
+.bcs-data-personnel-count { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; padding: 0 12px 12px; color: #526070; font-size: 12px; }
+.bcs-data-pagination { display: flex; align-items: center; gap: 5px; margin-left: auto; }
+.bcs-data-pagination span { margin: 0 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .bcs-data-incomplete { color: #a05a16; }
 .bcs-data-table-scroll { max-height: 58vh; min-height: 120px; overflow: auto; border-top: 1px solid #d5dce5; border-bottom: 1px solid #d5dce5; background: #fff; }
 .bcs-data-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-family: Arial, sans-serif; font-size: 14px; }
@@ -134,7 +136,7 @@
 .bcs-data-people-table th:nth-child(7) { width: 125px; }
 .bcs-data-people-table th:nth-child(8) { width: 150px; }
 .bcs-data-people-table th:nth-child(9) { width: 170px; }
-.bcs-data-people-table th:nth-child(10) { width: 88px; }
+.bcs-data-people-table th:nth-child(10) { width: 124px; }
 .bcs-data-blocks-table { min-width: 1190px; }
 .bcs-data-blocks-table th:nth-child(1) { width: 180px; }
 .bcs-data-blocks-table th:nth-child(2) { width: 180px; }
@@ -214,3 +216,17 @@
   .bcs-data-acknowledgement { grid-template-columns: minmax(0, 1fr) auto; padding-bottom: 12px; border-bottom: 1px solid #edf0f5; }
   .bcs-data-acknowledgement > label:nth-child(-n+2) { grid-column: 1 / -1; }
 }
+
+.bcs-roster { display: grid; gap: 10px; min-width: 0; padding: 12px; background: #f7f9fc; border: 1px solid #d4ddea; border-radius: 8px; }
+.bcs-roster header, .bcs-roster-person, .bcs-roster-choice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bcs-roster header strong { margin-right: auto; }
+.bcs-roster small { display: block; color: #53657f; font-size: 12px; line-height: 1.45; }
+.bcs-roster-list { max-height: 235px; overflow-y: auto; overscroll-behavior: contain; }
+.bcs-roster-list p { color: #566882; margin: 4px 0; }
+.bcs-roster-person, .bcs-roster-choice { border: 0; border-bottom: 1px solid #e0e7f1; width: 100%; padding: 9px 6px; text-align: left; font: inherit; background: #fff; color: inherit; }
+.bcs-roster-choice { cursor: pointer; }
+.bcs-roster-person > span:first-child, .bcs-roster-choice > span:first-child { flex: 1 1 165px; overflow-wrap: anywhere; min-width: 0; }
+.bcs-roster-choice > span:last-child { color: #1d4eb5; font-weight: 600; }
+.bcs-roster-choice:is(:focus-visible, :hover) { background: #e9f1ff; }
+.bcs-roster .bcs-data-button { padding: 6px 9px; font-size: 13px; }
+.bcs-roster-conflict { margin: 8px 0; padding: 10px 14px; border-radius: 6px; border: 1px solid #efb899; background: #fff3ea; color: #953817; overflow-wrap: anywhere; font-size: 14px; }

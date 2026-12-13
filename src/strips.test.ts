@@ -7,7 +7,6 @@ import {
   attachLooseCrew,
   calculateStripsSummary,
   createCrew,
-  createDemoStripsReport,
   createGroup,
   createPositionForLooseCrew,
   createStrip,
@@ -20,6 +19,7 @@ import {
   validateStripsReportErrors,
   type StripsReport,
 } from "./strips";
+import { createDemoStripsReport } from "./__fixtures__/strips";
 
 function validReport(): StripsReport {
   const strip = createStrip("Смуга АЛЬФА");

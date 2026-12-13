@@ -1,14 +1,14 @@
 import { type ReactNode, type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { flushWorkspaceSaves, registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
+import WorkspaceCloseGuard from "./WorkspaceCloseGuard";
+import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 import { type DragDropEvent, getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import CrewRegisterWorkspace from "./CrewRegisterWorkspace";
 import FlightPlanSummary from "./FlightPlanSummary";
 import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
-import { emptySummaryBcsSettings, restoreSummaryBcsSettings, type SummaryBcsSettings } from "./bcsSettings";
+import { emptySummaryBcsSettings, parseSummaryStrength, restoreSummaryBcsSettings, type SummaryBcsSettings } from "./bcsSettings";
 import {
   ArrowDown,
   ArrowUp,
@@ -23,6 +23,7 @@ import {
 import {
   type ComparisonMetric,
   type ComparisonResult,
+  type ExportRequest,
   type ImportPreview,
   moveUnit,
 } from "./model";
@@ -81,14 +82,24 @@ function SummaryWorkflow({ active }: { active: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [donePath, setDonePath] = useState("");
-  const [continuous, setContinuous] = useState(true);
+  const [continuous, setContinuous] = useState(false);
+  const [strengthInput, setStrengthInput] = useState<string | null>(null);
   const native = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const [settings, setSettings] = useState<SummaryBcsSettings>(emptySummaryBcsSettings);
   const [settingsReady, setSettingsReady] = useState(!native);
   const [settingsBlocked, setSettingsBlocked] = useState(false);
   const settingsRead = useRef<Promise<SummaryBcsSettings> | null>(null);
   const settingsQueue = useMemo(() => new WorkspaceSaveQueue((payload) => invoke<void>("save_workspace_draft", { variant: "summary-settings", payload })), []);
-  const { battalionName, battalionHeading } = settings;
+  const { battalionName, battalionHeading, authorizedStrength } = settings;
+  const fileStrength = preview?.units.reduce((sum, unit) => sum + unit.authorizedStrength, 0);
+  const invalidStrength = !!strengthInput?.trim() && parseSummaryStrength(strengthInput) === undefined;
+  function editStrength(text: string) {
+    setStrengthInput(text);
+    const strength = parseSummaryStrength(text);
+    if (strength === undefined && text.trim()) return;
+    setSettings((current) => ({ ...current, authorizedStrength: strength }));
+    setDonePath("");
+  }
   const settingsDisabled = busy || !settingsReady || settingsBlocked;
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const draggedIndex = useRef<number | null>(null);
@@ -175,7 +186,7 @@ function SummaryWorkflow({ active }: { active: boolean }) {
   }
 
   async function exportFile() {
-    if (!preview || busyRef.current || !settingsReady || settingsBlocked) return;
+    if (!preview || busyRef.current || settingsDisabled || invalidStrength) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -194,9 +205,10 @@ function SummaryWorkflow({ active }: { active: boolean }) {
             unitOrder: order,
             outputPath,
             continuous,
+            authorizedStrength,
             battalionName: battalionName.trim(),
             battalionHeading: battalionHeading.trim(),
-          },
+          } satisfies ExportRequest,
         });
         setDonePath(saved);
       });
@@ -212,6 +224,28 @@ function SummaryWorkflow({ active }: { active: boolean }) {
     <>
       {error && <Notification kind="error">{error}</Notification>}
       {donePath && <Notification kind="success">Файл збережено: {donePath}</Notification>}
+
+      <div className="summary-bcs-options">
+        <label className="report-option"><input type="checkbox" checked={!continuous} disabled={busy}
+          onChange={(event) => setContinuous(!event.target.checked)} />По підрозділах</label>
+        <label className="summary-strength">
+          За штатом
+          <input aria-label="За штатом" aria-describedby="summary-strength-hint" type="text" inputMode="numeric"
+            value={strengthInput ?? String(authorizedStrength ?? fileStrength ?? "")} placeholder="Авто"
+            disabled={settingsDisabled} aria-invalid={invalidStrength} onFocus={(event) => event.currentTarget.select()}
+            onChange={(event) => editStrength(event.currentTarget.value)}
+            onBlur={() => { if (!invalidStrength) setStrengthInput(null); }} />
+        </label>
+        <span id="summary-strength-hint" role="status" className={invalidStrength ? "summary-strength-error" : undefined}>
+          {invalidStrength ? "Укажіть ціле додатне число до 15 цифр або очистьте поле."
+            : authorizedStrength === undefined ? "Автоматично з файлів підрозділів"
+              : fileStrength === undefined ? "Вказано вручну" : `Вказано вручну · Сума з файлів — ${fileStrength}`}
+        </span>
+        {(invalidStrength || authorizedStrength !== undefined) &&
+          <button type="button" disabled={settingsDisabled} onClick={() => { editStrength(""); setStrengthInput(null); }}>
+            Брати з файлів
+          </button>}
+      </div>
 
       {!preview ? (
         <section className={`empty-panel${isDraggingFiles ? " dragging" : ""}`}>
@@ -245,6 +279,7 @@ function SummaryWorkflow({ active }: { active: boolean }) {
           </div>
 
           <div className="summary-line">
+            <strong className="summary-bcs-title">ЗВЕДЕНИЙ БЧС{battalionName.trim() && " " + battalionName.trim()}</strong>
             <span>Дата: <b>{preview.date}</b></span>
             <span>Підрозділів: <b>{preview.units.length}</b></span>
             <span>Особового складу: <b>{preview.totalPersonnel}</b></span>
@@ -278,10 +313,14 @@ function SummaryWorkflow({ active }: { active: boolean }) {
           </ol>
 
           <footer className="action-row">
-            <label className="report-option"><input type="checkbox" checked={!continuous} disabled={busy} onChange={(event) => setContinuous(!event.target.checked)} />По підрозділах</label>
-            {continuous && <label className="summary-battalion-name"><span>Коротка назва батальйону</span><input aria-label="Коротка назва батальйону для БЧС" maxLength={250} value={battalionName} disabled={settingsDisabled} onChange={(event) => setSettings((current) => ({ ...current, battalionName: event.target.value }))} placeholder="Назва для зведеного БЧС" /></label>}
+            <label className="summary-battalion-name"><span>Коротка назва батальйону</span>
+              <input aria-label="Коротка назва батальйону для БЧС" maxLength={250} value={battalionName}
+                disabled={settingsDisabled} required={continuous}
+                onChange={(event) => setSettings((current) => ({ ...current, battalionName: event.target.value }))}
+                placeholder="Назва для зведеного БЧС" />
+            </label>
             <label className="summary-battalion-name"><span>Старший підрозділ у заголовку БЧС</span><input aria-label="Старший підрозділ у заголовку зведеного БЧС" maxLength={500} value={battalionHeading} disabled={settingsDisabled} onChange={(event) => setSettings((current) => ({ ...current, battalionHeading: event.target.value }))} /></label>
-            <button className="primary-button" onClick={exportFile} disabled={settingsDisabled || (continuous && !battalionName.trim())}>
+            <button className="primary-button" onClick={exportFile} disabled={settingsDisabled || invalidStrength || (continuous && !battalionName.trim())}>
               {busy && <LoaderCircle className="spin" size={18} />}
               Сформувати XLSX
             </button>
@@ -619,28 +658,9 @@ export default function SummaryApp() {
   const [tab, setTab] = useState<AppTab>("summary");
   const [documentType, setDocumentType] = useState<"bcs" | "flight-plan">("bcs");
   const [planView, setPlanView] = useState<"full" | "previous">("full");
-  const [closeError, setCloseError] = useState("");
-  const closing = useRef(false);
-  useEffect(() => {
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    const appWindow = getCurrentWindow();
-    void appWindow.onCloseRequested((event) => {
-      event.preventDefault();
-      if (closing.current) return;
-      closing.current = true;
-      void flushWorkspaceSaves().then(() => appWindow.destroy()).catch((cause: unknown) => {
-        closing.current = false;
-        setCloseError(`Не всі дії завершено. Вікно залишено відкритим: ${messageFrom(cause)}`);
-      });
-    }).then((unlisten) => { if (disposed) unlisten(); else stop = unlisten; }).catch((cause: unknown) => setCloseError(messageFrom(cause)));
-    return () => { disposed = true; stop?.(); };
-  }, []);
-
   return (
     <main className={`app-shell summary-shell${documentType === "flight-plan" ? " summary-flight-active" : ""}`}>
-      {closeError && <Notification kind="error">{closeError}</Notification>}
+      <WorkspaceCloseGuard />
       <nav className="document-tabs" role="tablist" aria-label="Тип таблиці">
         <button role="tab" aria-selected={documentType === "bcs"} onClick={() => setDocumentType("bcs")}>БЧС</button>
         <button role="tab" aria-selected={documentType === "flight-plan"} onClick={() => setDocumentType("flight-plan")}>План польотів</button>

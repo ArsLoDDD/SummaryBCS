@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import BrFormFields, { type BrFormFieldsProps } from "./BrFormFields";
 import CustomSelect from "./CustomSelect";
 import BrAcknowledgementPicker from "./BrAcknowledgementPicker";
+import { BR_SECTION_THREE_LEAD_KEY } from "./brFormModel";
 
 type ControlProps = { children?: ReactNode; "aria-label"?: string; onChange?: (event: { target: { value: string } }) => void; onClick?: () => void; disabled?: boolean };
 function elements(node: ReactNode): ReactElement<ControlProps>[] {
@@ -48,6 +49,28 @@ describe("manual administrative BR form", () => {
     const control = elements(tree).find((element) => element.props["aria-label"] === "Розділ 3");
     control?.props.onChange?.({ target: { value: "  {{Назва}} & <запис>\n  " } });
     expect(value.onFieldChange).toHaveBeenCalledExactlyOnceWith("{{Розділ 3}}", "  {{Назва}} & <запис>\n  ");
+  });
+  it("offers an optional editable lead immediately above the first block and never edits the block itself", () => {
+    const value = props();
+    value.sectionThreeBlocks = [{ id: "b1", text: "Приклад", items: [] }];
+    value.onSectionThreeChange = vi.fn(() => true);
+    const find = (label: string) => elements(BrFormFields(value)).find((el) => el.props["aria-label"] === label)?.props;
+    const markup = renderToStaticMarkup(createElement(BrFormFields, value));
+    expect(markup.indexOf("Рядок перед 3.1")).toBeGreaterThan(markup.indexOf("Розділ 3"));
+    expect(markup.indexOf("Рядок перед 3.1")).toBeLessThan(markup.indexOf("Редагувати блок 3.1"));
+    expect(value.onFieldChange).not.toHaveBeenCalled();
+    find("Вставити НАКАЗУЮ: перед 3.1")?.onClick?.();
+    expect(value.onFieldChange).toHaveBeenCalledExactlyOnceWith(BR_SECTION_THREE_LEAD_KEY, "НАКАЗУЮ:");
+    value.values[BR_SECTION_THREE_LEAD_KEY] = "НАКАЗУЮ:";
+    expect(find("Вставити НАКАЗУЮ: перед 3.1")).toBeUndefined();
+    find("Рядок перед 3.1")?.onChange?.({ target: { value: "Редакція автора" } });
+    expect(value.onFieldChange).toHaveBeenLastCalledWith(BR_SECTION_THREE_LEAD_KEY, "Редакція автора");
+    find("Очистити рядок перед 3.1")?.onClick?.();
+    expect(value.onFieldChange).toHaveBeenLastCalledWith(BR_SECTION_THREE_LEAD_KEY, "");
+    value.disabled = true;
+    find("Очистити рядок перед 3.1")?.onClick?.();
+    expect(value.onFieldChange).toHaveBeenCalledTimes(3);
+    expect(value.onSectionThreeChange).not.toHaveBeenCalled();
   });
   it("adds only an empty manual signer and never invents a person", () => {
     const value = props(); const tree = BrFormFields(value);

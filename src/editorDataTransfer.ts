@@ -1,3 +1,4 @@
+import { rosterConflict, rosterIndex } from "./rosterIdentity";
 import { restoreWorkspaceDraft, type WorkspaceDraft } from "./bcsWorkspaceDraft";
 import { restorePbdWorkspace, type PbdWorkspaceState } from "./pbdModel";
 import { restorePaymentsWorkspace, type PaymentsWorkspaceState } from "./paymentsModel";
@@ -71,6 +72,15 @@ export function parseEditorDataBundle(payload: string): EditorDataBundle {
   try { raw = JSON.parse(payload); } catch { return fail("Не вдалося прочитати JSON."); }
   return restoreEditorDataBundle(raw);
 }
+/** Backups of legacy drafts remain possible even when a fresh import would be unsafe. */
+export function parseEditorDataImport(payload: string) {
+  const bundle = parseEditorDataBundle(payload);
+  const editor = bundle.workspaces.editor;
+  const index = rosterIndex(editor);
+  if (index.duplicates.size) throw new Error(`Файл не імпортовано. ${rosterConflict(editor, index)}`);
+  return bundle;
+}
+
 export function editorDataBundleSummary(bundle: EditorDataBundle) {
   return {
     unitName: bundle.workspaces.editor.unitName,

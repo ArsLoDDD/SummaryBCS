@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   documentFieldNames, editDocumentText, fieldMarker, fillDocumentText, missingFields,
-  patchDocumentText, presentFields, withPositionCoordinates, restoreDocumentFill, type DocumentField, type DocumentFill,
+  patchDocumentText, personRequirements, presentFields, withPositionCoordinates, restoreDocumentFill, type DocumentField, type DocumentFill,
 } from "./documentTextFields";
 
 const limit = 4000;
@@ -64,6 +64,44 @@ describe("display fields in a document fragment", () => {
 });
 
 describe("manual edits of resolved text", () => {
+  it("numbers a second and third person independently after the first replacement is visible", () => {
+    const first = fillDocumentText({ pattern: fieldMarker("person"), people: [people[0]] }, limit);
+    const second = patchDocumentText(first, first.text.length, first.text.length, " / " + fieldMarker("person"), limit);
+    expect(second.text).toBe("Ранг А Ірина ТЕСТ / {{Звання і ПІБ 2}}");
+    expect(missingFields(second.fill!)).toEqual(["Особа 2"]);
+    const populated = fillDocumentText({ ...second.fill!, people }, limit);
+    const third = patchDocumentText(populated, populated.text.length, populated.text.length, " / " + fieldMarker("profile"), limit);
+    expect(third.text).toBe("Ранг А Ірина ТЕСТ / Ранг Б Олег ПРИКЛАД / {{Посада, звання і ПІБ 3}}");
+    expect(personRequirements(third.fill!.pattern)).toMatchObject({ minimum: 3, indexed: true });
+    const complete = fillDocumentText({ ...third.fill!, people: [...people, { ...people[0], id: "c", name: "Софія" }] }, limit);
+    expect(complete.text).toBe("Ранг А Ірина ТЕСТ / Ранг Б Олег ПРИКЛАД / Діловод, Ранг А Софія");
+    expect(restoreDocumentFill(JSON.parse(JSON.stringify(complete.fill)), complete.text, limit)).toEqual(complete.fill);
+  });
+  it("does not displace a selected person when inserting a name before that field", () => {
+    const first = fillDocumentText({ pattern: "Відділ {{ПІБ}}", people: [people[0]] }, limit);
+    const next = patchDocumentText(first, 0, 0, "{{ПІБ}} · ", limit);
+    expect(next.text).toBe("{{ПІБ 2}} · Відділ Ірина ТЕСТ");
+    expect(fillDocumentText({ ...next.fill!, people }, limit).text).toBe("Олег ПРИКЛАД · Відділ Ірина ТЕСТ");
+  });
+  it("pairs repeated component fields, while preserving deliberate references and variable-length lists", () => {
+    const row = "{{Посада}}, {{Звання}} {{ПІБ}}";
+    const text = editDocumentText({ text: "" }, row + "\n" + row, limit);
+    expect(fillDocumentText({ ...text.fill!, people }, limit).text)
+      .toBe("Діловод, Ранг А Ірина ТЕСТ\nРедактор, Ранг Б Олег ПРИКЛАД");
+    const explicit = fillDocumentText({ pattern: "{{ПІБ 1}} = {{ПІБ 1}}. {{ПІБ}} · {{Список ПІБ}}", people }, limit);
+    expect(explicit.text).toBe("Ірина ТЕСТ = Ірина ТЕСТ. Олег ПРИКЛАД · Ірина ТЕСТ;\nОлег ПРИКЛАД");
+  });
+  it("reads old linked fields without silently rewriting an archived text", () => {
+    const old = { pattern: "{{Звання і ПІБ}}, {{Звання і ПІБ}}", people: [people[0]] };
+    const text = "Ранг А Ірина ТЕСТ, Ранг А Ірина ТЕСТ";
+    expect(restoreDocumentFill(old, text, limit)).toEqual(old);
+    expect(fillDocumentText(old, limit).text).toBe("Ранг А Ірина ТЕСТ, {{Звання і ПІБ 2}}");
+  });
+  it("does not turn the 101st inserted field into a copy of all selected names", () => {
+    const initial = fillDocumentText({ pattern: fieldMarker("person").repeat(100) }, limit);
+    expect(personRequirements(initial.fill!.pattern).minimum).toBe(100);
+    expect(() => patchDocumentText(initial, initial.text.length, initial.text.length, fieldMarker("person"), limit)).toThrow("100");
+  });
   it("keeps substitutions active when adjacent text changes before or after a field", () => {
     const first = render("«{{Екіпаж}}»");
     const withPrefix = editDocumentText(first, "Назва «Весна»", limit);

@@ -41,6 +41,7 @@ fn unit(id: &str, name: &str, date: &str, authorized: i64, rows: Vec<BcsRow>) ->
         is_summary: false,
         authorized_strength: authorized,
         unit_authorized: BTreeMap::new(),
+        unit_authorized_sum: None,
         rows,
     }
 }
@@ -457,7 +458,8 @@ fn analytics_percent_chart_supports_legitimate_overstaffing_and_matches_cell_pre
             person(2, "companyManagement", "Управління роти", "ПУ"),
         ],
     );
-    let (sheet, charts) = build_analytics_sheet(&[unit], &schema().unwrap().locations).unwrap();
+    let (sheet, charts) =
+        build_analytics_sheet(&[unit], &schema().unwrap().locations, None).unwrap();
     assert!(sheet.contains("<v>200.0</v>"));
     let spec = charts.iter().find(|spec| spec.percent_axis).unwrap();
     let xml = chart_xml(spec, 1);
@@ -483,7 +485,8 @@ fn chart_ranges_and_caches_follow_one_to_one_hundred_units() {
                 )
             })
             .collect::<Vec<_>>();
-        let (_, charts) = build_analytics_sheet(&units, &schema().unwrap().locations).unwrap();
+        let (_, charts) =
+            build_analytics_sheet(&units, &schema().unwrap().locations, None).unwrap();
         for (index, spec) in charts.iter().enumerate() {
             assert_eq!(spec.last_row - spec.first_row + 1, spec.categories.len());
             for series in &spec.series {

@@ -59,7 +59,6 @@ export async function createNewBrDraft(
   // cannot alter this document's historical administrative copy.
   const defaults = brAdministrativeDefaults(source, now);
   const imported = await load();
-  const document = applyBrAdministrativeDefaults(createBrDocument(imported, now), isBrFormTemplate(imported.paragraphs)
-    ? { "{{Кому адресована БР}}": "Командирам 1 та 2 взводу", ...defaults } : defaults);
+  const document = applyBrAdministrativeDefaults(createBrDocument(imported, now), defaults);
   return refreshBrTitle({ ...document, title: "БР", sectionThreeBlocks: [], ...(isBrFormTemplate(document.template.paragraphs) ? { autoTitle: true } : {}) });
 }

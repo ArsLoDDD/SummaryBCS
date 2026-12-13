@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { TransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
+import WorkspaceCloseGuard from "./WorkspaceCloseGuard";
+import { useStripsDraft } from "./useStripsDraft";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDown,
@@ -36,7 +38,6 @@ import {
   type UavType,
 } from "./strips";
 import {
-  createDemoStripsRegistry,
   createEmptyStripsRegistry,
   createRegistryAssignment,
   createRegistryCrew,
@@ -45,6 +46,7 @@ import {
   normalizeStripsRegistry,
   positionForCrew,
   registryToStripsReport,
+  restoreStripsRegistryDraft,
   validateStripsRegistry,
   type RegistryCrew,
   type RegistryPosition,
@@ -194,16 +196,6 @@ function tomorrow(): string {
   return `${year}-${month}-${day}`;
 }
 
-function initialRegistryData(): StripsRegistryData {
-  const reportDate = tomorrow();
-  const demoRequested = import.meta.env.DEV
-    && typeof window !== "undefined"
-    && new URLSearchParams(window.location.search).get("demo") === "registry";
-  return demoRequested
-    ? createDemoStripsRegistry(reportDate)
-    : createEmptyStripsRegistry(reportDate);
-}
-
 function formatDate(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   return match ? `${match[3]}.${match[2]}.${match[1]}` : value;
@@ -313,6 +305,7 @@ function ConfirmationModal({ value, onCancel, onConfirm }: {
 }) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (event.target instanceof Element && event.target.closest(".workspace-close-dialog")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCancel();
@@ -355,6 +348,7 @@ function RecordEditorModal({ editor, data, onChange, onCancel, onSave }: {
 }) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (event.target instanceof Element && event.target.closest(".workspace-close-dialog")) return;
       if (event.key === "Escape") {
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest('[role="combobox"][aria-expanded="true"]')) return;
@@ -421,6 +415,7 @@ function AssignmentEditorModal({ value, data, onChange, onCancel, onSave }: {
 }) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (event.target instanceof Element && event.target.closest(".workspace-close-dialog")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCancel();
@@ -542,7 +537,7 @@ function RegistryTableControls({
 }
 
 export default function StripsRegistryWorkspace() {
-  const [data, setData] = useState<StripsRegistryData>(initialRegistryData);
+  const [data, setData] = useState<StripsRegistryData>(() => createEmptyStripsRegistry(tomorrow()));
   const [mainTab, setMainTab] = useState<MainTab>("data");
   const [dataTab, setDataTab] = useState<DataTab>("general");
   const [editor, setEditor] = useState<RecordEditor | null>(null);
@@ -553,8 +548,9 @@ export default function StripsRegistryWorkspace() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [donePath, setDonePath] = useState("");
-  const [draftReady, setDraftReady] = useState(false);
-  const [draftStatus, setDraftStatus] = useState<"saved" | "saving" | "error">("saved");
+  const { ready: draftReady, status: draftStatus, native: tauriAvailable, retry } = useStripsDraft(
+    "strips-registry", data, setData, restoreStripsRegistryDraft, busy, Boolean(editor || assignmentEditor),
+  );
   const [tableSearch, setTableSearch] = useState("");
   const [tableFilters, setTableFilters] = useState<RegistryFilterState>(INITIAL_FILTERS);
   const [appliedTableSearch, setAppliedTableSearch] = useState("");
@@ -563,7 +559,6 @@ export default function StripsRegistryWorkspace() {
   const contentRef = useRef<HTMLDivElement>(null);
   const tableViewDebounceRef = useRef<number | null>(null);
   const tableViewGenerationRef = useRef(0);
-  const tauriAvailable = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const modalOpen = Boolean(editor || assignmentEditor || pendingConfirmation);
   const report = useMemo(() => registryToStripsReport(data), [data]);
   const validationErrors = useMemo(() => {
@@ -625,48 +620,6 @@ export default function StripsRegistryWorkspace() {
       if (tableViewDebounceRef.current === timeout) tableViewDebounceRef.current = null;
     };
   }, [tableFilters, tableSearch]);
-
-  useEffect(() => {
-    if (!tauriAvailable) {
-      setDraftReady(true);
-      return;
-    }
-    const seedDemoWhenEmpty = import.meta.env.DEV;
-    let disposed = false;
-    void invoke<string | null>("load_workspace_draft", { variant: "strips-registry" })
-      .then((payload) => {
-        if (disposed) return;
-        if (!payload) {
-          setData(seedDemoWhenEmpty
-            ? createDemoStripsRegistry(tomorrow())
-            : createEmptyStripsRegistry(tomorrow()));
-          setDraftReady(true);
-          return;
-        }
-        const restored = normalizeStripsRegistry(JSON.parse(payload));
-        if (!restored) {
-          setDraftStatus("error");
-          return;
-        }
-        setData(seedDemoWhenEmpty && isEffectivelyEmptyStripsRegistry(restored)
-          ? createDemoStripsRegistry(restored.reportDate)
-          : restored);
-        setDraftReady(true);
-      })
-      .catch(() => { if (!disposed) setDraftStatus("error"); });
-    return () => { disposed = true; };
-  }, [tauriAvailable]);
-
-  useEffect(() => {
-    if (!tauriAvailable || !draftReady) return;
-    setDraftStatus("saving");
-    const timeout = window.setTimeout(() => {
-      void invoke("save_workspace_draft", { variant: "strips-registry", payload: JSON.stringify(data) })
-        .then(() => setDraftStatus("saved"))
-        .catch(() => setDraftStatus("error"));
-    }, 250);
-    return () => window.clearTimeout(timeout);
-  }, [data, draftReady, tauriAvailable]);
 
   useEffect(() => {
     if (!error) return;
@@ -889,8 +842,17 @@ export default function StripsRegistryWorkspace() {
     applyTableViewImmediately(tableSearch, filters);
   }
 
+  if (!draftReady) return <main className="app-shell strips-shell">
+    <WorkspaceCloseGuard />
+    {draftStatus === "error" ? <div role="alert">
+      <p>Чернетку не вдалося відкрити. Збережені дані залишено без змін.</p>
+      <button type="button" className="secondary-button" onClick={retry}>Відкрити повторно</button>
+    </div> : <p role="status">Відкриваю збережені дані…</p>}
+  </main>;
+
   return (
     <main className={`app-shell strips-shell registry-shell${modalOpen ? " registry-modal-open" : ""}`}>
+      <WorkspaceCloseGuard />
       {error && <Notification kind="error">{error}</Notification>}
       {notice && <Notification kind="success">{notice}</Notification>}
       {donePath && <Notification kind="success">Файл збережено: {donePath}</Notification>}

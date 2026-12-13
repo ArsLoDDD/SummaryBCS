@@ -32,7 +32,10 @@ pub fn paragraph(index: usize, line: &str) -> String {
         14 | 16 => (708, 0),
         _ => (0, 0),
     };
-    let keep = if block_title || matches!(index, 7 | 10 | 13 | 18 | 21 | 24 | 27) {
+    let keep = if block_title
+        || (index == 14 && line.trim() == "НАКАЗУЮ:")
+        || matches!(index, 7 | 10 | 13 | 18 | 21 | 24 | 27)
+    {
         "<w:keepNext/>"
     } else {
         ""

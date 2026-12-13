@@ -1,5 +1,19 @@
 /** Form slots for manually entered text and administrative acknowledgements. */
 export const BR_ACKNOWLEDGEMENTS_MARKER = "{{Ознайомлені}}";
+/** Stored with the form values, without requiring a new Word template marker. */
+export const BR_SECTION_THREE_LEAD_KEY = "br:sectionThreeLead";
+export const BR_SECTION_THREE_LEAD = "НАКАЗУЮ:";
+
+export function composeBrSectionThree(introduction: string, lead: string, numberedText: string): string {
+  const line = lead.trim();
+  // A previously typed heading can precede a later literal insertion. Move that
+  // heading to the requested position in the output only, preserving the draft.
+  const prefix = line === BR_SECTION_THREE_LEAD
+    ? introduction.split(/\r\n?|\n/u).filter((row) => !/^\s*наказую\s*:\s*$/iu.test(row)).join("\n")
+    : introduction;
+  return [prefix, line, numberedText].filter(Boolean).join("\n");
+}
+
 export const BR_FORM_SECTION_MARKERS = [
   "{{Розділ 1}}", "{{Розділ 2}}", "{{Розділ 3}}", "{{Розділ 4}}", "{{Розділ 5}}",
 ] as const;

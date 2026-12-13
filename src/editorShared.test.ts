@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { projectSharedCrewDocument, reconcileCrewCommanders, type SharedEditorBridge } from "./editorShared";
 import {
-  moveEditorPerson, normalizeEditorData, removeEditorBlock, removeEditorPerson, updateEditorPerson,
+  clearEditorSlot, moveEditorPerson, normalizeEditorData, removeEditorBlock, removeEditorPerson, updateEditorPerson,
   type BcsEditorData,
 } from "./bcsEditorData";
 import { createBlock, emptyPerson, personKey, type PersonInput } from "./structure";
 import { restoreWorkspaceDraft } from "./bcsWorkspaceDraft";
+import { flightPlanIssues, projectFlightPlan } from "./flightPlan";
 
 function person(blockId: string, fullName: string, rank = "солдат"): PersonInput {
   return { ...emptyPerson(blockId), fullName, rank, location: "ПУ" };
@@ -152,20 +153,23 @@ describe("commander links through roster edits", () => {
     const removedCommander = removeEditorPerson(before, "crew-a", 1);
     expect(removedCommander.peopleBySlot["crew-a:1"].fullName).toBe("ТРЕТІЙ Тарас");
     expect(reconcileCrewCommanders(before, removedCommander, selected)).toEqual({});
-    expect(reconcileCrewCommanders(before, removeEditorBlock(before, "crew-a"), selected)).toEqual({});
+    expect(() => removeEditorBlock(before, "crew-a")).toThrow(/переведіть або виключіть/u);
+    const empty = [0, 1, 2].reduce((data, index) => clearEditorSlot(data, "crew-a", index), before);
+    expect(reconcileCrewCommanders(before, removeEditorBlock(empty, "crew-a"), selected)).toEqual({});
     const converted = { ...before, blocks: before.blocks.map((block) => block.id === "crew-a" ? { ...block, kind: "department" as const } : block) };
     expect(reconcileCrewCommanders(before, converted, selected)).toEqual({});
   });
 
   it("clears ambiguous duplicate identities during a slot shift without guessing by rank", () => {
     let before = populatedData();
-    before = updateEditorPerson(before, "crew-a", 2, { fullName: "ОБРАНИЙ Марко", rank: "солдат" });
+    // Only old saved data can contain these duplicate assignments.
+    before = normalizeEditorData(before.blocks, { ...before.peopleBySlot, "crew-a:2": person("crew-a", "ОБРАНИЙ Марко") });
     const after = removeEditorPerson(before, "crew-a", 0);
     expect(reconcileCrewCommanders(before, after, selected)).toEqual({});
     // Equal names in a different crew must also not turn an uncertain shift
     // into a false unique-person match.
     before = populatedData();
-    before = updateEditorPerson(before, "crew-b", 0, { fullName: "ОБРАНИЙ Марко" });
+    before = normalizeEditorData(before.blocks, { ...before.peopleBySlot, "crew-b:0": person("crew-b", "ОБРАНИЙ Марко") });
     expect(reconcileCrewCommanders(before, removeEditorPerson(before, "crew-a", 0), selected)).toEqual({});
   });
 
@@ -178,5 +182,54 @@ describe("commander links through roster edits", () => {
     const emptied = updateEditorPerson(before, "crew-a", 1, { fullName: " \u0085\ufeff " });
     expect(reconcileCrewCommanders(before, emptied, selected)).toEqual({});
     expect(reconcileCrewCommanders(before, before, selected)).toEqual(selected);
+  });
+
+  it("compares all other slots in order even when adjacent single-row blocks swap", () => {
+    const blocks = ["a", "b", "c"].map((id) => ({ ...createBlock("crew"), id, slots: 1 }));
+    const links = { a: "a:0", b: "b:0", c: "c:0" };
+    const before = normalizeEditorData(blocks, Object.fromEntries(blocks.map(({ id }) => [personKey(id, 0), person(id, "ЗРАЗОК")])));
+    const [a, b, c] = before.blocks;
+    const changed = { ...before, blocks: [b, a, c] };
+    expect(reconcileCrewCommanders(before, changed, links)).toEqual({ a: "a:0", b: "b:0" });
+    expect(reconcileCrewCommanders(before, { ...before, blocks: [c, b, a] }, links)).toEqual({});
+    const edited = updateEditorPerson(before, "a", 0, { note: "Примітка" });
+    expect(reconcileCrewCommanders(before, edited, links)).toEqual({ a: "a:0" });
+    const twice = updateEditorPerson(edited, "b", 0, { note: "Інша примітка" });
+    expect(reconcileCrewCommanders(before, twice, links)).toEqual({});
+  });
+
+  it("indexes a large roster once per table instead of re-reading it for every group", () => {
+    // Count reads rather than asserting a wall-clock limit on different CI machines.
+    let reads = 0;
+    const count = 250;
+    const slots = 4;
+    const blocks = Array.from({ length: count }, (_, group) => {
+      const id = "group:" + group;
+      return { ...createBlock("crew"), get id() { reads++; return id; }, slots };
+    });
+    const peopleBySlot: BcsEditorData["peopleBySlot"] = {};
+    const commanderByBlock: Record<string, string> = {};
+    for (const { id } of blocks) {
+      commanderByBlock[id] = personKey(id, 1);
+      for (let i = 0; i < slots; i++) {
+        const key = personKey(id, i);
+        peopleBySlot[key] = { ...person(id, key), get fullName() { reads++; return key; } };
+      }
+    }
+    const data = { blocks, peopleBySlot, positions: [], positionByBlock: {} };
+    const firstKey = personKey(blocks[0].id, 1);
+    const changed = { ...data, peopleBySlot: { ...peopleBySlot, [firstKey]: person(blocks[0].id, "Зміна") } };
+    const shared = { data, commanderByBlock, unitName: "Тест", reportDate: "2026-12-03" };
+    reads = 0;
+    expect(reconcileCrewCommanders(data, changed, commanderByBlock)).toEqual(commanderByBlock);
+    const register = projectSharedCrewDocument(shared);
+    const projected = projectFlightPlan(shared);
+    const issues = flightPlanIssues(shared, projected);
+    expect(reads).toBeLessThan(count * slots * 60);
+    expect(register.rows).toHaveLength(count);
+    expect(register.rows[0].members.split("\n")).toHaveLength(slots);
+    expect(register.rows[0].commander).toContain(firstKey);
+    expect(projected.rows).toHaveLength(count);
+    expect(issues).toEqual(flightPlanIssues(shared));
   });
 });

@@ -16,9 +16,17 @@ fn summary_heading_setting_is_independent_of_company_names_layout_and_statistics
             continuous,
             Some("УМОВНИЙ БАТАЛЬЙОН"),
             Some("УМОВНОГО ПОЛКУ"),
+            None,
         )
         .unwrap();
-        assert!(xml(&configured, "xl/worksheets/sheet1.xml").contains("УМОВНОГО ПОЛКУ"));
+        let sheet = xml(&configured, "xl/worksheets/sheet1.xml");
+        assert!(sheet.contains("ЗВЕДЕНИЙ БЧС УМОВНИЙ БАТАЛЬЙОН"));
+        assert!(sheet.contains("УМОВНОГО ПОЛКУ"));
+        assert!(sheet.contains("БЧС УМОВНИЙ БАТАЛЬЙОН:"));
+        assert_eq!(
+            sheet.matches(">unitHeader</t>").count(),
+            if continuous { 0 } else { 2 }
+        );
         assert_eq!(&footer(&original)[1..], &footer(&configured)[1..]);
         let old = parse_file(&original).unwrap();
         let new = parse_file(&configured).unwrap();
@@ -79,6 +87,7 @@ fn summary_freezes_only_shared_headings_and_keeps_company_banners_scrollable() {
             "outputPath": output, "continuous": continuous, "battalionName":"777 ТЕСТОВИЙ БАТАЛЬЙОН"
         })).unwrap()).unwrap();
         let sheet = xml(&output, "xl/worksheets/sheet1.xml");
+        assert!(sheet.contains("ЗВЕДЕНИЙ БЧС 777 ТЕСТОВИЙ БАТАЛЬЙОН"));
         assert_eq!(sheet.matches("<pane ").count(), 1);
         assert!(sheet.contains(&format!(
             "ySplit=\"{frozen_rows}\" topLeftCell=\"A{first_scrolling_row}\""
@@ -375,6 +384,7 @@ fn unit(index: usize, date: &str) -> ParsedBcs {
         is_summary: false,
         authorized_strength: index as i64 + 4,
         unit_authorized: BTreeMap::new(),
+        unit_authorized_sum: None,
         rows: vec![
             crew,
             service_row,
@@ -643,4 +653,51 @@ fn invalid_restored_snapshots_are_rejected_before_info_or_comparison() {
         assert!(compare_comparison_snapshots(&restored, &valid).is_err());
     }
     assert!(serde_json::from_str::<BcsComparisonSnapshot>("{\"units\":[]}").is_err());
+}
+
+#[test]
+fn grouped_short_name_is_optional_trimmed_and_does_not_rename_companies() {
+    let dir = tempfile::tempdir().unwrap();
+    let units = [unit(1, "09.12.2026"), unit(2, "09.12.2026")];
+    for (name, title) in [
+        (" ", "ЗВЕДЕНИЙ БЧС"),
+        ("  Назва & Ко  ", "ЗВЕДЕНИЙ БЧС Назва & Ко"),
+    ] {
+        let path = dir.path().join("grouped.xlsx");
+        export_workbook_with_titles(&path, &units, false, Some(name), Some("Група"), Some(25))
+            .unwrap();
+        let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
+        assert_eq!(
+            cell(&rows[0], 0).value,
+            format!("{title}\nГрупа\nстаном на 08:00 год 09.12.2026 року")
+        );
+        let headers: Vec<_> = rows
+            .iter()
+            .filter(|row| cell(row, 19).value == "unitHeader")
+            .map(|row| cell(row, 0).value.as_str())
+            .collect();
+        assert_eq!(headers, ["1 РУБАК", "2 РУБАК"]);
+        let parsed = parse_file(&path).unwrap();
+        assert_eq!(parsed.authorized_strength, 25);
+        assert_eq!(parsed.unit_authorized.len(), 2);
+    }
+}
+
+#[test]
+fn invalid_grouped_short_name_never_overwrites_the_workbook() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.xlsx");
+    fs::write(&path, b"keep").unwrap();
+    for name in ["НАЗВА\nПРОДОВЖЕННЯ".to_owned(), "А".repeat(251)] {
+        let request = serde_json::from_value(serde_json::json!({
+            "outputPath":path, "paths":[],"unitOrder":[],"continuous":false,"battalionName":name
+        }))
+        .unwrap();
+        assert!(export_request(request)
+            .unwrap_err()
+            .to_lowercase()
+            .contains("батальйону"));
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+    }
 }

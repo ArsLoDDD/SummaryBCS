@@ -34,7 +34,7 @@ function useNativeDrop(active: boolean, handler: (event: DragDropEvent) => void)
 
 export default function FlightPlanSummary({ active = true }: { active?: boolean }) {
   const [preview, setPreview] = useState<FlightPlanPreview | null>(null);
-  const [mode, setMode] = useState<FlightPlanSummaryMode>("battalion");
+  const [mode, setMode] = useState<FlightPlanSummaryMode>("companies");
   const [battalionName, setBattalionName] = useState("");
   const [zoom, setZoom] = useState(50);
   const [busy, setBusy] = useState(false);

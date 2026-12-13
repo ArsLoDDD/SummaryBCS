@@ -1,5 +1,5 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { Building2, MapPin, Pencil, Plus, Search, Settings, Trash2, Users } from "lucide-react";
+import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowRightLeft, Building2, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, MapPin, Pencil, Plus, Search, Settings, Trash2, Users } from "lucide-react";
 import { DEFAULT_BATTALION_HEADING } from "./bcsSettings";
 import { DOCUMENT_REQUISITE_FIELDS, type DocumentRequisites } from "./documentRequisites";
 import { BR_ACKNOWLEDGEMENTS_LIMIT, type BrAcknowledgement } from "./brFormModel";
@@ -9,12 +9,12 @@ import CustomSelect from "./CustomSelect";
 import { CrewFlightFields } from "./CrewFlightFields";
 import { crewFlightData, type CrewFlightData, type FlightPlanByBlock } from "./flightPlan";
 import {
-  addEditorPerson,
+  assignEditorPerson,
+  clearEditorSlot,
   createEditorPosition,
   editorPositionInBro,
   editorPersonnelRows,
   isEditorKsp,
-  moveEditorPerson,
   removeEditorBlock,
   removeEditorPerson,
   removeEditorPosition,
@@ -22,12 +22,11 @@ import {
   setEditorPositionKind,
   setEditorBlockPosition,
   updateEditorBlock,
-  updateEditorPerson,
   type BcsEditorData,
   type BcsPosition,
+  type EditorPersonnelRow,
 } from "./bcsEditorData";
 import {
-  ATTACHED_FROM_MAX_LENGTH,
   BLOCK_TYPES,
   CREW_STATUSES,
   LOCATIONS,
@@ -46,6 +45,9 @@ import {
   type StructureBlock,
   type StructureType,
 } from "./structure";
+import BlockRoster, { assignmentChoices, blockChoices, MovePersonDialog } from "./BlockRoster";
+import { reconcileCrewCommanders } from "./editorShared";
+import { rosterConflict, rosterIndex } from "./rosterIdentity";
 import "./bcsData.css";
 
 interface Props {
@@ -75,6 +77,16 @@ interface Props {
 
 export type BcsDataTab = "people" | "blocks" | "positions" | "settings";
 type DocumentSettingsProps = Pick<Props, "unitName" | "onUnitNameChange" | "battalionHeading" | "onBattalionHeadingChange" | "documentRequisites" | "onDocumentRequisitesChange">;
+
+/** Match the workbook's character count without truncating pasted text or old drafts. */
+export function BcsExportTextField({ label, value, onChange }: { label: string; value: string; onChange: (text: string) => void }) {
+  const count = value.length > 250 ? Array.from(value.trim()).length : value.length;
+  const tooLong = count > 250;
+  return <label className="bcs-data-field"><span>{label}</span>
+    <input value={value} aria-invalid={tooLong} onChange={(event) => onChange(event.target.value)} />
+    {tooLong && <small className="bcs-data-incomplete" role="alert">Перевищено ліміт БЧС ({count}/250 символів). Скоротіть текст для експорту.</small>}
+  </label>;
+}
 
 export function BcsDocumentSettings({ unitName = "", onUnitNameChange, battalionHeading = DEFAULT_BATTALION_HEADING, onBattalionHeadingChange, documentRequisites = {}, onDocumentRequisitesChange }: DocumentSettingsProps) {
   const signers = documentRequisites.acknowledgementSigners ?? [];
@@ -115,12 +127,14 @@ interface PersonEditor {
   person: PersonInput;
 }
 interface BlockEditor {
+  draft: BcsEditorData;
   flight: CrewFlightData;
   block: StructureBlock;
   positionId: string;
   commanderKey: string;
 }
 interface Confirmation {
+  submitLabel?: string;
   title: string;
   text: string;
   confirm: () => boolean;
@@ -138,10 +152,28 @@ function hasEditableBlockName(kind: BlockKind): boolean {
     || kind === "custom";
 }
 
-function textMatches(query: string, ...values: string[]): boolean {
-  const words = query.trim().toLocaleLowerCase("uk-UA").split(/\s+/u).filter(Boolean);
+function textMatches(words: string[], ...values: string[]): boolean {
+  if (!words.length) return true;
   const haystack = values.join(" ").toLocaleLowerCase("uk-UA");
   return words.every((word) => haystack.includes(word));
+}
+
+const PEOPLE_PAGE_SIZE = 150;
+
+export function filterPersonnel(rows: EditorPersonnelRow[], words: string[], blockFilter: string, locationFilter: string) {
+  if (!words.length && !blockFilter && !locationFilter) return rows;
+  return rows.filter(({ block, person }) =>
+    (!blockFilter || block.id === blockFilter)
+    && (!locationFilter || person.location === locationFilter)
+    && textMatches(words, block.name, person.rank, person.fullName, person.position, person.duties, person.location, person.note, block.positionName, person.callsign ?? "", person.phone ?? "", person.attachedFrom ?? ""),
+  );
+}
+
+export function personnelPage(rows: EditorPersonnelRow[], requestedPage: number) {
+  const pages = Math.max(1, Math.ceil(rows.length / PEOPLE_PAGE_SIZE));
+  const page = Math.min(Math.max(requestedPage, 1), pages);
+  const offset = (page - 1) * PEOPLE_PAGE_SIZE;
+  return { page, pages, offset, items: rows.slice(offset, offset + PEOPLE_PAGE_SIZE) };
 }
 
 function valueOrDash(value: string): ReactNode {
@@ -196,38 +228,79 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
   const [localTab, setLocalTab] = useState<BcsDataTab>("people");
   const tab = activeTab ?? localTab;
   const [query, setQuery] = useState("");
+  const words = useMemo(() => query.trim().toLocaleLowerCase("uk-UA").split(/\s+/u).filter(Boolean), [query]);
+  const [requestedPage, setRequestedPage] = useState(1);
+  const peopleTable = useRef<HTMLDivElement>(null);
   const [blockFilter, setBlockFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");
   const [locationFilter, setLocationFilter] = useState("");
   const [addKind, setAddKind] = useState<BlockKind>("crew");
   const [personEditor, setPersonEditor] = useState<PersonEditor | null>(null);
   const [blockEditor, setBlockEditor] = useState<BlockEditor | null>(null);
+  const [moving, setMoving] = useState<EditorPersonnelRow | null>(null);
   const [positionEditor, setPositionEditor] = useState<BcsPosition | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const personnel = useMemo(() => editorPersonnelRows(data), [data]);
+  const editingData = blockEditor?.draft ?? data;
+  const editingBlock = Boolean(blockEditor);
+  const editingRows = useMemo(() => editingBlock
+    ? (editingData === data ? personnel : editorPersonnelRows(editingData)).filter((row) => personHasAnyData(row.person))
+    : [], [editingBlock, editingData, data, personnel]);
+  const identities = useMemo(() => rosterIndex(data), [data]);
+  const conflict = rosterConflict(data, identities);
   const positionsById = useMemo(() => new Map(data.positions.map((position) => [position.id, position])), [data.positions]);
-  const sectorOptions = [{ value: "", label: "Не вказано" }, ...Array.from(new Set([
+  const sectorOptions = useMemo(() => [{ value: "", label: "Не вказано" }, ...Array.from(new Set([
     ...data.positions.map((position) => position.workSector.trim()),
     ...data.blocks.map((block) => block.workSector.trim()),
-  ].filter(Boolean))).sort((a, b) => a.localeCompare(b, "uk")).map((value) => ({ value, label: value }))];
-  const blockOptions = data.blocks.map((block) => ({ value: block.id, label: block.name || kindLabel(block.kind) }));
-  const filledPersonnel = personnel.filter(({ person }) => missingRequiredPersonFields(person).length === 0).length;
-  const visiblePeople = personnel.filter(({ block, person }) =>
-    (!blockFilter || block.id === blockFilter)
-    && (!locationFilter || person.location === locationFilter)
-    && textMatches(query, block.name, person.rank, person.fullName, person.position, person.duties, person.location, person.note, block.positionName, person.callsign ?? "", person.phone ?? "", person.attachedFrom ?? ""),
-  );
-  const visibleBlocks = data.blocks.filter((block) =>
+  ].filter(Boolean))).sort((a, b) => a.localeCompare(b, "uk")).map((value) => ({ value, label: value }))], [data.positions, data.blocks]);
+  const destinations = useMemo(() => assignmentChoices(editingData.blocks), [editingData.blocks]);
+  const newPersonBlockId = destinations.find((option) => option.value === blockFilter)?.value ?? destinations[0]?.value;
+  const blockOptions = useMemo(() => blockChoices(data.blocks), [data.blocks]);
+  const { peopleByBlock, filledPersonnel, filledByBlock, vacant } = useMemo(() => {
+    const peopleByBlock = new Map<string, typeof personnel>();
+    const filledByBlock = new Map<string, number>();
+    let filledPersonnel = 0;
+    let vacant = 0;
+    for (const row of personnel) {
+      const id = row.block.id;
+      const group = peopleByBlock.get(id);
+      if (group) group.push(row);
+      else peopleByBlock.set(id, [row]);
+      if (!personHasAnyData(row.person)) vacant++;
+      else if (missingRequiredPersonFields(row.person).length === 0) {
+        filledPersonnel++;
+        filledByBlock.set(id, (filledByBlock.get(id) ?? 0) + 1);
+      }
+    }
+    return { peopleByBlock, filledPersonnel, filledByBlock, vacant };
+  }, [personnel]);
+  const visiblePeople = useMemo(() => tab === "people" ? filterPersonnel(personnel, words, blockFilter, locationFilter) : [],
+    [tab, personnel, blockFilter, locationFilter, words]);
+  const { page, pages, offset, items } = personnelPage(visiblePeople, requestedPage);
+  const visibleBlocks = useMemo(() => tab !== "blocks" ? [] : data.blocks.filter((block) =>
     (!kindFilter || block.kind === kindFilter)
-    && textMatches(query, block.name, kindLabel(block.kind), block.positionName, block.uavName, block.uavType, block.status),
-  );
-  const visiblePositions = data.positions.filter((position) => textMatches(query, position.name, position.bro, position.workSector, position.mgrs ?? "", position.locality ?? "", position.outskirts ?? "", isEditorKsp(position) ? "КСП" : "Позиція"));
+    && textMatches(words, block.name, kindLabel(block.kind), block.positionName, block.uavName, block.uavType, block.status),
+  ), [tab, data.blocks, kindFilter, words]);
+  const visiblePositions = useMemo(() => tab !== "positions" ? [] : data.positions.filter((position) =>
+    textMatches(words, position.name, position.bro, position.workSector, position.mgrs ?? "", position.locality ?? "", position.outskirts ?? "", isEditorKsp(position) ? "КСП" : "Позиція")),
+  [tab, data.positions, words]);
   const quickKinds = quickBlockTypesForStructure(structureType).map((item) => ({
     value: item.value,
     label: item.label,
     disabled: isSingletonBlockKind(item.value) && data.blocks.some((block) => block.kind === item.value),
   }));
-  const positionLinks = (id: string) => data.blocks.filter((block) => data.positionByBlock[block.id] === id);
+  const blocksByPosition = useMemo(() => {
+    const links = new Map<string, StructureBlock[]>();
+    for (const block of data.blocks) {
+      const id = data.positionByBlock[block.id];
+      if (!id) continue;
+      const group = links.get(id);
+      if (group) group.push(block);
+      else links.set(id, [block]);
+    }
+    return links;
+  }, [data.blocks, data.positionByBlock]);
+  const positionLinks = (id: string) => blocksByPosition.get(id) ?? [];
 
   function apply(action: () => BcsEditorData): boolean {
     try {
@@ -239,24 +312,48 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
     }
   }
 
+  // Keep transfers inside the block draft until the whole card is confirmed.
+  function applyRosterEdit(action: () => BcsEditorData): boolean {
+    if (!blockEditor) return apply(action);
+    try {
+      const draft = action();
+      const { id, slots } = blockEditor.block;
+      const oldSlots = editingData.blocks.find((block) => block.id === id)!.slots;
+      const nextSlots = draft.blocks.find((block) => block.id === id)!.slots;
+      const commanders = reconcileCrewCommanders(editingData, draft, blockEditor.commanderKey ? { [id]: blockEditor.commanderKey } : {});
+      setBlockEditor({
+        ...blockEditor, draft, commanderKey: commanders[id] ?? "",
+        block: { ...blockEditor.block, slots: slots === oldSlots ? nextSlots : Math.max(slots, nextSlots) },
+      });
+      return true;
+    } catch (error) {
+      onError(error instanceof Error ? error.message : "Не вдалося перемістити людину.");
+      return false;
+    }
+  }
+
+  function transferRow(row: EditorPersonnelRow, destination: string) {
+    return applyRosterEdit(() => assignEditorPerson(editingData, { blockId: row.block.id, index: row.index }, destination, row.person));
+  }
+
+  function exclude(row: EditorPersonnelRow) {
+    setConfirmation({
+      title: "Виключити людину з БЧС?",
+      text: `Картку «${row.person.fullName || "Без ПІБ"}» буде видалено з поточного БЧС і довідника. Для зміни підрозділу виберіть «Перемістити».`,
+      submitLabel: "Виключити",
+      confirm: () => {
+        const saved = applyRosterEdit(() => clearEditorSlot(editingData, row.block.id, row.index));
+        if (saved) setPersonEditor(null);
+        return saved;
+      },
+    });
+  }
+
   function savePerson(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!personEditor) return;
-    const editor = personEditor;
-    if (!data.blocks.some((block) => block.id === editor.blockId)) { onError("Оберіть підрозділ для військовослужбовця."); return; }
-    const saved = apply(() => {
-      const person = editor.person;
-      if (editor.source) {
-        let next = updateEditorPerson(data, editor.source.blockId, editor.source.index, person);
-        if (editor.source.blockId !== editor.blockId) next = moveEditorPerson(next, editor.source.blockId, editor.source.index, editor.blockId);
-        return next;
-      }
-      const block = data.blocks.find((candidate) => candidate.id === editor.blockId)!;
-      const emptyRow = personnel.find((row) => row.block.id === editor.blockId && !personHasAnyData(row.person));
-      const index = emptyRow?.index ?? normalizedSlots(block.slots);
-      return updateEditorPerson(addEditorPerson(data, editor.blockId), editor.blockId, index, person);
-    });
-    if (saved) setPersonEditor(null);
+    if (!personEditor.blockId) { onError("Виберіть підрозділ для зарахування."); return; }
+    if (applyRosterEdit(() => assignEditorPerson(editingData, personEditor.source, personEditor.blockId, personEditor.person))) setPersonEditor(null);
   }
 
   function saveBlock(event: FormEvent<HTMLFormElement>) {
@@ -277,7 +374,7 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
       if (structureType === "platoon" && block.kind === "companyManagement") { onError("У взводі немає управління роти."); return; }
       if (isSingletonBlockKind(block.kind) && data.blocks.some((candidate) => candidate.id !== block.id && candidate.kind === block.kind)) { onError("Такий підрозділ уже є у структурі."); return; }
     }
-    if (apply(() => updateEditorBlock(setEditorBlockPosition(data, block.id, positionId || null), block.id, nextBlock))) {
+    if (apply(() => updateEditorBlock(setEditorBlockPosition(blockEditor.draft, block.id, positionId || null), block.id, nextBlock))) {
       onCommanderChange(block.id, block.kind === "crew" ? blockEditor.commanderKey : "");
       if (block.kind === "crew") onFlightPlanChange?.(block.id, blockEditor.flight);
       setBlockEditor(null);
@@ -286,6 +383,7 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
 
   function openBlockEditor(block: StructureBlock) {
     setBlockEditor({
+      draft: data,
       flight: crewFlightData(flightPlanByBlock[block.id], block.status === "Працюючий"),
       block: { ...block },
       positionId: data.positionByBlock[block.id] ?? "",
@@ -300,17 +398,25 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
     if (apply(() => saveEditorPosition(data, positionEditor))) setPositionEditor(null);
   }
 
+  function showPeoplePage(next: number) {
+    setRequestedPage(next);
+    if (peopleTable.current) peopleTable.current.scrollTop = 0;
+  }
+
   function changeTab(next: BcsDataTab) {
     setLocalTab(next);
     onActiveTabChange?.(next);
+    if (query) showPeoplePage(1);
     setQuery("");
   }
 
   const visibleCount = tab === "people" ? visiblePeople.length : tab === "blocks" ? visibleBlocks.length : visiblePositions.length;
   const totalCount = tab === "people" ? personnel.length : tab === "blocks" ? data.blocks.length : data.positions.length;
-  const selectedPersonBlock = personEditor ? data.blocks.find((block) => block.id === personEditor.blockId) : undefined;
-  const commanderOptions = blockEditor ? personnel
-    .filter((row) => row.block.id === blockEditor.block.id && /[^\s\u0085]/u.test(row.person.fullName))
+  const personSource = personEditor?.source;
+  const sourceRow = personSource && (blockEditor ? editingRows : personnel).find(({ block, index }) => block.id === personSource.blockId && index === personSource.index);
+  const selectedPersonBlock = personEditor ? editingData.blocks.find((block) => block.id === personEditor.blockId) : undefined;
+  const commanderOptions = blockEditor ? editingRows.filter((row) => row.block.id === blockEditor.block.id)
+    .filter((row) => /[^\s\u0085]/u.test(row.person.fullName))
     .map((row) => ({ value: row.key, label: [row.person.fullName, row.person.rank].filter(Boolean).join(" · ") })) : [];
   const commanderUnavailable = Boolean(blockEditor?.commanderKey
     && !commanderOptions.some((option) => option.value === blockEditor.commanderKey));
@@ -318,7 +424,7 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
   return <section className="bcs-data-panel" aria-label="Дані БЧС">
     <nav className="bcs-data-tabs" aria-label="Розділи даних">
       {([
-        ["people", "Особовий склад", Users, personnel.length],
+        ["people", "Особовий склад", Users, personnel.length - vacant],
         ["blocks", "Підрозділи", Building2, data.blocks.length],
         ["positions", "Позиції", MapPin, data.positions.length],
       ] as const).map(([value, label, Icon, count]) => <button key={value} type="button" className={tab === value ? "active" : ""} aria-current={tab === value ? "page" : undefined} onClick={() => changeTab(value)}><Icon size={17} aria-hidden="true" /><span>{label}</span><span className="bcs-data-tab-count">{count}</span></button>)}
@@ -327,25 +433,43 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
 
     {tab === "settings" && <><BcsDocumentSettings unitName={unitName} onUnitNameChange={onUnitNameChange} battalionHeading={battalionHeading} onBattalionHeadingChange={onBattalionHeadingChange} documentRequisites={documentRequisites} onDocumentRequisitesChange={onDocumentRequisitesChange} /><BrTextCatalogSettings /></>}
 
+    {conflict && <div className="bcs-roster-conflict" role="alert">{conflict}</div>}
     {tab !== "settings" && <div className="bcs-data-toolbar">
-      <label className="bcs-data-search"><Search size={17} aria-hidden="true" /><input aria-label="Пошук у даних БЧС" placeholder={tab === "people" ? "ПІБ, підрозділ, посада…" : tab === "blocks" ? "Назва, тип, позиція…" : "Позиція, БРО, сектор…"} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+      <label className="bcs-data-search"><Search size={17} aria-hidden="true" /><input aria-label="Пошук у даних БЧС" placeholder={tab === "people" ? "ПІБ, підрозділ, посада…" : tab === "blocks" ? "Назва, тип, позиція…" : "Позиція, БРО, сектор…"} value={query} onChange={(event) => { setQuery(event.target.value); if (tab === "people") showPeoplePage(1); }} /></label>
       {tab === "people" && <>
-        <div className="bcs-data-filter"><CustomSelect portal ariaLabel="Фільтр за підрозділом" value={blockFilter} options={[{ value: "", label: "Усі підрозділи" }, ...blockOptions]} onChange={setBlockFilter} /></div>
-        <div className="bcs-data-filter"><CustomSelect portal ariaLabel="Фільтр за місцем перебування" value={locationFilter} options={[{ value: "", label: "Усі місця" }, ...LOCATIONS.map((value) => ({ value, label: value }))]} onChange={setLocationFilter} /></div>
+        <div className="bcs-data-filter"><CustomSelect portal ariaLabel="Фільтр за підрозділом" value={blockFilter} options={[{ value: "", label: "Усі підрозділи" }, ...blockOptions]} onChange={(id) => { setBlockFilter(id); showPeoplePage(1); }} /></div>
+        <div className="bcs-data-filter"><CustomSelect portal ariaLabel="Фільтр за місцем перебування" value={locationFilter} options={[{ value: "", label: "Усі місця" }, ...LOCATIONS.map((value) => ({ value, label: value }))]} onChange={(location) => { setLocationFilter(location); showPeoplePage(1); }} /></div>
       </>}
-      {tab === "blocks" && <div className="bcs-data-filter"><CustomSelect portal ariaLabel="Фільтр за типом підрозділу" value={kindFilter} options={[{ value: "", label: "Усі типи" }, ...BLOCK_TYPES.map((item) => ({ value: item.value, label: item.label }))]} onChange={setKindFilter} /></div>}
+      {tab === "blocks" && <div className="bcs-data-filter"><CustomSelect portal ariaLabel="Фільтр за типом підрозділу" value={kindFilter} options={[{ value: "", label: "Усі типи" }, ...BLOCK_TYPES.filter((item) => item.value !== "unassigned" || data.blocks.some((block) => block.kind === item.value)).map((item) => ({ value: item.value, label: item.label }))]} onChange={setKindFilter} /></div>}
       <span className="bcs-data-result-count">{visibleCount === totalCount ? `${totalCount} записів` : `${visibleCount} з ${totalCount}`}</span>
-      {tab === "people" && <button type="button" className="bcs-data-button bcs-data-button-primary" disabled={!data.blocks.length} onClick={() => setPersonEditor({ source: null, blockId: blockFilter || data.blocks[0]?.id || "", person: emptyPerson(blockFilter || data.blocks[0]?.id || "") })}><Plus size={17} />Додати людину</button>}
+      {tab === "people" && <button type="button" className="bcs-data-button bcs-data-button-primary" disabled={!newPersonBlockId} onClick={() => setPersonEditor({ source: null, blockId: newPersonBlockId, person: emptyPerson(newPersonBlockId) })}><Plus size={17} />Додати людину</button>}
       {tab === "blocks" && <div className="bcs-data-add-block"><CustomSelect portal ariaLabel="Тип нового підрозділу" value={addKind} options={quickKinds} onChange={setAddKind} /><button type="button" className="bcs-data-button bcs-data-button-primary" disabled={quickKinds.find((item) => item.value === addKind)?.disabled ?? true} onClick={() => onAddBlock(addKind)}><Plus size={17} />Додати</button></div>}
       {tab === "positions" && <button type="button" className="bcs-data-button bcs-data-button-primary" onClick={() => setPositionEditor(createEditorPosition())}><Plus size={17} />Додати позицію</button>}
     </div>}
 
     {tab === "people" && <>
-      <div className="bcs-data-personnel-count"><span>Заповнено: <strong>{filledPersonnel}</strong> з {personnel.length}</span>{filledPersonnel < personnel.length && <span className="bcs-data-incomplete">Потрібно доповнити: {personnel.length - filledPersonnel}</span>}</div>
-      <div className="bcs-data-table-scroll"><table className="bcs-data-table bcs-data-people-table"><thead><tr><th scope="col">№</th><th scope="col">Підрозділ</th><th scope="col">Звання</th><th scope="col">П.І.Б.</th><th scope="col">Посада по штату</th><th scope="col">Обов’язки</th><th scope="col">Де знаходиться</th><th scope="col">Позиція</th><th scope="col">Примітка</th><th scope="col">Дії</th></tr></thead><tbody>
-        {visiblePeople.map(({ key, block, index, person }, rowIndex) => {
-          const missing = missingRequiredPersonFields(person);
-          return <tr key={key} className={missing.length ? "bcs-data-row-incomplete" : ""}><td>{rowIndex + 1}</td><td>{block.name}<small>{kindLabel(block.kind)}</small>{person.attachedFrom && <small>Штатний підрозділ · {person.attachedFrom}</small>}</td><td>{valueOrDash(person.rank)}</td><td>{person.fullName.trim() || <span className="bcs-data-empty">Не заповнено</span>}{missing.length > 0 && <small className="bcs-data-incomplete" title={`Для експорту заповніть: ${missing.join(", ")}`}>Не заповнено: {missing.join(", ")}</small>}</td><td>{valueOrDash(person.position)}</td><td>{valueOrDash(person.duties)}</td><td>{valueOrDash(person.location)}</td><td>{valueOrDash(block.positionName)}</td><td>{valueOrDash(person.note)}</td><td><div className="bcs-data-row-actions"><button type="button" className="bcs-data-icon-button" aria-label={`Редагувати ${person.fullName || `місце ${index + 1} у ${block.name}`}`} onClick={() => setPersonEditor({ source: { blockId: block.id, index }, blockId: block.id, person: { ...person } })}><Pencil size={17} /></button><button type="button" className="bcs-data-icon-button bcs-data-delete" aria-label={`Видалити місце ${index + 1} у ${block.name}`} onClick={() => setConfirmation({ title: "Видалити місце?", text: `${person.fullName || "Порожнє місце"} буде видалено з підрозділу «${block.name}». ${block.slots > 1 ? "Кількість в/с у цьому підрозділі зменшиться на один." : "У підрозділі залишиться одне порожнє місце."}`, confirm: () => apply(() => removeEditorPerson(data, block.id, index)) })}><Trash2 size={17} /></button></div></td></tr>;
+      <div className="bcs-data-personnel-count"><span>Заповнено: <strong>{filledPersonnel}</strong> з {personnel.length}</span>{vacant > 0 && <span>Вільно: {vacant}</span>}
+        {filledPersonnel + vacant < personnel.length && <span className="bcs-data-incomplete">Потрібно доповнити: {personnel.length - filledPersonnel - vacant}</span>}
+        {pages > 1 && <nav className="bcs-data-pagination" aria-label="Сторінки особового складу">
+          <button type="button" className="bcs-data-icon-button" aria-label="Перша сторінка" disabled={page === 1} onClick={() => showPeoplePage(1)}><ChevronFirst size={17} /></button>
+          <button type="button" className="bcs-data-icon-button" aria-label="Попередня сторінка" disabled={page === 1} onClick={() => showPeoplePage(page - 1)}><ChevronLeft size={17} /></button>
+          <span aria-live="polite">Сторінка {page} з {pages}</span>
+          <button type="button" className="bcs-data-icon-button" aria-label="Наступна сторінка" disabled={page === pages} onClick={() => showPeoplePage(page + 1)}><ChevronRight size={17} /></button>
+          <button type="button" className="bcs-data-icon-button" aria-label="Остання сторінка" disabled={page === pages} onClick={() => showPeoplePage(pages)}><ChevronLast size={17} /></button>
+        </nav>}
+      </div>
+      <div ref={peopleTable} className="bcs-data-table-scroll"><table className="bcs-data-table bcs-data-people-table"><thead><tr><th scope="col">№</th><th scope="col">Підрозділ</th><th scope="col">Звання</th><th scope="col">П.І.Б.</th><th scope="col">Посада по штату</th><th scope="col">Обов’язки</th><th scope="col">Де знаходиться</th><th scope="col">Позиція</th><th scope="col">Примітка</th><th scope="col">Дії</th></tr></thead><tbody>
+        {items.map(({ key, block, index, person }, rowIndex) => {
+          const occupied = personHasAnyData(person);
+          const missing = occupied ? missingRequiredPersonFields(person) : [];
+          return <tr key={key} className={missing.length || identities.duplicates.has(key) ? "bcs-data-row-incomplete" : ""}><td>{offset + rowIndex + 1}</td><td>{block.name}<small>{kindLabel(block.kind)}</small>{person.attachedFrom && <small>Штатний підрозділ · {person.attachedFrom}</small>}</td><td>{valueOrDash(person.rank)}</td><td>{person.fullName.trim() || <span className="bcs-data-empty">{occupied ? "Не заповнено" : "Вільне місце"}</span>}{identities.duplicates.has(key) && <small className="bcs-data-incomplete">Повтор ПІБ</small>}{missing.length > 0 && <small className="bcs-data-incomplete" title={`Для експорту заповніть: ${missing.join(", ")}`}>Не заповнено: {missing.join(", ")}</small>}</td><td>{valueOrDash(person.position)}</td><td>{valueOrDash(person.duties)}</td><td>{valueOrDash(person.location)}</td><td>{valueOrDash(block.positionName)}</td><td>{valueOrDash(person.note)}</td><td><div className="bcs-data-row-actions"><button type="button" className="bcs-data-icon-button" aria-label={`Редагувати ${person.fullName || `місце ${index + 1} у ${block.name}`}`} onClick={() => setPersonEditor({ source: { blockId: block.id, index }, blockId: block.kind === "unassigned" ? "" : block.id, person: { ...person } })}><Pencil size={17} /></button>
+            {occupied && <button type="button" className="bcs-data-icon-button" title="Перемістити" aria-label={`Перемістити ${person.fullName || "з місця " + (index + 1)}`}
+              onClick={() => setMoving({ key, block, index, person })}><ArrowRightLeft size={17} /></button>}
+            {occupied ? <button type="button" className="bcs-data-icon-button bcs-data-delete" title="Виключити з БЧС"
+              aria-label={`Виключити з БЧС ${person.fullName || "з місця " + (index + 1)}`} onClick={() => exclude({ key, block, index, person })}><Trash2 size={17} /></button>
+              : <button type="button" className="bcs-data-icon-button bcs-data-delete" disabled={block.slots <= 1}
+                aria-label={`Видалити місце ${index + 1} у ${block.name}`} onClick={() => setConfirmation({ title: "Видалити вільне місце?",
+                  text: `Кількість місць у «${block.name}» зменшиться на одне.`, confirm: () => apply(() => removeEditorPerson(data, block.id, index)) })}><Trash2 size={17} /></button>}</div></td></tr>;
         })}
         {visiblePeople.length === 0 && <tr><td colSpan={10} className="bcs-data-no-results">{personnel.length ? "Нічого не знайдено" : "Додайте підрозділ або людину"}</td></tr>}
       </tbody></table></div>
@@ -354,10 +478,10 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
 
     {tab === "blocks" && <div className="bcs-data-table-scroll"><table className="bcs-data-table bcs-data-blocks-table"><thead><tr><th scope="col">Тип підрозділу</th><th scope="col">Назва</th><th scope="col">Назва БпАК</th><th scope="col">Тип БпАК</th><th scope="col">Статус екіпажу</th><th scope="col">Фактично в/с в екіпажі</th><th scope="col">Кількість в/с</th><th scope="col">Позиція</th><th scope="col">Дії</th></tr></thead><tbody>
       {visibleBlocks.map((block) => {
-        const people = personnel.filter((row) => row.block.id === block.id);
-        const completed = people.filter((row) => missingRequiredPersonFields(row.person).length === 0).length;
+        const people = peopleByBlock.get(block.id) ?? [];
+        const completed = filledByBlock.get(block.id) ?? 0;
         const required = isRequiredManagementBlock(structureType, block.kind);
-        return <tr key={block.id}><td>{kindLabel(block.kind)}</td><td>{block.name}{required && <small>Обов’язковий підрозділ</small>}{block.kind === "crew" && commanderByBlock[block.id] && <small>Командир: {data.peopleBySlot[commanderByBlock[block.id]]?.fullName || "—"}</small>}</td><td>{block.kind === "crew" ? valueOrDash(block.uavName) : "—"}</td><td>{block.kind === "crew" ? valueOrDash(block.uavType) : "—"}</td><td>{block.kind === "crew" ? <Status value={block.status} /> : "—"}</td><td>{block.kind === "crew" ? block.crewActual : "—"}</td><td><strong>{normalizedSlots(block.slots)}</strong><small>Заповнено: {completed}</small></td><td>{valueOrDash(positionsById.get(data.positionByBlock[block.id])?.name ?? block.positionName)}</td><td><div className="bcs-data-row-actions"><button type="button" className="bcs-data-icon-button" aria-label={`Редагувати ${block.name}`} onClick={() => openBlockEditor(block)}><Pencil size={17} /></button><button type="button" className="bcs-data-icon-button bcs-data-delete" disabled={required} title={required ? "Обов’язкове управління не можна видалити" : "Видалити підрозділ"} aria-label={`Видалити ${block.name}`} onClick={() => setConfirmation({ title: "Видалити підрозділ?", text: `Підрозділ «${block.name}» і всі його місця (${people.length}) буде видалено.`, confirm: () => apply(() => removeEditorBlock(data, block.id)) })}><Trash2 size={17} /></button></div></td></tr>;
+        return <tr key={block.id}><td>{kindLabel(block.kind)}</td><td>{block.name}{required && <small>Обов’язковий підрозділ</small>}{block.kind === "crew" && commanderByBlock[block.id] && <small>Командир: {data.peopleBySlot[commanderByBlock[block.id]]?.fullName || "—"}</small>}</td><td>{block.kind === "crew" ? valueOrDash(block.uavName) : "—"}</td><td>{block.kind === "crew" ? valueOrDash(block.uavType) : "—"}</td><td>{block.kind === "crew" ? <Status value={block.status} /> : "—"}</td><td>{block.kind === "crew" ? block.crewActual : "—"}</td><td><strong>{normalizedSlots(block.slots)}</strong><small>Заповнено: {completed}</small></td><td>{valueOrDash(positionsById.get(data.positionByBlock[block.id])?.name ?? block.positionName)}</td><td><div className="bcs-data-row-actions"><button type="button" className="bcs-data-icon-button" aria-label={`Редагувати ${block.name}`} onClick={() => openBlockEditor(block)}><Pencil size={17} /></button><button type="button" className="bcs-data-icon-button bcs-data-delete" disabled={required} title={required ? "Обов’язкове управління не можна видалити" : "Видалити підрозділ"} aria-label={`Видалити ${block.name}`} onClick={() => people.some((row) => personHasAnyData(row.person)) ? onError("Спочатку переведіть або виключіть усіх людей із цього підрозділу.") : setConfirmation({ title: "Видалити підрозділ?", text: `Підрозділ «${block.name}» і всі його місця (${people.length}) буде видалено.`, confirm: () => apply(() => removeEditorBlock(data, block.id)) })}><Trash2 size={17} /></button></div></td></tr>;
       })}
       {visibleBlocks.length === 0 && <tr><td colSpan={9} className="bcs-data-no-results">{data.blocks.length ? "Нічого не знайдено" : "Додайте підрозділ"}</td></tr>}
     </tbody></table></div>}
@@ -370,37 +494,20 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
       {visiblePositions.length === 0 && <tr><td colSpan={7} className="bcs-data-no-results">{data.positions.length ? "Нічого не знайдено" : "Додайте позицію. Пов’язати її з підрозділом можна під час редагування підрозділу."}</td></tr>}
     </tbody></table></div>}
 
-    {personEditor && <Modal title={personEditor.source ? "Військовослужбовець" : "Додати військовослужбовця"} onClose={() => setPersonEditor(null)} onSubmit={savePerson}>
-      <div className="bcs-data-form-grid">
-        <label className="bcs-data-field bcs-data-wide"><span>Підрозділ</span><CustomSelect portal ariaLabel="Підрозділ військовослужбовця" value={personEditor.blockId} options={blockOptions} onChange={(blockId) => setPersonEditor({ ...personEditor, blockId })} /></label>
-        <label className="bcs-data-field bcs-data-wide">
-          <span>Звідки прикомандировано</span>
-          <input value={personEditor.person.attachedFrom ?? ""} maxLength={ATTACHED_FROM_MAX_LENGTH}
-            placeholder="Назва роти або батальйону"
-            onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, attachedFrom: event.target.value } })} />
-          <small>Для штатного особового складу залиште поле порожнім.</small>
-        </label>
-        <label className="bcs-data-field"><span>Військове звання</span><CustomSelect portal ariaLabel="Військове звання" value={personEditor.person.rank} options={[{ value: "", label: "Не вказано" }, ...Array.from(new Set([...RANKS, ...(personEditor.person.rank ? [personEditor.person.rank] : [])])).map((value) => ({ value, label: value }))]} onChange={(rank) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, rank } })} /></label>
-        <label className="bcs-data-field"><span>П.І.Б.</span><input value={personEditor.person.fullName} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, fullName: event.target.value } })} /></label>
-        <label className="bcs-data-field"><span>Позивний</span><input value={personEditor.person.callsign ?? ""} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, callsign: event.target.value } })} /></label>
-        <label className="bcs-data-field"><span>Телефон</span><input type="tel" value={personEditor.person.phone ?? ""} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, phone: event.target.value } })} /></label>
-        <label className="bcs-data-field"><span>Посада по штату</span><input value={personEditor.person.position} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, position: event.target.value } })} /></label>
-        <label className="bcs-data-field"><span>Де знаходиться</span><CustomSelect portal ariaLabel="Де знаходиться військовослужбовець" value={personEditor.person.location} options={[{ value: "", label: "Не вказано" }, ...Array.from(new Set([...LOCATIONS, ...(personEditor.person.location ? [personEditor.person.location] : [])])).map((value) => ({ value, label: value }))]} onChange={(location) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, location } })} /></label>
-        <label className="bcs-data-field bcs-data-wide"><span>Функціональні обов’язки</span><textarea rows={2} value={personEditor.person.duties} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, duties: event.target.value } })} /></label>
-        <label className="bcs-data-field bcs-data-wide"><span>Примітка</span><textarea rows={2} value={personEditor.person.note} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, note: event.target.value } })} /></label>
-      </div>
-      {selectedPersonBlock?.positionName && <p className="bcs-data-form-note">Позиція підрозділу: <strong>{selectedPersonBlock.positionName}</strong></p>}
-      <p className="bcs-data-form-note">Для експорту потрібні звання, П.І.Б. та «Де знаходиться».</p>
-    </Modal>}
-
     {blockEditor && <Modal title="Підрозділ" onClose={() => setBlockEditor(null)} onSubmit={saveBlock}>
       <div className="bcs-data-form-grid">
-        <label className="bcs-data-field"><span>Тип підрозділу</span><CustomSelect portal ariaLabel="Тип підрозділу" value={blockEditor.block.kind} disabled={isRequiredManagementBlock(structureType, data.blocks.find((block) => block.id === blockEditor.block.id)?.kind ?? blockEditor.block.kind)} options={BLOCK_TYPES.filter((item) => item.value !== "independent" || item.value === blockEditor.block.kind).filter((item) => structureType !== "platoon" || item.value !== "companyManagement").map((item) => ({ value: item.value, label: item.label, disabled: item.value !== blockEditor.block.kind && (isRequiredManagementBlock(structureType, item.value) || (isSingletonBlockKind(item.value) && data.blocks.some((block) => block.id !== blockEditor.block.id && block.kind === item.value))) }))} onChange={(kind) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, kind, name: defaultBlockName(kind), status: kind === "crew" ? (blockEditor.block.status || CREW_STATUSES[0]) : "", uavType: kind === "crew" ? (blockEditor.block.uavType || UAV_TYPES[0]) : "", uavName: kind === "crew" ? blockEditor.block.uavName : "", crewActual: kind === "crew" ? blockEditor.block.kind === "crew" ? blockEditor.block.crewActual : normalizedSlots(blockEditor.block.slots) : 0 } })} /></label>
+        <label className="bcs-data-field"><span>Тип підрозділу</span><CustomSelect portal ariaLabel="Тип підрозділу" value={blockEditor.block.kind} disabled={isRequiredManagementBlock(structureType, data.blocks.find((block) => block.id === blockEditor.block.id)?.kind ?? blockEditor.block.kind)} options={BLOCK_TYPES.filter((item) => item.value !== "unassigned" || blockEditor.block.kind === item.value).filter((item) => item.value !== "independent" || item.value === blockEditor.block.kind).filter((item) => structureType !== "platoon" || item.value !== "companyManagement").map((item) => ({ value: item.value, label: item.label, disabled: item.value !== blockEditor.block.kind && (isRequiredManagementBlock(structureType, item.value) || (isSingletonBlockKind(item.value) && data.blocks.some((block) => block.id !== blockEditor.block.id && block.kind === item.value))) }))} onChange={(kind) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, kind, name: defaultBlockName(kind), status: kind === "crew" ? (blockEditor.block.status || CREW_STATUSES[0]) : "", uavType: kind === "crew" ? (blockEditor.block.uavType || UAV_TYPES[0]) : "", uavName: kind === "crew" ? blockEditor.block.uavName : "", crewActual: kind === "crew" ? blockEditor.block.kind === "crew" ? blockEditor.block.crewActual : normalizedSlots(blockEditor.block.slots) : 0 } })} /></label>
         <label className="bcs-data-field"><span>{!hasEditableBlockName(blockEditor.block.kind) ? "Назва підрозділу (за типом)" : blockEditor.block.kind === "crew" ? "Назва екіпажу" : "Назва підрозділу"}</span><input readOnly={!hasEditableBlockName(blockEditor.block.kind)} value={blockEditor.block.name} onChange={(event) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, name: event.target.value } })} /></label>
+        <BlockRoster block={blockEditor.block} blocks={editingData.blocks} rows={editingRows} onMove={setMoving}
+          onTransfer={transferRow} onExclude={exclude} onEdit={(row) => setPersonEditor({
+            source: row ? { blockId: row.block.id, index: row.index } : null,
+            blockId: blockEditor.block.kind === "unassigned" ? "" : blockEditor.block.id, person: row ? { ...row.person } : emptyPerson(blockEditor.block.id),
+          })} />
         <NumberField label="Кількість в/с (місць)" min={1} value={blockEditor.block.slots} onChange={(slots) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, slots } })} />
         <label className="bcs-data-field"><span>Позиція</span><CustomSelect portal ariaLabel="Позиція підрозділу" value={blockEditor.positionId} options={[{ value: "", label: "Без позиції" }, ...data.positions.map((position) => ({ value: position.id, label: [position.name || "Без назви", position.bro].filter(Boolean).join(" · ") }))]} onChange={(positionId) => { const position = positionsById.get(positionId); setBlockEditor({ ...blockEditor, positionId, block: { ...blockEditor.block, positionName: position?.name ?? "", bro: position?.bro ?? "", workSector: position?.workSector ?? "" } }); }} /></label>
         {blockEditor.block.kind === "crew" && <>
-          <label className="bcs-data-field"><span>Назва БпАК</span><input value={blockEditor.block.uavName} onChange={(event) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, uavName: event.target.value } })} /></label>
+          <BcsExportTextField label="Назва БпАК" value={blockEditor.block.uavName}
+            onChange={(uavName) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, uavName } })} />
           <label className="bcs-data-field"><span>Функціональний тип (БЧС)</span><CustomSelect portal ariaLabel="Тип БпАК екіпажу" value={blockEditor.block.uavType} options={Array.from(new Set([...UAV_TYPES, ...(blockEditor.block.uavType ? [blockEditor.block.uavType] : [])])).map((value) => ({ value, label: value }))} onChange={(uavType) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, uavType } })} /></label>
           <label className="bcs-data-field"><span>Статус екіпажу</span><CustomSelect portal ariaLabel="Статус екіпажу" value={blockEditor.block.status} options={Array.from(new Set([...CREW_STATUSES, ...(blockEditor.block.status ? [blockEditor.block.status] : [])])).map((value) => ({ value, label: value }))} onChange={(status) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, status } })} /></label>
           <NumberField label="Фактично в/с в екіпажі" value={blockEditor.block.crewActual} onChange={(crewActual) => setBlockEditor({ ...blockEditor, block: { ...blockEditor.block, crewActual } })} />
@@ -418,11 +525,42 @@ export default function BcsDataPanel({ data, commanderByBlock, onCommanderChange
       {blockEditor.positionId && positionsById.get(blockEditor.positionId) && <p className="bcs-data-form-note">БРО: {blockEditor.block.bro || "—"}. Сектор роботи: {blockEditor.block.workSector || "—"}.</p>}
     </Modal>}
 
+    {personEditor && <Modal title={personEditor.source ? "Військовослужбовець" : "Додати військовослужбовця"} onClose={() => setPersonEditor(null)} onSubmit={savePerson}
+      secondaryActions={sourceRow && personHasAnyData(sourceRow.person) && <button type="button" className="bcs-data-button bcs-data-delete" onClick={() => exclude(sourceRow)}>Виключити з БЧС</button>}>
+      <div className="bcs-data-form-grid">
+        <div className="bcs-data-field bcs-data-wide"><span>Підрозділ</span><CustomSelect portal ariaLabel="Підрозділ військовослужбовця" value={personEditor.blockId} options={destinations} onChange={(blockId) => setPersonEditor({ ...personEditor, blockId })} />
+          {personEditor.source && <small>Щоб перевести людину, оберіть інший підрозділ.</small>}
+        </div>
+        <label className="bcs-data-field bcs-data-wide">
+          <span>Звідки прикомандировано</span>
+          <input value={personEditor.person.attachedFrom ?? ""}
+            placeholder="Назва роти або батальйону"
+            onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, attachedFrom: event.target.value } })} />
+          <small>Для штатного особового складу залиште поле порожнім.</small>
+        </label>
+        <label className="bcs-data-field"><span>Військове звання</span><CustomSelect portal ariaLabel="Військове звання" value={personEditor.person.rank} options={[{ value: "", label: "Не вказано" }, ...Array.from(new Set([...RANKS, ...(personEditor.person.rank ? [personEditor.person.rank] : [])])).map((value) => ({ value, label: value }))]} onChange={(rank) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, rank } })} /></label>
+        <BcsExportTextField label="П.І.Б." value={personEditor.person.fullName}
+          onChange={(fullName) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, fullName } })} />
+        <label className="bcs-data-field"><span>Позивний</span><input value={personEditor.person.callsign ?? ""} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, callsign: event.target.value } })} /></label>
+        <label className="bcs-data-field"><span>Телефон</span><input type="tel" value={personEditor.person.phone ?? ""} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, phone: event.target.value } })} /></label>
+        <BcsExportTextField label="Посада по штату" value={personEditor.person.position}
+          onChange={(position) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, position } })} />
+        <label className="bcs-data-field"><span>Де знаходиться</span><CustomSelect portal ariaLabel="Де знаходиться військовослужбовець" value={personEditor.person.location} options={[{ value: "", label: "Не вказано" }, ...Array.from(new Set([...LOCATIONS, ...(personEditor.person.location ? [personEditor.person.location] : [])])).map((value) => ({ value, label: value }))]} onChange={(location) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, location } })} /></label>
+        <label className="bcs-data-field bcs-data-wide"><span>Функціональні обов’язки</span><textarea rows={2} value={personEditor.person.duties} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, duties: event.target.value } })} /></label>
+        <label className="bcs-data-field bcs-data-wide"><span>Примітка</span><textarea rows={2} value={personEditor.person.note} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, note: event.target.value } })} /></label>
+      </div>
+      {selectedPersonBlock?.positionName && <p className="bcs-data-form-note">Позиція підрозділу: <strong>{selectedPersonBlock.positionName}</strong></p>}
+      <p className="bcs-data-form-note">Для експорту потрібні звання, П.І.Б. та «Де знаходиться».</p>
+    </Modal>}
+
+    {moving && <MovePersonDialog data={editingData} row={moving} onClose={() => setMoving(null)}
+      onMove={(id) => { if (transferRow(moving, id)) setMoving(null); }} />}
+
     {positionEditor && <Modal className="bcs-data-position-dialog" title={data.positions.some((position) => position.id === positionEditor.id) ? "Позиція" : "Додати позицію"} onClose={() => setPositionEditor(null)} onSubmit={savePosition}>
       <BcsPositionFields value={positionEditor} onChange={setPositionEditor} />
       {positionLinks(positionEditor.id).length > 0 && <p className="bcs-data-form-note">Зміни з’являться у всіх пов’язаних підрозділах: {positionLinks(positionEditor.id).map((block) => block.name).join(", ")}.</p>}
     </Modal>}
 
-    {confirmation && <Modal title={confirmation.title} onClose={() => setConfirmation(null)} submitLabel="Видалити" destructive onSubmit={(event) => { event.preventDefault(); if (confirmation.confirm()) setConfirmation(null); }}><p className="bcs-data-confirmation-text">{confirmation.text}</p></Modal>}
+    {confirmation && <Modal title={confirmation.title} onClose={() => setConfirmation(null)} submitLabel={confirmation.submitLabel ?? "Видалити"} destructive onSubmit={(event) => { event.preventDefault(); if (confirmation.confirm()) setConfirmation(null); }}><p className="bcs-data-confirmation-text">{confirmation.text}</p></Modal>}
   </section>;
 }

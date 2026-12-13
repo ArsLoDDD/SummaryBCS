@@ -21,6 +21,7 @@ export interface ExportRequest {
   unitOrder: string[];
   outputPath: string;
   continuous?: boolean;
+  authorizedStrength?: number;
   battalionName?: string;
   battalionHeading?: string;
 }

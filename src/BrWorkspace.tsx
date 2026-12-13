@@ -32,6 +32,7 @@ import "./crewRegister.css";
 import "./br.css";
 
 const VARIANT = "br-editor";
+const EMPTY_BR_PAYLOAD = JSON.stringify(createBrWorkspace());
 const nativeAvailable = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 const errorMessage = (failure: unknown) => typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "Не вдалося виконати дію.";
 export async function readBrWorkspace(load: () => Promise<string | null>): Promise<BrWorkspaceState> {
@@ -112,7 +113,7 @@ export default function BrWorkspace({ source, archiveReports, active = true, onO
   const [focusInsertion, setFocusInsertion] = useState<string | null>(null);
   const insertionInput = useRef<HTMLTextAreaElement>(null);
   const workspaceRef = useRef(workspace);
-  const payloadRef = useRef(JSON.stringify(workspace));
+  const payloadRef = useRef(EMPTY_BR_PAYLOAD);
   const dirtyRef = useRef(false);
   const readyRef = useRef(ready); const blockedRef = useRef(blocked);
   const readPromise = useRef<Promise<LoadedBrWorkspace> | null>(null);
@@ -318,7 +319,7 @@ export default function BrWorkspace({ source, archiveReports, active = true, onO
         if (!path) return;
         const outputPath = /\.docx$/iu.test(path) ? path : `${path}.docx`;
         await saveQueue.enqueue(payloadRef.current); await saveQueue.flush();
-        await invoke<string>("manual_document_export", { template: decodeManualDocumentBytes(document.template), edits: buildBrParagraphEdits(document), outputPath });
+        await invoke<string>("manual_document_export", { template: templateBytes, edits, outputPath });
         notifyTransient("success", "Документ Word збережено.");
       } catch (failure: unknown) { notifyTransient("error", errorMessage(failure)); throw failure; }
       finally { setBusy(false); }

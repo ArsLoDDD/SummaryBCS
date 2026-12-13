@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ComparisonResults } from "./SummaryApp";
+import SummaryApp, { ComparisonResults } from "./SummaryApp";
 import type { ComparisonResult } from "./model";
 
 function result(patch: Partial<ComparisonResult> = {}): ComparisonResult {
@@ -38,4 +38,12 @@ describe("comparison result completeness", () => {
     expect(markup).toContain("Змін не виявлено");
     expect(markup).not.toContain('role="alert"');
   });
+});
+
+it("offers the staffing total and grouped layout before adding BCS files", () => {
+  const markup = renderToStaticMarkup(createElement(SummaryApp));
+  const controls = markup.split('class="summary-bcs-options"')[1].split("</div>")[0];
+  expect(controls).toContain('aria-label="За штатом"');
+  expect(controls).toContain('placeholder="Авто"');
+  expect(controls).toMatch(/<input[^>]*type="checkbox"[^>]*checked[^>]*>По підрозділах/u);
 });

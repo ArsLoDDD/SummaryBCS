@@ -42,6 +42,75 @@ describe("WorkspaceSaveQueue", () => {
     expect(queue.hasPending).toBe(false);
   });
 
+  it("shares a single completion per pending burst and a single flush until the queue drains", async () => {
+    const first = deferred();
+    const second = deferred();
+    const save = vi.fn<(payload: string) => Promise<void>>()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    const queue = new WorkspaceSaveQueue(save);
+    const writing = queue.enqueue("draft 0");
+    expect(queue.enqueue("draft 0")).toBe(writing);
+    const draining = queue.flush();
+    const pending = new Set<Promise<void>>();
+    const flushes = new Set<Promise<void>>();
+    for (let i = 1; i <= 20_000; i++) {
+      pending.add(queue.enqueue("draft " + i));
+      flushes.add(queue.flush());
+    }
+    expect(pending.size).toBe(1);
+    expect(flushes.size).toBe(1);
+    expect(flushes.has(draining)).toBe(true);
+    expect(pending.has(writing)).toBe(false);
+    first.resolve();
+    await writing;
+    expect(save.mock.calls).toEqual([["draft 0"], ["draft 20000"]]);
+    expect(queue.flush()).toBe(draining);
+    second.resolve();
+    await Promise.all([...pending, draining]);
+    expect(queue.hasPending).toBe(false);
+  });
+
+  it("does not replay an intermediate edit when the user reverts to the active snapshot", async () => {
+    const first = deferred();
+    const save = vi.fn<(payload: string) => Promise<void>>()
+      .mockImplementationOnce(() => first.promise).mockResolvedValue(undefined);
+    const queue = new WorkspaceSaveQueue(save);
+    const writing = queue.enqueue("A");
+    const superseded = queue.enqueue("B");
+    const reverted = queue.enqueue("A");
+    expect(reverted).toBe(superseded);
+    expect(reverted).not.toBe(writing);
+    first.resolve();
+    await Promise.all([writing, reverted, queue.flush()]);
+    expect(save.mock.calls).toEqual([["A"], ["A"]]);
+  });
+
+  it("rejects the shared replacement and its flush on failure, then retries the identical payload", async () => {
+    const first = deferred();
+    const last = deferred();
+    const save = vi.fn<(payload: string) => Promise<void>>()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => last.promise).mockResolvedValue(undefined);
+    const queue = new WorkspaceSaveQueue(save);
+    const writing = queue.enqueue("first");
+    const pending = queue.enqueue("second");
+    const replacement = queue.enqueue("third");
+    const flush = queue.flush();
+    first.resolve();
+    await writing;
+    expect(queue.enqueue("third")).toBe(replacement);
+    const error = new Error("write failed");
+    const failed = [pending, replacement, flush].map((promise) => expect(promise).rejects.toBe(error));
+    last.reject(error);
+    await Promise.all(failed);
+    const retry = queue.enqueue("third");
+    expect(retry).not.toBe(pending);
+    expect(queue.flush()).not.toBe(flush);
+    await retry;
+    expect(save.mock.calls).toEqual([["first"], ["third"], ["third"]]);
+  });
+
   it("flush waits for the last pending write and supports several callers", async () => {
     const first = deferred();
     const second = deferred();

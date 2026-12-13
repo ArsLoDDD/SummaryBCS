@@ -1,0 +1,10 @@
+.workspace-close-dialog {
+  position: fixed; inset: 0; margin: auto; max-height: calc(100dvh - 40px);
+  width: min(530px, calc(100vw - 40px)); padding: 22px; border: 0;
+  border-radius: 14px; box-shadow: 0 18px 80px #10182830; background: #fff; color: #182234;
+}
+.workspace-close-dialog::backdrop { background: #10182866; }
+.workspace-close-dialog h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 18px; }
+.workspace-close-dialog p { margin: 12px 0 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.workspace-close-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 20px; }
+.workspace-close-actions .workspace-close-discard { color: #a51c21; border-color: #f0c9ca; }

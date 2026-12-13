@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addEditorPerson,
+  clearEditorSlot,
   createEditorPosition,
   editorPositionInBro,
   editorPersonnelRows,
@@ -38,8 +39,37 @@ describe("BCS editor shared data", () => {
     expect(moved.peopleBySlot["b:0"].attachedFrom).toBe("Відділ Б");
     expect(updateEditorPerson(moved, "b", 0, { attachedFrom: "" }).peopleBySlot["b:0"]).not.toHaveProperty("attachedFrom");
     expect(() => updateEditorPerson(moved, "b", 0, { attachedFrom: "А\nБ" })).toThrow(/одним рядком/u);
-    expect(() => updateEditorPerson(moved, "b", 0, { attachedFrom: "А".repeat(251) })).toThrow(/250/u);
+    expect(updateEditorPerson(moved, "b", 0, { attachedFrom: "А".repeat(250) }).peopleBySlot["b:0"].attachedFrom).toHaveLength(250);
+    expect(() => updateEditorPerson(moved, "b", 0, { attachedFrom: "А".repeat(251) })).toThrow(/Звідки прикомандировано.*251.*250/u);
     expect(data.peopleBySlot["a:0"]).not.toHaveProperty("attachedFrom");
+  });
+
+  it("enumerates the roster once regardless of block count and retains hidden rows in nested IDs", () => {
+    const blocks = Array.from({ length: 200 }, (_, index) => block("old:" + index, { slots: 1 }));
+    const rows = Object.fromEntries(blocks.map(({ id }) => [personKey(id, 3), person(id, "ТЕСТ " + id)]));
+    let passes = 0;
+    const observed = new Proxy(rows, { ownKeys(target) { passes++; return Reflect.ownKeys(target); } });
+    const data = normalizeEditorData(blocks, observed);
+    expect(passes).toBe(1);
+    expect(data.blocks.every((item) => item.slots === 4)).toBe(true);
+    expect(data.peopleBySlot["old:153:3"].blockId).toBe("old:153");
+    expect(blocks[0].slots).toBe(1);
+  });
+
+  it("recovers orphaned and malformed indices in the next available rows without allocating a huge table", () => {
+    const blocks = [block("a"), block("spare", { kind: "unassigned", slots: 3 })];
+    const data = normalizeEditorData(blocks, {
+      "a:999999999": person("a", "ПЕРШИЙ"),
+      "spare:0": person("spare", "ЗАЙНЯТО"),
+      "spare:2": person("spare", "ЗАЙНЯТО"),
+      "removed:0": person("removed", "ДРУГИЙ"),
+      "removed:1": emptyPerson("removed"),
+    });
+    expect(data.blocks.map((item) => item.slots)).toEqual([1, 4]);
+    expect(editorPersonnelRows(data).map((row) => row.person.fullName)).toEqual(["", "ЗАЙНЯТО", "ПЕРШИЙ", "ЗАЙНЯТО", "ДРУГИЙ"]);
+    expect(data.peopleBySlot["spare:1"].blockId).toBe("spare");
+    expect(normalizeEditorData(data.blocks, data.peopleBySlot)).toEqual(data);
+    expect(blocks[1].slots).toBe(3);
   });
   it("does not reuse a partially filled card containing only the parent unit", () => {
     const empty = normalizeEditorData([block("a", { kind: "department", slots: 1 })], {});
@@ -243,11 +273,12 @@ describe("BCS editor shared data", () => {
     expect(editorPersonnelRows(noUnassigned)[1].person.fullName).toBe("КОВАЛЬ Іван");
   });
 
-  it("removes confirmed blocks and their people without later resurrecting deleted data", () => {
+  it("requires explicit personnel exclusion before block deletion and never resurrects excluded cards", () => {
     const initial = normalizeEditorData([block("alpha", { positionName: "сокіл" }), block("alpha-extra")], {
       "alpha:0": person("alpha", "КОВАЛЬ Іван"), "alpha-extra:0": person("alpha-extra", "ПЕТРЕНКО Петро"),
     });
-    const removed = removeEditorBlock(initial, "alpha");
+    expect(() => removeEditorBlock(initial, "alpha")).toThrow(/переведіть або виключіть/u);
+    const removed = removeEditorBlock(clearEditorSlot(initial, "alpha", 0), "alpha");
     expect(removed.blocks.map((item) => item.id)).toEqual(["alpha-extra"]);
     expect(removed.peopleBySlot).toEqual({ "alpha-extra:0": initial.peopleBySlot["alpha-extra:0"] });
     expect(removed.positionByBlock.alpha).toBeUndefined();
