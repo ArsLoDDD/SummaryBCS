@@ -1,7 +1,8 @@
+import battalionUnits from "./shared/battalion-units.json";
 import bcsSchema from "./shared/bcs-schema.json";
 import type { AttendancePeriod } from "./attendancePeriods";
 
-export type StructureType = "company" | "platoon" | "independent" | "custom";
+export type StructureType = "battalion" | "company" | "platoon" | "independent" | "custom";
 export type BlockKind =
   | "companyManagement"
   | "platoonManagement"
@@ -17,6 +18,10 @@ export type BlockKind =
   | "custom";
 
 export interface StructureBlock {
+  /** Parent of this child in the battalion editor. Absent from ordinary rosters. */
+  battalionUnit?: string;
+  battalionDisabled?: boolean;
+  battalionStrength?: number;
   id: string;
   kind: BlockKind;
   name: string;
@@ -70,6 +75,7 @@ export interface EditorRequest extends WorkspaceRequest {
 export const STRUCTURE_TYPES: ReadonlyArray<{ value: StructureType; label: string }> = [
   { value: "company", label: "Рота" },
   { value: "platoon", label: "Взвод" },
+  { value: "battalion", label: "Батальйон" },
 ];
 
 export const BLOCK_TYPES: ReadonlyArray<{ value: BlockKind; label: string; shortLabel: string }> = [
@@ -100,6 +106,7 @@ export const QUICK_BLOCK_TYPES = BLOCK_TYPES.filter((item) =>
 );
 
 export function quickBlockTypesForStructure(structureType: StructureType) {
+  if (structureType === "battalion") return BLOCK_TYPES.filter((item) => item.value !== "unassigned");
   return QUICK_BLOCK_TYPES.filter((item) => {
     if (structureType === "company") return item.value !== "companyManagement";
     if (structureType === "platoon") {
@@ -177,11 +184,17 @@ function uppercaseFirstLetter(value: string): string {
   return value.replace(/\p{L}/u, (letter) => letter.toLocaleUpperCase("uk-UA"));
 }
 
-export function formatBlockName(kind: BlockKind, value: string): string {
+export function formatBlockName(kind: BlockKind, value: string, parent?: string): string {
+  if (parent && kind !== "crew") return value;
   return kind === "crew" ? value.toLocaleUpperCase("uk-UA") : uppercaseFirstLetter(value);
 }
 
-export function normalizeLegacyBlockName(kind: BlockKind, value: string): string {
+export function normalizeLegacyBlockName(kind: BlockKind, value: string, parent?: string): string {
+  if (parent && kind === "independent") {
+    const unit = battalionUnits.find(({ id }) => id === parent);
+    if (unit?.legacyName === value) return unit.name;
+  }
+  if (parent) return formatBlockName(kind, value, parent);
   if (kind === "crew") return formatBlockName(kind, value);
   const letters = value.match(/\p{L}/gu) ?? [];
   const wasForcedUppercase = letters.length > 0
@@ -206,6 +219,22 @@ export function createBlock(kind: BlockKind): StructureBlock {
   };
 }
 
+const battalionOrder = new Map(battalionUnits.map(({ id }, rank) => [id, rank]));
+
+export function isBattalionUnit(id: unknown): id is string {
+  return typeof id === "string" && battalionOrder.has(id);
+}
+
+export function createBattalionChild(parent: string, kind: BlockKind = "independent", sibling?: StructureBlock): StructureBlock {
+  const unit = battalionUnits.find(({ id }) => id === parent);
+  if (!unit || (sibling && sibling.battalionUnit !== parent)) throw new Error("Виберіть основний підрозділ.");
+  return {
+    ...createBlock(kind), battalionUnit: parent, battalionStrength: sibling?.battalionStrength ?? 0,
+    battalionDisabled: sibling?.battalionDisabled ?? false,
+    ...(!sibling && kind === "independent" ? { name: unit.name } : {}),
+  };
+}
+
 export function createDefaultCompanyBlocks(): StructureBlock[] {
   return reconcileBlocksForStructure("company", []);
 }
@@ -225,6 +254,15 @@ export function reconcileBlocksForStructure(
   blocks: StructureBlock[],
 ): StructureBlock[] {
   let next = deduplicateSingletonBlocks(blocks);
+  if (structureType === "battalion") {
+    const present = new Set(next.map((block) => block.battalionUnit));
+    // A workbook contains only included groups. Missing parents are available
+    // for editing but must not be silently enabled when that file is reopened.
+    const missing = battalionUnits.filter(({ id }) => !present.has(id)).map(({ id }) => ({
+      ...createBattalionChild(id), battalionDisabled: blocks.length > 0,
+    }));
+    return sortBlocksByBcsOrder(withDefaultBlockNames([...next, ...missing]));
+  }
   if (structureType === "platoon") {
     next = next.filter((block) => block.kind !== "companyManagement");
   }
@@ -253,15 +291,26 @@ const BLOCK_ORDER: Record<BlockKind, number> = {
 };
 
 export function sortBlocksByBcsOrder(blocks: StructureBlock[]): StructureBlock[] {
-  return [...blocks].sort((left, right) => BLOCK_ORDER[left.kind] - BLOCK_ORDER[right.kind]);
+  return [...blocks].sort((left, right) => {
+    // Stable parent grouping preserves the chosen order of battalion children
+    // across edits, draft recovery and XLSX import. Flat rosters retain their layout.
+    if (left.battalionUnit || right.battalionUnit) {
+      return (battalionOrder.get(left.battalionUnit ?? "") ?? -1) - (battalionOrder.get(right.battalionUnit ?? "") ?? -1);
+    }
+    return BLOCK_ORDER[left.kind] - BLOCK_ORDER[right.kind];
+  });
 }
 
 export function isSingletonBlockKind(kind: BlockKind): boolean {
   return SINGLETON_BLOCK_KINDS.includes(kind);
 }
 
+export function singletonKey(block: Pick<StructureBlock, "kind" | "battalionUnit">) {
+  return `${block.battalionUnit ?? ""}:${block.kind}`;
+}
+
 export function deduplicateSingletonBlocks(blocks: StructureBlock[]): StructureBlock[] {
-  const singletonIndexes = new Map<BlockKind, number>();
+  const singletonIndexes = new Map<string, number>();
   const unique: StructureBlock[] = [];
 
   blocks.forEach((block) => {
@@ -270,9 +319,9 @@ export function deduplicateSingletonBlocks(blocks: StructureBlock[]): StructureB
       return;
     }
 
-    const existingIndex = singletonIndexes.get(block.kind);
+    const existingIndex = singletonIndexes.get(singletonKey(block));
     if (existingIndex === undefined) {
-      singletonIndexes.set(block.kind, unique.length);
+      singletonIndexes.set(singletonKey(block), unique.length);
       unique.push(block);
       return;
     }
@@ -309,15 +358,15 @@ export function formatReportDateForExport(value: string): string {
 function capitalizeNamePart(value: string): string {
   return value
     .toLocaleLowerCase("uk-UA")
-    .replace(/(^|[-.])([\p{L}])/gu, (_, separator: string, letter: string) =>
+    .replace(/(^|[.‐‑‒–—―−-])(\p{L})/gu, (_, separator: string, letter: string) =>
       `${separator}${letter.toLocaleUpperCase("uk-UA")}`,
     );
 }
 
 export function formatFullName(value: string): string {
   let surnameSeen = false;
-  return (value.match(/\S+|\s+/gu) ?? []).map((part) => {
-    if (/^\s+$/u.test(part)) return part;
+  return (value.match(/[^\s\u0085]+|[\s\u0085]+/gu) ?? []).map((part) => {
+    if (/^[\s\u0085]+$/u.test(part)) return part;
     if (!surnameSeen) {
       surnameSeen = true;
       return part.toLocaleUpperCase("uk-UA");
@@ -389,6 +438,7 @@ export function validateWorkspace(
 ): string {
   if (!unitName.trim()) return "Вкажіть назву підрозділу.";
   if (!reportDate) return "Вкажіть дату БЧС.";
+  if (structureType === "battalion" && !blocks.length) return "Додайте хоча б одну людину до ввімкненого підрозділу.";
   if (!Number.isInteger(authorizedStrength) || authorizedStrength < 1 || authorizedStrength > 20_000) {
     return "Кількість за штатом має бути цілим числом від 1 до 20 000.";
   }
@@ -424,8 +474,13 @@ export function validateWorkspace(
     && (!Number.isInteger(block.crewActual) || block.crewActual < 0 || block.crewActual > 2_000))) {
     return "Фактична кількість осіб у кожному екіпажі має бути цілим числом від 0 до 2 000.";
   }
-  if (SINGLETON_BLOCK_KINDS.some((kind) => blocks.filter((block) => block.kind === kind).length > 1)) {
-    return "Управління роти, управління взводу та блок «Інші» можна додати лише по одному.";
+  const singletons = new Set<string>();
+  for (const block of blocks) {
+    if (structureType === "battalion" && !isBattalionUnit(block.battalionUnit)) return "Для кожного блоку оберіть основний підрозділ.";
+    if (!isSingletonBlockKind(block.kind)) continue;
+    const key = singletonKey(block);
+    if (singletons.has(key)) return "Управління роти, управління взводу та блок «Інші» можна додати лише по одному.";
+    singletons.add(key);
   }
   return "";
 }

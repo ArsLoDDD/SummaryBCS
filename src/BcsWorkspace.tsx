@@ -1,9 +1,16 @@
+import BcsRankPanel from "./BcsRankPanel";
+import { bcsFileName } from "./bcsFileName";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import WorkspaceCloseGuard from "./WorkspaceCloseGuard";
 import { ArrowRightLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, LoaderCircle, Minus, Plus, Trash2, Upload, Users } from "lucide-react";
 import CustomSelect, { type CustomSelectOption } from "./CustomSelect";
+import BattalionControls from "./BattalionControls";
+import {
+  BATTALION_UNITS, battalionNames, battalionOverview, changeBattalionSettings,
+  enterBattalion, hasExistingStructure, leaveBattalion, restoredStrength,
+} from "./battalion";
 import BcsDataPanel, { type BcsDataTab } from "./BcsDataPanel";
 import ReportDateControl from "./ReportDateControl";
 import { DEFAULT_BATTALION_HEADING, validBattalionHeading } from "./bcsSettings";
@@ -46,6 +53,7 @@ import {
   RANKS,
   STRUCTURE_TYPES,
   UAV_TYPES,
+  createBattalionChild,
   createBlock,
   createDefaultCompanyBlocks,
   defaultBlockName,
@@ -93,10 +101,6 @@ function messageFrom(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
   return "Не вдалося створити файл.";
-}
-
-function safeFilePart(value: string): string {
-  return value.trim().replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, " ") || "Підрозділ";
 }
 
 function formatDateForSheet(value: string): string {
@@ -158,6 +162,7 @@ function NumberStepper({ ariaLabel, value, min, max, onChange }: NumberStepperPr
   );
 }
 
+const EMPTY_BLOCKS: StructureBlock[] = [];
 const TABLE_ZOOM_STEPS = [50, 60, 70, 80, 90, 100, 110, 125] as const;
 
 export function BcsPersistenceState({ status, blocked, busy, warningCount = 0, onRetry, onWarnings }: {
@@ -311,6 +316,16 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     });
   }, []);
   const { blocks, peopleBySlot, positions, positionByBlock } = editorData;
+  const [selectedUnit, setSelectedUnit] = useState("management");
+  const [showAll, setShowAll] = useState(false);
+  const [childKind, setChildKind] = useState<BlockKind>("independent");
+  const [conversion, setConversion] = useState<{ type: StructureType; parent: string } | null>(null);
+  const battalion = useMemo(() => structureType === "battalion" ? battalionOverview(editorData) : null,
+    [structureType, editorData]);
+  const group = battalion?.groups.find((item) => item.id === selectedUnit) ?? battalion?.groups[0];
+  // The draft keeps every card. Exports and totals share the same included subset.
+  const activeBlocks = battalion?.blocks ?? blocks;
+  const tableBlocks = battalion && !showAll ? (group?.enabled ? group.children : EMPTY_BLOCKS) : activeBlocks;
   const [openBlocks, setOpenBlocks] = useState<Set<string>>(() => new Set());
   const [editorTab, setEditorTab] = useState<"bcs" | "data">("bcs");
   const currentView = view ?? editorTab;
@@ -335,7 +350,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   const [paymentSnapshot, setPaymentSnapshot] = useState<BcsPaymentSnapshot>();
   const [tableZoom, setTableZoom] = useState(80);
   const [pageIndex, setPageIndex] = useState(0);
-  const tablePages = useMemo(() => bcsTablePages(blocks), [blocks]);
+  const tablePages = useMemo(() => bcsTablePages(tableBlocks), [tableBlocks]);
   const page = Math.min(pageIndex, Math.max(0, tablePages.length - 1));
   const visiblePage = tablePages[page];
   const saveQueue = useMemo(() => new WorkspaceSaveQueue((payload) =>
@@ -347,8 +362,9 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   busyRef.current = busy;
 
   const places = useMemo(() => totalSlots(blocks), [blocks]);
-  const people = useMemo(() => peopleForExport(blocks, peopleBySlot), [blocks, peopleBySlot]);
-  const exportBlocks = useMemo(() => withDefaultBlockNames(blocks), [blocks]);
+  const visiblePlaces = tableBlocks === blocks ? places : totalSlots(tableBlocks);
+  const people = useMemo(() => peopleForExport(activeBlocks, peopleBySlot), [activeBlocks, peopleBySlot]);
+  const exportBlocks = useMemo(() => withDefaultBlockNames(activeBlocks), [activeBlocks]);
   const workspaceValidationError = validateWorkspace(
     unitName,
     reportDate,
@@ -375,8 +391,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     ? `Неповних карток: ${personValidation.incompleteCount}. Для кожного вкажіть: ${personValidation.missingFields.join(", ")}.`
     : "";
   const exportUnavailableReason = !validBattalionHeading(battalionHeading) ? "Перевірте назву старшого підрозділу в Даних: не більше 500 символів без переносів рядків." : rosterError || workspaceValidationError || personValidationError;
-  const sheetSummary = useMemo(() => buildBcsSheetSummary(authorizedStrength, blocks, peopleBySlot),
-    [authorizedStrength, blocks, peopleBySlot]);
+  const sheetSummary = useMemo(() => buildBcsSheetSummary(authorizedStrength, activeBlocks, peopleBySlot),
+    [authorizedStrength, activeBlocks, peopleBySlot]);
   const tauriAvailable = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const pbdReferenceState = useRef<PbdReferenceState>({ data: editorData, flightPlanByBlock });
   pbdReferenceState.current = { data: editorData, flightPlanByBlock };
@@ -419,6 +435,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   }, [isEditor, draftReady, draftLoadBlocked]);
   const draftPayload = useMemo(() => JSON.stringify({
     version: 1, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate,
+    ...(structureType === "battalion" ? { battalionTotal: true } : {}),
     ...(isEditor ? { followToday } : {}), paymentDataDate: core.paymentDataDate ?? null, paymentDataFingerprint: core.paymentDataFingerprint, paymentAccounting: core.paymentAccounting, structureType, authorizedStrength,
     blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock,
   } satisfies WorkspaceDraft), [isEditor, followToday, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate, core.paymentDataDate, core.paymentDataFingerprint, core.paymentAccounting, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock]);
@@ -443,7 +460,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
           ? { kind: "error", text: "Не вдалося зберегти чернетку." }
           : null;
 
-  const structureOptions = STRUCTURE_TYPES as ReadonlyArray<CustomSelectOption<StructureType>>;
+  const structureOptions = STRUCTURE_TYPES.filter((item) => isEditor || item.value !== "battalion") as ReadonlyArray<CustomSelectOption<StructureType>>;
   const statusOptions = [
     ...CREW_STATUSES.map((value) => ({ value, label: value })),
     ...[...new Set(blocks.map((block) => block.status).filter((value) => value && !CREW_STATUSES.some((status) => status === value)))].map((value) => ({ value, label: `${value} (невідоме значення)`, disabled: true })),
@@ -478,7 +495,14 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     setFollowToday(follows);
     setReportDate(follows ? today : draft.reportDate);
     setStructureType(draft.structureType);
-    setAuthorizedStrength(draft.authorizedStrength);
+    setSelectedUnit(data.blocks.find((block) => block.battalionUnit && !block.battalionDisabled)?.battalionUnit ?? "management");
+    setShowAll(false);
+    setChildKind("independent");
+    setConversion(null);
+    setAuthorizedStrength(restoredStrength(draft));
+    if (draft.structureType === "battalion" && !draft.battalionTotal && draft.authorizedStrength > 0) {
+      notifyTransient("warning", "Попередній БЧС містив суму окремих підрозділів. Вкажіть загальний штат батальйону перед експортом.");
+    }
     // If the calendar advanced without an attendance edit, retain the last
     // confirmed day across further restarts. Legacy bindings stay unchanged.
     const attendanceDay = follows && draft.followToday && draft.paymentDataDate && draft.paymentDataDate < draft.reportDate
@@ -667,10 +691,44 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   }
 
   function blockExists(kind: BlockKind, exceptId?: string): boolean {
-    return blocks.some((block) => block.kind === kind && block.id !== exceptId);
+    const parent = exceptId ? blocks.find((block) => block.id === exceptId)?.battalionUnit : group?.id;
+    return blocks.some((block) => block.kind === kind && block.id !== exceptId
+      && (!battalion || block.battalionUnit === parent));
+  }
+
+  function selectUnit(id: string) {
+    setSelectedUnit(id);
+    setChildKind("independent");
+    setPageIndex(0);
+    setShowAll(false);
+  }
+
+  function applyConversion(type: StructureType, parent: string) {
+    try {
+      const next = type === "battalion"
+        ? enterBattalion(editorData, parent, authorizedStrength)
+        : leaveBattalion(editorData, type);
+      setAuthorizedStrength(type === "battalion" ? 0 : Math.max(1, authorizedStrength));
+      setEditorData(next);
+      setStructureType(type);
+      selectUnit(parent || "management");
+      setConversion(null);
+      setError("");
+    } catch (cause) {
+      setError(messageFrom(cause));
+    }
   }
 
   function changeStructureType(value: StructureType) {
+    if (value === structureType) return;
+    if (value === "battalion" || battalion) {
+      if (value === "battalion" && !hasExistingStructure(editorData, authorizedStrength)) {
+        applyConversion(value, "management");
+      } else {
+        setConversion({ type: value, parent: "" });
+      }
+      return;
+    }
     if (value === "platoon" && blocks.some((block) => block.kind === "companyManagement"
       && Array.from({ length: normalizedSlots(block.slots) }, (_, index) =>
         peopleBySlot[personKey(block.id, index)],
@@ -688,7 +746,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     if (kind === "unassigned" || isRequiredManagementBlock(structureType, kind)) return;
     if (structureType === "platoon" && kind === "companyManagement") return;
     if (isSingletonBlockKind(kind) && blockExists(kind)) return;
-    const added = createBlock(kind);
+    const added = group ? createBattalionChild(group.id, kind, group.children[0]) : createBlock(kind);
     if (blocks.length >= 2_000 || places + added.slots > 20_000) {
       setError("У структурі може бути до 2 000 блоків і до 20 000 місць.");
       return;
@@ -697,7 +755,12 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       sortBlocksByBcsOrder([...blocks, added]), peopleBySlot, positions, positionByBlock,
     );
     setEditorData(next);
-    const addedPage = bcsTablePages(next.blocks).findIndex(({ segments }) =>
+    if (group) {
+      setShowAll(false);
+      setChildKind("independent");
+    }
+    const shown = group ? next.blocks.filter((block) => block.battalionUnit === group.id) : next.blocks;
+    const addedPage = bcsTablePages(shown).findIndex(({ segments }) =>
       segments.some(({ block }) => block.id === added.id));
     if (addedPage >= 0) setPageIndex(addedPage);
   }
@@ -725,6 +788,10 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   function removeBlock(id: string) {
     const currentBlock = blocks.find((block) => block.id === id);
     if (currentBlock && isRequiredManagementBlock(structureType, currentBlock.kind)) return;
+    if (currentBlock?.battalionUnit && blocks.filter((item) => item.battalionUnit === currentBlock.battalionUnit).length < 2) {
+      setError("Залиште хоча б один внутрішній підрозділ або вимкніть основний підрозділ.");
+      return;
+    }
     const hasPeople = currentBlock && Array.from({ length: normalizedSlots(currentBlock.slots) }, (_, index) =>
       peopleBySlot[personKey(id, index)],
     ).some((person) => person && personHasAnyData(person));
@@ -814,7 +881,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       const duplicate = rosterConflict(restored.data);
       if (duplicate) throw new Error(`Файл не імпортовано. ${duplicate}`);
       setBusy(false);
-      const hasCurrentData = unitName.trim() || people.some(personHasAnyData) || positions.length > 0 || draftLoadBlocked;
+      const hasCurrentData = unitName.trim() || battalion || Object.values(peopleBySlot).some(personHasAnyData) || positions.length > 0 || draftLoadBlocked;
       if (hasCurrentData) setPendingImport(restored);
       else await applyWorkbookImport(restored);
     } catch (cause) {
@@ -824,57 +891,69 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   }
 
   async function exportWorkbook() {
+    if (busyRef.current || externalBusyRef.current || !draftReady) return;
+    if (!tauriAvailable) {
+      setError("Для збереження Excel відкрийте настільну програму.");
+      return;
+    }
     if (exportUnavailableReason) {
       setDonePath("");
       setError(exportUnavailableReason);
       return;
     }
 
-    // Keep the exact data being exported even if the user edits after the save dialog.
-    const exportedData = editorData;
-    const exportedDate = reportDate;
-    const outputPath = await save({
-      title: isEditor ? "Зберегти заповнений БЧС" : "Зберегти шаблон БЧС",
-      defaultPath: `${safeFilePart(unitName)} ${formatDateForSheet(reportDate)}.xlsx`,
-      filters: [{ name: "Excel", extensions: ["xlsx"] }],
-    });
-    if (!outputPath) return;
-
+    // Guard the dialog as well as the file write. A second click must not
+    // start another picker while the first one is awaiting native code.
+    busyRef.current = true;
     setBusy(true);
     setError("");
     setDonePath("");
-    const baseRequest = {
-      unitName: unitName.trim(),
-      reportDate: formatReportDateForExport(reportDate),
-      structureType,
-      authorizedStrength,
-      blocks: exportBlocks,
-      outputPath,
-    };
-
+    const exportedData = editorData;
+    const exportedDate = reportDate;
+    let stage = "зберегти чернетку";
     try {
+      if (!draftLoadBlocked) {
+        await saveQueue.enqueue(latestDraftPayload.current);
+        await saveQueue.flush();
+        setDraftStatus("saved");
+      }
+      stage = "відкрити вікно збереження Excel";
+      const outputPath = await save({
+        title: isEditor ? "Зберегти заповнений БЧС" : "Зберегти шаблон БЧС",
+        defaultPath: bcsFileName("editor", unitName, exportedDate),
+        filters: [{ name: "Excel", extensions: ["xlsx"] }],
+      });
+      if (!outputPath) return;
+      stage = "зберегти Excel";
+      const baseRequest = {
+        unitName: unitName.trim(), reportDate: formatReportDateForExport(exportedDate),
+        structureType, authorizedStrength, blocks: exportBlocks, outputPath,
+      };
       const saved = await invoke<string>(isEditor ? "export_filled_bcs" : "export_bcs_template", {
-        request: isEditor ? { ...baseRequest, people } : baseRequest,
-        battalionHeading,
+        request: isEditor ? { ...baseRequest, people } : baseRequest, battalionHeading,
       });
       setDonePath(saved);
-      // A future plan is not actual attendance. Cancellation, failure and empty
-      // templates never create evidence for payroll.
-      if (isEditor && exportedDate <= currentBcsPaymentDate()) {
+      if (isEditor) {
         try {
-          setPaymentSnapshot(snapshotBcsPayments(exportedDate, exportedData, "export"));
+          if (exportedDate <= currentBcsPaymentDate()) {
+            const source = battalion ? { ...exportedData, blocks: activeBlocks } : exportedData;
+            setPaymentSnapshot(snapshotBcsPayments(exportedDate, source, "export"));
+          }
+          if (reportDateRef.current === exportedDate) {
+            // Never run a fallible clone or fingerprint in a React state updater.
+            const binding = confirmedPaymentBcsBinding(exportedData, exportedDate, core.paymentAccounting);
+            setCore((current) => current.data === exportedData && current.paymentAccounting === core.paymentAccounting
+              ? { ...current, ...binding } : current);
+          }
         } catch (cause) {
-          setNotice(`БЧС збережено, але джерело виплат не підтверджено: ${messageFrom(cause)}`);
+          notifyTransient("warning", `БЧС збережено, але джерело виплат не підтверджено. ${messageFrom(cause)}`);
         }
       }
-      if (isEditor && reportDateRef.current === exportedDate) {
-        setCore((current) => current.data === exportedData
-          ? { ...current, ...confirmedPaymentBcsBinding(exportedData, exportedDate, current.paymentAccounting) }
-          : current);
-      }
     } catch (cause) {
-      setError(messageFrom(cause));
+      if (stage === "зберегти чернетку") setDraftStatus("error");
+      setError(`Не вдалося ${stage}. ${messageFrom(cause)}`);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -894,6 +973,26 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   </>;
   const persistenceState = <BcsPersistenceState status={draftStatus} blocked={draftLoadBlocked} busy={busy || !draftReady} warningCount={importWarnings.length} onRetry={() => setRetryDraftOpen(true)} onWarnings={() => setImportWarningsOpen(true)} />;
 
+  const battalionControls = battalion && group ? <BattalionControls
+    value={group.id} overview={battalion} select={selectUnit} data={editorData}
+    onReorder={(next, unitId) => {
+      setEditorData(next);
+      setPageIndex(0);
+      setSelectedUnit(unitId);
+      setChildKind("independent");
+    }}
+    change={(id, patch) => setEditorData((current) => changeBattalionSettings(current, id, patch))}
+    onInclude={(enabled) => setEditorData((current) => ({
+      ...current,
+      blocks: current.blocks.map((block) => block.battalionUnit && enabled.has(block.battalionUnit) === !!block.battalionDisabled
+        ? { ...block, battalionDisabled: !enabled.has(block.battalionUnit) } : block),
+    }))}
+    showAll={showAll} onShowAll={currentView === "bcs" ? (value) => {
+      setPageIndex(0);
+      setShowAll(value);
+    } : undefined}
+  /> : null;
+
   if (isEditor) {
     return (
       <main className="app-shell workspace-shell editor-sheet-shell" data-view={currentView} onBlurCapture={(event) => {
@@ -902,6 +1001,20 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
         {transientFeedback}
         {recoveryDialogs}
         {(busy || !draftReady) && <div className="bcs-working-overlay" role="status"><LoaderCircle className="spin" size={24} /><span>{!draftReady ? "Відкриваю збережені дані…" : "Зберігаю та перевіряю дані…"}</span></div>}
+        {conversion && <EditorDialog title="Змінити тип структури?" className="editor-confirm-dialog"
+          submitLabel={conversion.type === "battalion" ? "Перенести" : "Змінити структуру"}
+          submitDisabled={conversion.type === "battalion" && !conversion.parent}
+          onClose={() => setConversion(null)}
+          onSubmit={(event) => { event.preventDefault(); applyConversion(conversion.type, conversion.parent); }}>
+          {conversion.type === "battalion" ? <>
+            <p>Виберіть основний підрозділ батальйону, до якого перенести всі поточні блоки й людей. Загальний штат батальйону вкажіть окремо.</p>
+            <div className="field"><span>Основний підрозділ</span>
+              <CustomSelect portal ariaLabel="Основний підрозділ" value={conversion.parent}
+                options={BATTALION_UNITS.map(({ id, name }) => ({ value: id, label: name }))}
+                onChange={(parent) => setConversion({ ...conversion, parent })} />
+            </div>
+          </> : <p>До БЧС увійдуть усі люди, зокрема з вимкнених підрозділів. Перевірте штат нової структури. Групування за основними підрозділами й позначки включення буде втрачено.</p>}
+        </EditorDialog>}
         {pendingImport && <EditorDialog title="Імпортувати БЧС?" className="editor-confirm-dialog" submitLabel="Імпортувати"
           onClose={() => setPendingImport(null)} onSubmit={(event) => { event.preventDefault(); void applyWorkbookImport(pendingImport); }}>
           <p>Файл містить {pendingImport.data.blocks.length} підрозділів і {totalSlots(pendingImport.data.blocks)} місць для людей. Поточні дані будуть замінені. Перед заміною програма збереже їхню зашифровану резервну копію.</p>
@@ -940,19 +1053,30 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
               />
             </label>
             <label className="field">
-              <span>Усього за штатом</span>
-              <NumberStepper
-                ariaLabel="Усього за штатом"
-                value={authorizedStrength}
-                min={1}
-                max={20_000}
-                onChange={setAuthorizedStrength}
-              />
+              <span>{battalion ? "За штатом батальйону" : "Усього за штатом"}</span>
+              {battalion ? <input aria-label="За штатом батальйону" type="text" inputMode="numeric"
+                placeholder="Загальна кількість" value={authorizedStrength || ""}
+                title="Штат усього батальйону, включно з ротами, які надають окремі файли"
+                onChange={(event) => {
+                  const value = event.target.value.trim();
+                  if (!/^\d*$/u.test(value) || Number(value) > 20_000) {
+                    setAuthorizedStrength(0);
+                    setError("Вкажіть загальний штат батальйону цілим числом від 1 до 20 000.");
+                    return;
+                  }
+                  setError("");
+                  setAuthorizedStrength(Number(value));
+                }} />
+                : <NumberStepper ariaLabel="Усього за штатом" value={authorizedStrength}
+                  min={1} max={20_000} onChange={setAuthorizedStrength} />}
             </label>
           </div>}
 
           {currentView === "data" ? (
             <BcsDataPanel
+              battalionUnit={group?.id}
+              onBattalionUnitChange={selectUnit}
+              battalionControls={battalionControls}
               activeTab={dataTab}
               onActiveTabChange={onDataTabChange}
               unitName={unitName}
@@ -973,25 +1097,41 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
               onCommanderChange={changeCommander}
             />
           ) : <>
+          {battalionControls}
           {rosterError && <div className="bcs-roster-conflict" role="alert">{rosterError}</div>}
           <div className="bcs-toolbar">
-            <strong>Додати блок</strong>
-            <div className="add-block-row" aria-label="Додати блок структури">
-              {quickBlockTypesForStructure(structureType).map((item) => {
-                const disabled = isSingletonBlockKind(item.value) && blockExists(item.value);
-                return (
-                  <button
-                    type="button"
-                    key={item.value}
-                    className="secondary-button"
-                    onClick={() => addBlock(item.value)}
-                    disabled={disabled}
-                  >
-                    <Plus size={16} /> {item.shortLabel}
-                  </button>
-                );
-              })}
-            </div>
+            {battalion && (showAll || !group?.enabled) ? (
+              <strong>{showAll ? "Усі включені підрозділи" : "Підрозділ вимкнено"}</strong>
+            ) : battalion ? (
+              <div className="battalion-add">
+                <CustomSelect<BlockKind> portal ariaLabel="Тип нового блоку" value={childKind}
+                  options={quickBlockTypesForStructure(structureType).map(({ value, label }) => ({
+                    value, label, disabled: isSingletonBlockKind(value) && blockExists(value),
+                  }))} onChange={setChildKind} />
+                <button className="bcs-data-button" type="button" onClick={() => addBlock(childKind)}
+                  disabled={isSingletonBlockKind(childKind) && blockExists(childKind)}>
+                  <Plus size={16} /> Додати блок
+                </button>
+              </div>
+            ) : <>
+              <strong>Додати блок</strong>
+              <div className="add-block-row" aria-label="Додати блок структури">
+                {quickBlockTypesForStructure(structureType).map((item) => {
+                  const disabled = isSingletonBlockKind(item.value) && blockExists(item.value);
+                  return (
+                    <button
+                      type="button"
+                      key={item.value}
+                      className="secondary-button"
+                      onClick={() => addBlock(item.value)}
+                      disabled={disabled}
+                    >
+                      <Plus size={16} /> {item.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </>}
             {tablePages.length > 1 && (
               <div className="bcs-zoom-control bcs-page-control" role="group" aria-label="Рядки таблиці БЧС">
                 <button type="button" aria-label="Попередні рядки БЧС" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>
@@ -999,7 +1139,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                 </button>
                 <select aria-label="Показати рядки БЧС" value={page} onChange={(event) => setPageIndex(Number(event.target.value))}>
                   {tablePages.map(({ offset, count }, index) => (
-                    <option key={offset} value={index}>{offset + 1}–{offset + count} із {places}</option>
+                    <option key={offset} value={index}>{offset + 1}–{offset + count} із {visiblePlaces}</option>
                   ))}
                 </select>
                 <button type="button" aria-label="Наступні рядки БЧС" disabled={page === tablePages.length - 1} onClick={() => setPageIndex(page + 1)}>
@@ -1029,7 +1169,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
             </div>
           </div>
 
-          <div className="bcs-table-scroll" key={page}>
+          <BcsRankPanel total={sheetSummary.ranks} />
+          <div className="bcs-table-scroll" key={battalion ? `${selectedUnit}-${showAll}-${page}` : page}>
             <div
               className="bcs-table-scale"
               style={{ "--bcs-table-zoom": tableZoom / 100 } as CSSProperties}
@@ -1063,7 +1204,10 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                   <th colSpan={16}>{unitName.trim() || "Підрозділ"}</th>
                 </tr>
               </thead>
-              {visiblePage?.segments.map(({ block, start, count: rowCount }) => {
+              {battalion && !tableBlocks.length && <tbody><tr><td className="battalion-placeholder" colSpan={16}>
+                {showAll ? "У ввімкнених підрозділах ще немає людей." : "Щоб показати підрозділ, позначте «Включити до БЧС». Картки людей доступні у вкладці «Дані»."}
+              </td></tr></tbody>}
+              {visiblePage?.segments.map(({ block, start, count: rowCount }, segmentIndex) => {
                 const requiredManagement = isRequiredManagementBlock(structureType, block.kind);
                 const blockOptions = BLOCK_TYPES.filter((item) => {
                   if (item.value === "unassigned") return block.kind === item.value;
@@ -1084,6 +1228,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
 
                 return (
                   <tbody key={block.id} className={`bcs-block ${blockClass}`}>
+                    {block.battalionUnit && block.battalionUnit !== visiblePage.segments[segmentIndex - 1]?.block.battalionUnit &&
+                      <tr className="bcs-sheet-unit-row battalion-band"><th colSpan={16} scope="rowgroup">{battalionNames.get(block.battalionUnit)}</th></tr>}
                     {Array.from({ length: rowCount }, (_, localIndex) => {
                       const personIndex = start + localIndex;
                       const key = personKey(block.id, personIndex);
@@ -1110,7 +1256,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                                       placeholder={blockNamePlaceholder(block.kind)}
                                     />
                                   )}
-                                  {!requiredManagement && (
+                                  {!requiredManagement && (!battalion || blocks.some((item) => item.battalionUnit === block.battalionUnit && item.id !== block.id)) && (
                                     <button
                                       type="button"
                                       className="bcs-remove-block"

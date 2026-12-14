@@ -5,10 +5,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LoaderCircle } from "lucide-react";
 import { notifyTransient } from "./notifications";
 import { captureWorkspaceSaves, createCloseController, type CloseState } from "./workspaceClose";
+import type { EditorTransferMode } from "./editorDataTransfer";
 import "./WorkspaceCloseGuard.css";
 
 interface Props {
-  transfer?: { readonly current: "import" | "export" | null };
+  transfer?: { readonly current: EditorTransferMode | null };
   onReady?: (ready: boolean) => void;
 }
 
@@ -21,7 +22,7 @@ export default function WorkspaceCloseGuard({ transfer, onReady }: Props) {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
     const appWindow = getCurrentWindow();
     const guard = createCloseController(async () => {
-      if (transfer?.current) throw new Error("Триває перенесення даних. Дочекайтеся завершення, щоб не перервати запис файлів.");
+      if (transfer?.current) throw new Error("Триває операція з даними. Дочекайтеся завершення, щоб не перервати запис файлів.");
       await captureWorkspaceSaves()();
     }, () => appWindow.destroy(), (next) => {
       // Enter the modal and commit the focused control's blur handler before

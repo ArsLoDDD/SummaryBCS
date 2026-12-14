@@ -1,0 +1,62 @@
+.battalion-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
+  padding: 10px 16px; background: #f5f8fd; border-bottom: 1px solid #d5dfed;
+  color: #253958; font: 14px/1.35 Arial, sans-serif;
+}
+.battalion-picker { display: grid; gap: 4px; min-width: 0; }
+.battalion-picker { flex: 1 1 255px; max-width: 345px; }
+.battalion-picker > span { font-size: 12px; font-weight: 600; color: #4f6382; }
+.battalion-picker .custom-select-trigger { min-height: 36px; width: 100%; font-size: 14px; }
+.battalion-check, .battalion-checklist label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.battalion-check input, .battalion-checklist input { height: 17px; width: 17px; margin: 0; accent-color: #255bc2; }
+.battalion-actions { display: flex; gap: 7px; margin-left: auto; }
+.battalion-actions [aria-pressed=true] { background: #e2edff; border-color: #7da0dc; color: #1548ad; }
+.battalion-stats { display: grid; gap: 3px; }
+.battalion-stats span, .battalion-checklist small { color: #536581; font-size: 12px; }
+.battalion-checklist { display: grid; grid-template-columns: repeat(auto-fit, minmax(275px, 1fr)); gap: 8px; }
+.battalion-checklist label { padding: 12px; border: 1px solid #d1dbeb; border-radius: 7px; }
+.battalion-checklist label:has(input:checked) { background: #eff5ff; border-color: #adc6f2; }
+.battalion-checklist small { margin-left: auto; }
+.battalion-help { margin: 0 0 16px; line-height: 1.5; }
+.battalion-placeholder { padding: 18px; color: #4b5d76; text-align: center; font-size: 14px; }
+
+.battalion-add { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.battalion-add .custom-select { width: min(295px, 40vw); }
+.battalion-add .custom-select-trigger { min-height: 36px; }
+@media (max-width: 1180px) {
+  .battalion-controls { gap: 6px 12px; padding: 8px 12px; }
+  .battalion-picker { flex-basis: 230px; }
+  .battalion-stats { flex: 1 0 auto; }
+  .battalion-actions { margin-left: 0; }
+  .bcs-document-panel:has(.battalion-controls) .bcs-toolbar { flex-direction: row; align-items: center; gap: 8px; }
+}
+
+/* The same 16-column blue band as the ordinary company and platoon heading. */
+.bcs-editor-table .bcs-sheet-unit-row.battalion-band th {
+  text-align: center;
+  background: #00b0f0;
+  color: #000;
+  font: bold 11pt "Times New Roman", serif;
+  vertical-align: middle;
+}
+.battalion-order-dialog .bcs-data-modal-content { padding: 0; }
+.battalion-order-top { display: grid; gap: 10px; padding: 16px 20px; }
+.battalion-order-top p { margin: 0; font-size: 13px; line-height: 1.45; color: #445677; }
+.battalion-order-top [role="alert"] { color: #b42318; }
+.battalion-order-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.battalion-order-list { display: grid; gap: 8px; margin: 0 20px 18px; }
+.battalion-order-item { border: 1px solid #ccdaeb; border-radius: 6px; overflow: hidden; }
+.battalion-order-row { display: flex; gap: 10px; align-items: center; padding: 6px 10px; background: #f2f6fc; }
+.battalion-order-person { padding-left: 24px; min-height: 45px; background: #fff; border-top: 1px solid #dce5f0; }
+.battalion-order-row[data-moved=true] { background: #e3efff; box-shadow: inset 3px 0 #2761ce; }
+.battalion-order-index { width: 3ch; text-align: right; font-variant-numeric: tabular-nums; }
+.battalion-order-index, .battalion-order-person em { color: #576c87; font-size: 13px; }
+.battalion-order-expand { display: flex; align-items: center; gap: 9px; flex: 1; padding: 5px 0; cursor: pointer;
+  font: 600 14px/1.4 Arial, sans-serif; text-align: left; color: #254067; border: none; background: none; }
+.battalion-order-expand svg { flex-shrink: 0; }
+.battalion-order-row span { overflow-wrap: anywhere; }
+.battalion-order-arrows { display: flex; gap: 6px; margin-left: auto; }
+.battalion-order-arrows button { display: grid; place-items: center; width: 34px; height: 32px; padding: 0;
+  background: white; color: #174b94; border: 1px solid #b7c8dd; border-radius: 5px; cursor: pointer; }
+.battalion-order-arrows button:disabled { opacity: .3; cursor: default; }
+.battalion-order-arrows button:hover:not(:disabled) { background: #e6efff; border-color: #7d9bc6; }

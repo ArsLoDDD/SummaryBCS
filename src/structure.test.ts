@@ -42,8 +42,8 @@ describe("structure helpers", () => {
     expect(peopleForExport(blocks, { "crew:0": person })[2].rank).toBe("рядовий");
   });
 
-  it("offers only company and platoon structures", () => {
-    expect(STRUCTURE_TYPES.map((item) => item.value)).toEqual(["company", "platoon"]);
+  it("offers company, platoon and battalion structures", () => {
+    expect(STRUCTURE_TYPES.map((item) => item.value)).toEqual(["company", "platoon", "battalion"]);
   });
 
   it("counts every configured place", () => {
@@ -108,6 +108,8 @@ describe("structure helpers", () => {
   });
 
   it("keeps only the surname in uppercase", () => {
+    expect(formatFullName("кОваль-ПеТРЕНКО аННА‑МАРІЯ лУК’ЯНІВНА")).toBe("КОВАЛЬ-ПЕТРЕНКО Анна‑Марія Лук’янівна");
+    expect(formatFullName("іваненко\u0085МАР'ЯН ІГОРЬОВИЧ")).toBe("ІВАНЕНКО\u0085Мар'ян Ігорьович");
     expect(formatFullName("іванов іВАН іванович")).toBe("ІВАНОВ Іван Іванович");
     expect(formatFullName("  петренко  о.п. ")).toBe("  ПЕТРЕНКО  О.П. ");
     expect(formatFullName("п’ятенко мар’яна лук'янівна")).toBe("П’ЯТЕНКО Мар’яна Лук'янівна");

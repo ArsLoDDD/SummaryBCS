@@ -1,22 +1,27 @@
 import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { Download, LoaderCircle, Upload } from "lucide-react";
+import { Download, LoaderCircle, RotateCcw, Upload } from "lucide-react";
 import { EditorDialog } from "./EditorDialog";
-import { editorDataBundleSummary, parseEditorDataBundle, parseEditorDataImport, runEditorDataBarrier, type EditorDataBundle, type EditorTransferMode } from "./editorDataTransfer";
+import CustomSelect from "./CustomSelect";
+import { STRUCTURE_TYPES, type StructureType } from "./structure";
+import { createEditorResetBundle, editorDataBundleSummary, parseEditorDataBundle, parseEditorDataImport, runEditorDataBarrier, type EditorDataBundle, type EditorTransferMode } from "./editorDataTransfer";
 import { notifyTransient } from "./notifications";
 
 const message = (cause: unknown) => cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "Не вдалося перенести дані. Початкові файли не змінено.";
 interface Props {
   disabled?: boolean;
+  showReset?: boolean;
+  unitName?: string;
   beforeTransfer: (mode: EditorTransferMode) => Promise<void>;
   afterTransfer: (mode: EditorTransferMode, changed: boolean) => Promise<void> | void;
 }
 
 /** Keep mounted outside the editor generation that the parent replaces. */
-export default function EditorDataTransferControls({ disabled = false, beforeTransfer, afterTransfer }: Props) {
+export default function EditorDataTransferControls({ disabled = false, showReset = false, unitName, beforeTransfer, afterTransfer }: Props) {
   const [busy, setBusy] = useState(false);
   const [exportConfirm, setExportConfirm] = useState(false);
+  const [resetType, setResetType] = useState<StructureType | null>(null);
   const [preview, setPreview] = useState<EditorDataBundle | null>(null);
   const operation = useRef(false);
   const native = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -49,6 +54,18 @@ export default function EditorDataTransferControls({ disabled = false, beforeTra
       setPreview(parseEditorDataImport(raw));
     });
   }
+  async function resetData() {
+    if (!resetType || !showReset) return;
+    setResetType(null);
+    await run(async () => {
+      const payload = JSON.stringify(createEditorResetBundle(resetType));
+      // Native import backs up and replaces every editor draft in one transaction.
+      await runEditorDataBarrier("reset", beforeTransfer, afterTransfer,
+        () => invoke("editor_data_import_bundle", { payload }));
+      const structure = STRUCTURE_TYPES.find((item) => item.value === resetType)?.label;
+      notifyTransient("success", `Дані скинуто. Відкрито порожню структуру «${structure}».`);
+    });
+  }
   async function importData() {
     if (!preview) return;
     const payload = JSON.stringify(preview);
@@ -62,6 +79,19 @@ export default function EditorDataTransferControls({ disabled = false, beforeTra
   return <>
     <button type="button" className="bcs-data-button" disabled={unavailable} onClick={() => setExportConfirm(true)}>{busy ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}Експортувати дані</button>
     <button type="button" className="bcs-data-button" disabled={unavailable} onClick={() => void readImport()}><Upload size={16} />Імпортувати дані</button>
+    {showReset && <button type="button" className="bcs-data-button editor-reset-button" disabled={unavailable}
+      onClick={() => setResetType("battalion")}><RotateCcw size={16} />Скинути дані</button>}
+    {showReset && resetType && <EditorDialog title="Скинути дані редактора?" className="editor-reset-dialog" destructive
+      submitLabel="Скинути й почати" submitDisabled={unavailable} onClose={() => setResetType(null)}
+      onSubmit={(event) => { event.preventDefault(); void resetData(); }}>
+      <p>Редактор очистить {unitName?.trim() ? <>дані підрозділу <strong>«{unitName.trim()}»</strong></> : "поточні дані"} та відкриє порожній БЧС на сьогодні.</p>
+      <div className="bcs-data-field"><span>Нова структура</span>
+        <CustomSelect portal ariaLabel="Нова структура" value={resetType} options={STRUCTURE_TYPES} onChange={setResetType} />
+      </div>
+      <p>Буде очищено особовий склад, підрозділи, екіпажі, позиції, плани польотів, реквізити, підписантів, виплати та чернетки БР, ПБД і ЖБД.</p>
+      <p>Програма збереже зашифровані резервні копії. Файли в архіві й довідник готових текстів залишаться.</p>
+      <p className="editor-reset-hint">Щоб самостійно повернути ці дані пізніше, спершу скористайтеся «Експортувати дані». Закрийте інші вікна редактора на цьому ПК перед скиданням.</p>
+    </EditorDialog>}
     {exportConfirm && <EditorDialog title="Експортувати всі дані редактора?" onClose={() => setExportConfirm(false)} onSubmit={(event) => { event.preventDefault(); void exportData(); }} submitLabel="Експортувати">
       <p>До файла потраплять ОС, підрозділи, позиції, екіпажі, параметри польотів, ПБД, записи ЖБД, виплати та збережені БР із шаблонами Word.</p>
       <p>JSON не зашифрований і міститиме персональні дані. Зберігайте його у захищеному місці та передавайте лише уповноваженим особам.</p>

@@ -1,5 +1,8 @@
 use crate::{
-    bcs_rules::{assignment_key, is_tvo_position, person_key, tvo_delimiters},
+    bcs_rules::{
+        assignment_key, battalion_unit, format_full_name, is_tvo_position, person_key,
+        tvo_delimiters, BATTALION_HEADERS, BATTALION_HEADING_MARKER,
+    },
     xlsx,
 };
 use serde::Deserialize;
@@ -69,6 +72,7 @@ struct Schema {
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum StructureType {
+    Battalion,
     Company,
     Platoon,
     #[serde(alias = "separate")]
@@ -125,6 +129,8 @@ fn kind_code(kind: BlockKind) -> &'static str {
 #[serde(rename_all = "camelCase")]
 pub struct StructureBlock {
     id: String,
+    battalion_unit: Option<String>,
+    battalion_strength: Option<u32>,
     kind: BlockKind,
     name: String,
     #[serde(default)]
@@ -214,8 +220,17 @@ pub struct FilledBcsRequest {
 }
 
 #[derive(Debug, Clone)]
+struct ParentUnit {
+    id: String,
+    order: usize,
+    name: &'static str,
+    strength: u32,
+}
+
+#[derive(Debug, Clone)]
 struct PreparedBlock {
     id: String,
+    parent: Option<ParentUnit>,
     kind: BlockKind,
     name: String,
     position_name: String,
@@ -418,7 +433,8 @@ fn prepare(
     if !valid_date(&report_date) {
         return Err("Дата має бути у форматі ДД.ММ.РРРР.".into());
     }
-    if authorized_strength == 0 || authorized_strength > 20_000 {
+    let is_battalion = structure_type == StructureType::Battalion;
+    if !(1..=20_000).contains(&authorized_strength) {
         return Err("Чисельність за штатом має бути від 1 до 20 000.".into());
     }
     if blocks.is_empty() {
@@ -432,8 +448,21 @@ fn prepare(
         (BlockKind::PlatoonManagement, "Управління взводу"),
         (BlockKind::Custom, "Інші"),
     ] {
-        if blocks.iter().filter(|block| block.kind == kind).count() > 1 {
-            return Err(format!("Блок «{label}» можна додати лише один раз."));
+        let mut parents = HashSet::new();
+        for block in blocks.iter().filter(|block| block.kind == kind) {
+            let scope = if is_battalion {
+                block.battalion_unit.as_deref()
+            } else {
+                None
+            };
+            if !parents.insert(scope) {
+                let limit = if is_battalion {
+                    " у межах підрозділу"
+                } else {
+                    ""
+                };
+                return Err(format!("Блок «{label}» можна додати лише один раз{limit}."));
+            }
         }
     }
     let company_management_count = blocks
@@ -468,6 +497,7 @@ fn prepare(
     }
 
     let mut ids = HashSet::new();
+    let mut parent_strengths = HashMap::new();
     let mut slots_total = 0u32;
     let mut normalized_blocks = Vec::with_capacity(blocks.len());
     for (index, block) in blocks.into_iter().enumerate() {
@@ -476,12 +506,51 @@ fn prepare(
         if !ids.insert(id.clone()) {
             return Err(format!("ID блоку «{id}» повторюється."));
         }
+        let parent = if is_battalion {
+            let unit_id = block.battalion_unit.unwrap_or_default();
+            let (order, name) = battalion_unit(&unit_id)
+                .ok_or_else(|| block_error("Виберіть основний підрозділ батальйону.".into()))?;
+            // Older drafts may have a subtotal per parent. Preserve it for
+            // round trips only. The authoritative battalion total is global.
+            let strength = block.battalion_strength.unwrap_or_default();
+            if strength > 20_000 {
+                return Err(block_error(format!(
+                    "Для «{name}» вкажіть чисельність за штатом від 0 до 20 000."
+                )));
+            }
+            if parent_strengths
+                .insert(order, strength)
+                .is_some_and(|old| old != strength)
+            {
+                return Err(block_error(format!(
+                    "Різна чисельність за штатом у блоках «{name}»."
+                )));
+            }
+            Some(ParentUnit {
+                id: unit_id,
+                order,
+                name,
+                strength,
+            })
+        } else {
+            None
+        };
         let raw_name = if block.name.trim().is_empty() {
             default_block_name(block.kind)
         } else {
             &block.name
         };
         let name = validate_text(raw_name, "Назва блоку", 200, true).map_err(block_error)?;
+        if is_battalion && name == BATTALION_HEADING_MARKER {
+            return Err(block_error(
+                "Цю назву зарезервовано для заголовка основного підрозділу.".into(),
+            ));
+        }
+        if is_battalion && name.chars().any(char::is_control) {
+            return Err(block_error(
+                "Назва внутрішнього підрозділу має бути в один рядок.".into(),
+            ));
+        }
         let position_name = validate_text(&block.position_name, "Назва позиції", 200, false)
             .map_err(block_error)?;
         if block.slots == 0 || block.slots > 2_000 {
@@ -535,6 +604,7 @@ fn prepare(
 
         normalized_blocks.push(PreparedBlock {
             id,
+            parent,
             kind: block.kind,
             section: section_for(block.kind, &name),
             name,
@@ -615,7 +685,15 @@ fn prepare(
         normalized_blocks[block_index].people.push(person);
     }
 
-    normalized_blocks.sort_by_key(|block| block_order(block.kind));
+    // Stable sort: a battalion's children are already in the user's chosen
+    // order. An ordinary roster retains its historical sorting by kind.
+    if is_battalion {
+        normalized_blocks.sort_by_key(|block| block.parent.as_ref().map(|parent| parent.order));
+    } else {
+        normalized_blocks.sort_by_key(|block| block_order(block.kind));
+    }
+    let mut previous_parent = None;
+    let mut occupied_parents = HashSet::new();
     let mut cursor = 7usize;
     for block in &mut normalized_blocks {
         if block.people.len() > block.slots {
@@ -634,12 +712,33 @@ fn prepare(
                 block.slots
             ));
         }
+        if let Some(parent) = &block.parent {
+            if previous_parent != Some(parent.order) {
+                cursor += 1; // reserve a merged A:P heading, never a person slot
+                previous_parent = Some(parent.order);
+            }
+            if block.people.iter().any(|person| !person.is_vacant()) {
+                occupied_parents.insert(parent.order);
+            }
+        }
         block.people.resize(block.slots, PersonInput::default());
         block.start_row = cursor;
         block.end_row = cursor + block.slots - 1;
         cursor = block.end_row + 1;
     }
 
+    if require_complete_people && is_battalion {
+        if let Some(parent) = normalized_blocks
+            .iter()
+            .filter_map(|block| block.parent.as_ref())
+            .find(|parent| !occupied_parents.contains(&parent.order))
+        {
+            return Err(format!(
+                "У «{}» немає людей. Заповніть або вимкніть цей підрозділ.",
+                parent.name
+            ));
+        }
+    }
     Ok(PreparedRequest {
         unit_name,
         battalion_heading: String::new(),
@@ -739,14 +838,16 @@ fn shared_formula_cell(
     column_index: usize,
     row: usize,
     formula: &str,
-    data_end: usize,
+    (start, end): (usize, usize),
     shared_id: usize,
     cached: FormulaCache<'_>,
 ) -> String {
     let column = column(column_index);
-    let node = if row == 7 {
+    let node = if start == end && start != 7 {
+        format!("<f>{}</f>", esc(formula))
+    } else if row == start {
         format!(
-            "<f t=\"shared\" si=\"{shared_id}\" ref=\"{column}7:{column}{data_end}\">{}</f>",
+            "<f t=\"shared\" si=\"{shared_id}\" ref=\"{column}{start}:{column}{end}\">{}</f>",
             esc(formula)
         )
     } else {
@@ -871,10 +972,11 @@ fn style_for(block: &PreparedBlock) -> usize {
 }
 
 fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String, String> {
-    let data_end = request
+    let (anchor, data_end, is_battalion) = request
         .blocks
-        .last()
-        .map(|block| block.end_row)
+        .first()
+        .zip(request.blocks.last())
+        .map(|(first, last)| (first.start_row, last.end_row, first.parent.is_some()))
         .ok_or_else(|| "Структура порожня.".to_string())?;
     let mut merges = vec!["A1:O2".to_string(), "A6:P6".to_string()];
     let mut sheet = String::from(
@@ -887,7 +989,7 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             index + 1
         ));
     }
-    sheet.push_str(&format!("<col min=\"17\" max=\"{}\" width=\"0\" hidden=\"1\" customWidth=\"1\"/></cols><sheetData><row r=\"1\" ht=\"18\" customHeight=\"1\">", (16 + RANKS.len()).max(23)));
+    sheet.push_str(&format!("<col min=\"17\" max=\"{}\" width=\"0\" hidden=\"1\" customWidth=\"1\"/></cols><sheetData><row r=\"1\" ht=\"18\" customHeight=\"1\">", (16 + RANKS.len()).max(23 + BATTALION_HEADERS.len())));
     sheet.push_str(&text_cell(
         0,
         1,
@@ -917,6 +1019,11 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
         merges.push(format!("{}4:{}5", column(index), column(index)));
     }
     sheet.push_str(&text_cell(19, 4, "__BCS_KIND_V1", 0));
+    if is_battalion {
+        for (offset, marker) in BATTALION_HEADERS.iter().enumerate() {
+            sheet.push_str(&text_cell(23 + offset, 4, marker, 0));
+        }
+    }
     sheet.push_str("</row><row r=\"5\" ht=\"30\" customHeight=\"1\">");
     for index in 0..schema.headers.len() {
         sheet.push_str(&text_cell(index, 5, "", 3));
@@ -929,135 +1036,186 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
 
     let mut crew_validation_cells = Vec::new();
     let mut seen_crew_people = HashSet::new();
-    let unique_formula = "IF(AND($T7=\"crew\",$W7<>\"\"),IF(COUNTIFS($T$7:$T7,\"crew\",$W$7:$W7,\"=\"&SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($W7,\"~\",\"~~\"),\"*\",\"~*\"),\"?\",\"~?\"))=1,1,0),0)";
-    let (normalized_position_formula, acting_token_formula) = temporary_acting_formulas(7);
-    let acting_formula =
-        format!("IF($T7=\"temporaryActing\",1,IF($T7=\"temporary\",{acting_token_formula},0))");
-    let canonical_name_formula = format!("TRIM({})", whitespace_formula("$M7"));
-    for block in &request.blocks {
-        let style = style_for(block);
-        if block.slots > 1 {
-            for index in 0..10 {
-                merges.push(format!(
-                    "{}{}:{}{}",
-                    column(index),
-                    block.start_row,
-                    column(index),
-                    block.end_row
-                ));
-            }
-        }
-        if block.kind == BlockKind::Crew {
-            crew_validation_cells.push(block.start_row);
-        }
-        for (offset, person) in block.people.iter().enumerate() {
-            let row = block.start_row + offset;
-            sheet.push_str(&format!("<row r=\"{row}\" ht=\"40\" customHeight=\"1\">"));
-            if offset == 0 {
-                sheet.push_str(&text_cell(0, row, &block.section, style));
-                let crew_name = block.name.to_uppercase();
-                sheet.push_str(&text_cell(
-                    1,
-                    row,
-                    &block.position_name.to_uppercase(),
-                    style,
-                ));
-                sheet.push_str(&text_cell(2, row, &block.bro.to_uppercase(), style));
-                sheet.push_str(&text_cell(3, row, &block.work_sector.to_uppercase(), style));
-                sheet.push_str(&text_cell(
-                    4,
-                    row,
-                    if block.kind == BlockKind::Crew {
-                        &crew_name
-                    } else {
-                        ""
-                    },
-                    style,
-                ));
-                if block.kind == BlockKind::Crew {
-                    sheet.push_str(&number_cell(5, row, block.crew_actual as i64, style));
-                } else {
-                    sheet.push_str(&text_cell(5, row, "", style));
-                }
-                sheet.push_str(&number_cell(6, row, block.slots as i64, style));
-                sheet.push_str(&text_cell(7, row, &block.status, style));
-                sheet.push_str(&text_cell(8, row, &block.uav_name, style));
-                sheet.push_str(&text_cell(9, row, &block.uav_type, style));
-            } else {
-                // Keep a styled cell in every merged row. Excel, Numbers and
-                // LibreOffice then render the vertical and bottom borders of
-                // A:J consistently instead of relying on merged-cell inference.
-                for column_index in 0..10 {
-                    sheet.push_str(&text_cell(column_index, row, "", style));
-                }
-            }
-            sheet.push_str(&text_cell(10, row, &person.position, style));
-            sheet.push_str(&text_cell(11, row, &person.rank, style));
-            sheet.push_str(&text_cell(
-                12,
-                row,
-                &format_full_name(&person.full_name),
-                style,
-            ));
-            sheet.push_str(&text_cell(13, row, &person.duties, style));
-            sheet.push_str(&text_cell(14, row, &person.location, style));
-            sheet.push_str(&text_cell(15, row, &person.note, style));
-            // Q is hidden and repeats the section on every personnel row so formulas
-            // stay correct while A:J visually match the merged reference layout.
-            sheet.push_str(&text_cell(16, row, &block.section, 0));
-            // R marks the first occurrence of every person in a crew. This
-            // keeps the visible summary formula simple and compatible with
-            // desktop Excel while still preventing duplicate P.I.B. counts.
-            let unique_crew_person = block.kind == BlockKind::Crew
-                && !person.full_name.is_empty()
-                && seen_crew_people.insert(person_key(&person.full_name));
-            sheet.push_str(&shared_formula_cell(
-                17,
-                row,
-                unique_formula,
-                data_end,
-                0,
-                FormulaCache::Number(i64::from(unique_crew_person)),
-            ));
-            // S is a stable crew-header marker. It is 1 exactly once per crew,
-            // so exported crew totals never depend on merged visible cells.
-            sheet.push_str(&number_cell(
-                18,
-                row,
-                i64::from(block.kind == BlockKind::Crew && offset == 0),
-                0,
-            ));
-            // Semantic category is independent of its editable display name.
-            sheet.push_str(&text_cell(19, row, kind_code(block.kind), 0));
-            let acting = block.kind == BlockKind::TemporaryActing
-                || (block.kind == BlockKind::Temporary && is_tvo_position(&person.position));
-            sheet.push_str(&shared_formula_cell(
-                20,
-                row,
-                &acting_formula,
-                data_end,
-                1,
-                FormulaCache::Number(i64::from(acting)),
-            ));
-            // Shared formulas keep large workbooks small; splitting text
-            // normalization keeps each formula below Excel's nesting limit.
-            sheet.push_str(&shared_formula_cell(
-                21,
-                row,
-                &normalized_position_formula,
-                data_end,
-                2,
-                FormulaCache::Text(&normalize_tvo_spaces(&person.position)),
-            ));
-            sheet.push_str(&shared_formula_cell(
-                22,
-                row,
-                &canonical_name_formula,
-                data_end,
-                3,
-                FormulaCache::Text(&person_key(&person.full_name)),
-            ));
+    // Excel shared formulas must never cross a heading row. Assign each
+    // contiguous personnel range its own group of four formula IDs.
+    let mut personnel_ranges = Vec::new();
+    for (index, group) in request
+        .blocks
+        .chunk_by(|left, right| {
+            left.parent.as_ref().map(|parent| parent.order)
+                == right.parent.as_ref().map(|parent| parent.order)
+        })
+        .enumerate()
+    {
+        let Some((first, last)) = group.first().zip(group.last()) else {
+            continue;
+        };
+        let start = first.start_row;
+        let range = (start, last.end_row);
+        personnel_ranges.push(range);
+        if let Some(parent) = &first.parent {
+            let row = start - 1;
+            // Use the existing blue, centred unit style. Q:W stay blank so
+            // every summary formula ignores this row, including after edits.
+            merges.push(format!("A{row}:P{row}"));
+            sheet.push_str(&format!("<row r=\"{row}\" ht=\"20\" customHeight=\"1\">"));
+            sheet.push_str(&text_cell(0, row, parent.name, 6));
+            sheet.push_str(&text_cell(15, row, "", 6));
+            sheet.push_str(&text_cell(23, row, &parent.id, 0));
+            sheet.push_str(&number_cell(24, row, i64::from(parent.strength), 0));
+            sheet.push_str(&text_cell(25, row, BATTALION_HEADING_MARKER, 0));
             sheet.push_str("</row>");
+        }
+        let formula_id = index * 4;
+        let unique_formula = format!(
+            r#"IF(AND($T{start}="crew",$W{start}<>""),IF(COUNTIFS($T$7:$T{start},"crew",$W$7:$W{start},"="&SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($W{start},"~","~~"),"*","~*"),"?","~?"))=1,1,0),0)"#
+        );
+        let (normalized_position_formula, acting_token_formula) = temporary_acting_formulas(start);
+        let acting_formula = format!(
+            r#"IF($T{start}="temporaryActing",1,IF($T{start}="temporary",{acting_token_formula},0))"#
+        );
+        let canonical_name_formula = format!("TRIM({})", whitespace_formula(&format!("$M{start}")));
+        for block in group {
+            let style = style_for(block);
+            if block.slots > 1 {
+                for index in 0..10 {
+                    merges.push(format!(
+                        "{}{}:{}{}",
+                        column(index),
+                        block.start_row,
+                        column(index),
+                        block.end_row
+                    ));
+                }
+            }
+            if block.kind == BlockKind::Crew {
+                crew_validation_cells.push(block.start_row);
+            }
+            let row_height = if is_battalion {
+                let lines = block.section.chars().count().div_ceil(12);
+                (lines * 18).div_ceil(block.slots).clamp(40, 409)
+            } else {
+                40
+            };
+            for (offset, person) in block.people.iter().enumerate() {
+                let row = block.start_row + offset;
+                sheet.push_str(&format!(
+                    "<row r=\"{row}\" ht=\"{row_height}\" customHeight=\"1\">"
+                ));
+                if offset == 0 {
+                    sheet.push_str(&text_cell(0, row, &block.section, style));
+                    let crew_name = block.name.to_uppercase();
+                    sheet.push_str(&text_cell(
+                        1,
+                        row,
+                        &block.position_name.to_uppercase(),
+                        style,
+                    ));
+                    sheet.push_str(&text_cell(2, row, &block.bro.to_uppercase(), style));
+                    sheet.push_str(&text_cell(3, row, &block.work_sector.to_uppercase(), style));
+                    sheet.push_str(&text_cell(
+                        4,
+                        row,
+                        if block.kind == BlockKind::Crew {
+                            &crew_name
+                        } else {
+                            ""
+                        },
+                        style,
+                    ));
+                    if block.kind == BlockKind::Crew {
+                        sheet.push_str(&number_cell(5, row, block.crew_actual as i64, style));
+                    } else {
+                        sheet.push_str(&text_cell(5, row, "", style));
+                    }
+                    sheet.push_str(&number_cell(6, row, block.slots as i64, style));
+                    sheet.push_str(&text_cell(7, row, &block.status, style));
+                    sheet.push_str(&text_cell(8, row, &block.uav_name, style));
+                    sheet.push_str(&text_cell(9, row, &block.uav_type, style));
+                } else {
+                    // Keep a styled cell in every merged row. Excel, Numbers and
+                    // LibreOffice then render the vertical and bottom borders of
+                    // A:J consistently instead of relying on merged-cell inference.
+                    for column_index in 0..10 {
+                        sheet.push_str(&text_cell(column_index, row, "", style));
+                    }
+                }
+                sheet.push_str(&text_cell(10, row, &person.position, style));
+                sheet.push_str(&text_cell(11, row, &person.rank, style));
+                sheet.push_str(&text_cell(
+                    12,
+                    row,
+                    &format_full_name(&person.full_name),
+                    style,
+                ));
+                sheet.push_str(&text_cell(13, row, &person.duties, style));
+                sheet.push_str(&text_cell(14, row, &person.location, style));
+                sheet.push_str(&text_cell(15, row, &person.note, style));
+                // Q is hidden and repeats the section on every personnel row so formulas
+                // stay correct while A:J visually match the merged reference layout.
+                sheet.push_str(&text_cell(16, row, &block.section, 0));
+                // R marks the first occurrence of every person in a crew. This
+                // keeps the visible summary formula simple and compatible with
+                // desktop Excel while still preventing duplicate P.I.B. counts.
+                let unique_crew_person = block.kind == BlockKind::Crew
+                    && !person.full_name.is_empty()
+                    && seen_crew_people.insert(person_key(&person.full_name));
+                sheet.push_str(&shared_formula_cell(
+                    17,
+                    row,
+                    &unique_formula,
+                    range,
+                    formula_id,
+                    FormulaCache::Number(i64::from(unique_crew_person)),
+                ));
+                // S is a stable crew-header marker. It is 1 exactly once per crew,
+                // so exported crew totals never depend on merged visible cells.
+                sheet.push_str(&number_cell(
+                    18,
+                    row,
+                    i64::from(block.kind == BlockKind::Crew && offset == 0),
+                    0,
+                ));
+                // Semantic category is independent of its editable display name.
+                sheet.push_str(&text_cell(19, row, kind_code(block.kind), 0));
+                let acting = block.kind == BlockKind::TemporaryActing
+                    || (block.kind == BlockKind::Temporary && is_tvo_position(&person.position));
+                sheet.push_str(&shared_formula_cell(
+                    20,
+                    row,
+                    &acting_formula,
+                    range,
+                    formula_id + 1,
+                    FormulaCache::Number(i64::from(acting)),
+                ));
+                // Shared formulas keep large workbooks small; splitting text
+                // normalization keeps each formula below Excel's nesting limit.
+                sheet.push_str(&shared_formula_cell(
+                    21,
+                    row,
+                    &normalized_position_formula,
+                    range,
+                    formula_id + 2,
+                    FormulaCache::Text(&normalize_tvo_spaces(&person.position)),
+                ));
+                sheet.push_str(&shared_formula_cell(
+                    22,
+                    row,
+                    &canonical_name_formula,
+                    range,
+                    formula_id + 3,
+                    FormulaCache::Text(&person_key(&person.full_name)),
+                ));
+                if let Some(parent) = &block.parent {
+                    sheet.push_str(&text_cell(23, row, &parent.id, 0));
+                    sheet.push_str(&number_cell(24, row, i64::from(parent.strength), 0));
+                    sheet.push_str(&text_cell(25, row, &block.name, 0));
+                }
+                sheet.push_str("</row>");
+                // Avoid materializing a very large worksheet before the writer
+                // applies its XML size limit. The destination is still untouched.
+                xlsx::validate_export_sheet_size(&sheet)?;
+            }
         }
     }
 
@@ -1073,10 +1231,17 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             .collect::<String>()
     ));
 
-    let format_range = format!("A7:P{data_end}");
-    let lookup = "IFERROR(LOOKUP(2,1/($H$7:$H7&lt;&gt;&quot;&quot;),$H$7:$H7),&quot;&quot;)";
+    let rows_for = |left: &str, right: &str| {
+        personnel_ranges
+            .iter()
+            .map(|(first, last)| format!("{left}{first}:{right}{last}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let format_range = rows_for("A", "P");
+    let lookup = format!("IFERROR(LOOKUP(2,1/($H${anchor}:$H{anchor}&lt;&gt;&quot;&quot;),$H${anchor}:$H{anchor}),&quot;&quot;)");
     sheet.push_str(&format!(
-        "<conditionalFormatting sqref=\"{format_range}\"><cfRule type=\"expression\" dxfId=\"8\" priority=\"1\"><formula>AND($T7=&quot;crew&quot;,{lookup}=&quot;Працюючий&quot;)</formula></cfRule><cfRule type=\"expression\" dxfId=\"4\" priority=\"2\"><formula>AND($T7=&quot;crew&quot;,{lookup}=&quot;Формується&quot;)</formula></cfRule><cfRule type=\"expression\" dxfId=\"9\" priority=\"3\"><formula>AND($T7=&quot;crew&quot;,{lookup}=&quot;Не активний&quot;)</formula></cfRule></conditionalFormatting>"
+        "<conditionalFormatting sqref=\"{format_range}\"><cfRule type=\"expression\" dxfId=\"8\" priority=\"1\"><formula>AND($T{anchor}=&quot;crew&quot;,{lookup}=&quot;Працюючий&quot;)</formula></cfRule><cfRule type=\"expression\" dxfId=\"4\" priority=\"2\"><formula>AND($T{anchor}=&quot;crew&quot;,{lookup}=&quot;Формується&quot;)</formula></cfRule><cfRule type=\"expression\" dxfId=\"9\" priority=\"3\"><formula>AND($T{anchor}=&quot;crew&quot;,{lookup}=&quot;Не активний&quot;)</formula></cfRule></conditionalFormatting>"
     ));
 
     let h_cells = crew_validation_cells
@@ -1103,12 +1268,12 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
         )?);
     }
     validations.push(data_validation(
-        &format!("L7:L{data_end}"),
+        &rows_for("L", "L"),
         &format!("$Q$3:${}$3", column(16 + RANKS.len() - 1)),
         "Оберіть військове звання зі списку.",
     ));
     validations.push(inline_data_validation(
-        &format!("O7:O{data_end}"),
+        &rows_for("O", "O"),
         schema.locations.iter().map(String::as_str),
         "Оберіть місце зі списку.",
     )?);
@@ -1183,25 +1348,6 @@ fn formula_text(value: &str) -> String {
     value.replace('"', "\"\"")
 }
 
-fn capitalize_name_part(value: &str) -> String {
-    let mut result = String::with_capacity(value.len());
-    let mut capitalize_next = true;
-    for character in value.chars() {
-        if character.is_alphabetic() {
-            if capitalize_next {
-                result.extend(character.to_uppercase());
-            } else {
-                result.extend(character.to_lowercase());
-            }
-            capitalize_next = false;
-        } else {
-            result.push(character);
-            capitalize_next = matches!(character, '-' | '.');
-        }
-    }
-    result
-}
-
 fn capitalize_first_letter(value: &str) -> String {
     let mut result = String::with_capacity(value.len());
     let mut capitalized = false;
@@ -1214,22 +1360,6 @@ fn capitalize_first_letter(value: &str) -> String {
         }
     }
     result
-}
-
-fn format_full_name(value: &str) -> String {
-    value
-        .split(is_space)
-        .filter(|part| !part.is_empty())
-        .enumerate()
-        .map(|(index, part)| {
-            if index == 0 {
-                part.to_uppercase()
-            } else {
-                capitalize_name_part(part)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn is_external_kind(kind: BlockKind) -> bool {
@@ -1524,6 +1654,18 @@ fn write_summary(
         inactive_formula,
         inactive_crews,
     ));
+    // Cached totals need only a single pass even for many distinct sections.
+    let mut present_by_section = HashMap::new();
+    for (block, person) in &all_people {
+        if block.kind != BlockKind::Crew
+            && !is_external_kind(block.kind)
+            && !ABSENT_LOCATIONS.contains(&person.location.as_str())
+        {
+            *present_by_section
+                .entry(block.section.as_str())
+                .or_insert(0i64) += 1;
+        }
+    }
     let mut seen_sections = HashSet::new();
     for block in &request.blocks {
         if block.kind == BlockKind::Crew
@@ -1546,15 +1688,10 @@ fn write_summary(
                 ],
                 true,
             ),
-            all_people
-                .iter()
-                .filter(|(candidate, person)| {
-                    candidate.kind != BlockKind::Crew
-                        && !is_external_kind(candidate.kind)
-                        && candidate.section == block.section
-                        && !ABSENT_LOCATIONS.contains(&person.location.as_str())
-                })
-                .count() as i64,
+            present_by_section
+                .get(block.section.as_str())
+                .copied()
+                .unwrap_or(0),
         ));
     }
 
@@ -1642,6 +1779,8 @@ mod tests {
         vec![
             StructureBlock {
                 id: "management".into(),
+                battalion_unit: None,
+                battalion_strength: None,
                 kind: BlockKind::CompanyManagement,
                 name: "Управління".into(),
                 position_name: String::new(),
@@ -1655,6 +1794,8 @@ mod tests {
             },
             StructureBlock {
                 id: "crew-1".into(),
+                battalion_unit: None,
+                battalion_strength: None,
                 kind: BlockKind::Crew,
                 name: "екіпаж альфа".into(),
                 position_name: "позиція альфа".into(),
@@ -1913,6 +2054,8 @@ mod tests {
         positioned_blocks[0].uav_name = "Зайві дані БпАК".into();
         positioned_blocks.push(StructureBlock {
             id: "department".into(),
+            battalion_unit: None,
+            battalion_strength: None,
             kind: BlockKind::Department,
             name: "Відділення".into(),
             position_name: "позиція відділення".into(),
@@ -2065,6 +2208,8 @@ mod tests {
         let mut other_blocks = blocks();
         other_blocks.push(StructureBlock {
             id: "other".into(),
+            battalion_unit: None,
+            battalion_strength: None,
             kind: BlockKind::Custom,
             name: "інші підрозділи".into(),
             position_name: String::new(),
@@ -2118,6 +2263,8 @@ mod tests {
             .unwrap_or_else(|| directory.path().join("crew-parity.xlsx"));
         let mut parity_blocks = vec![StructureBlock {
             id: "management".into(),
+            battalion_unit: None,
+            battalion_strength: None,
             kind: BlockKind::CompanyManagement,
             name: "Управління роти".into(),
             position_name: String::new(),
@@ -2132,6 +2279,8 @@ mod tests {
         for index in 0..7 {
             parity_blocks.push(StructureBlock {
                 id: format!("crew-{index}"),
+                battalion_unit: None,
+                battalion_strength: None,
                 kind: BlockKind::Crew,
                 name: format!("Екіпаж {}", index + 1),
                 position_name: String::new(),
@@ -2297,6 +2446,8 @@ mod tests {
         let mut source_blocks = blocks();
         source_blocks.push(StructureBlock {
             id: "temporary".into(),
+            battalion_unit: None,
+            battalion_strength: None,
             kind: BlockKind::Temporary,
             name: "Тимчасово прибулі".into(),
             position_name: String::new(),
@@ -2310,6 +2461,8 @@ mod tests {
         });
         source_blocks.push(StructureBlock {
             id: "temporary-acting".into(),
+            battalion_unit: None,
+            battalion_strength: None,
             kind: BlockKind::TemporaryActing,
             name: "Тимчасові з ТВО".into(),
             position_name: String::new(),

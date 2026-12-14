@@ -13,6 +13,7 @@ import type { BcsDataTab } from "./BcsDataPanel";
 import type { SharedEditorBridge } from "./editorShared";
 import type { PbdWorkspaceState } from "./pbdModel";
 import EditorDataTransferControls from "./EditorDataTransferControls";
+import type { EditorTransferMode } from "./editorDataTransfer";
 import { captureWorkspaceSaves, flushWorkspaceSaves } from "./workspaceClose";
 import "./documentWorkspace.css";
 
@@ -29,20 +30,31 @@ export default function EditorApp() {
   function openSettings() { setDataTab("settings"); setTab("data"); }
   const [source, setSource] = useState<SharedEditorBridge | null>(null);
   const [pbdSource, setPbdSource] = useState<PbdWorkspaceState | null>(null);
-  const [transfer, setTransfer] = useState<"export" | "import" | null>(null);
+  const [transfer, setTransfer] = useState<EditorTransferMode | null>(null);
   const [workspacesMounted, setWorkspacesMounted] = useState(true);
   const [epoch, setEpoch] = useState(0);
   const [transferProtectionReady, setTransferProtectionReady] = useState(() => typeof window === "undefined" || !("__TAURI_INTERNALS__" in window));
-  const transferRef = useRef<"export" | "import" | null>(null);
+  const transferRef = useRef<EditorTransferMode | null>(null);
   const detachedRef = useRef(false);
-  const afterTransfer = useCallback(() => {
+  const afterTransfer = useCallback((mode: EditorTransferMode, changed: boolean) => {
     if (detachedRef.current) {
-      flushSync(() => { setSource(null); setPbdSource(null); setEpoch((value) => value + 1); setWorkspacesMounted(true); setTransfer(null); });
+      flushSync(() => {
+        if (changed) {
+          setJournalReference(undefined);
+          setReportLink(null);
+          if (mode === "reset") { setDataTab("people"); setTab("bcs"); }
+        }
+        setSource(null);
+        setPbdSource(null);
+        setEpoch((value) => value + 1);
+        setWorkspacesMounted(true);
+        setTransfer(null);
+      });
       detachedRef.current = false;
     } else flushSync(() => setTransfer(null));
     transferRef.current = null;
   }, []);
-  const beforeTransfer = useCallback(async (mode: "export" | "import") => {
+  const beforeTransfer = useCallback(async (mode: EditorTransferMode) => {
     if (transferRef.current) throw new Error("Операція з даними вже виконується.");
     transferRef.current = mode;
     flushSync(() => setTransfer(mode));
@@ -56,7 +68,7 @@ export default function EditorApp() {
       // finish any saves that arrived while the first flush was running.
       await drain();
     } catch (failure) {
-      afterTransfer();
+      afterTransfer(mode, false);
       throw failure;
     }
   }, [afterTransfer]);
@@ -75,7 +87,11 @@ export default function EditorApp() {
       </nav>
       <header className="editor-data-transfer-header" hidden={tab !== "data"}>
         <h2>Дані</h2>
-        <div className="editor-data-transfer-actions"><EditorDataTransferControls disabled={!source?.ready || Boolean(source?.busy) || Boolean(transfer) || !transferProtectionReady} beforeTransfer={beforeTransfer} afterTransfer={afterTransfer} /></div>
+        <div className="editor-data-transfer-actions">
+          <EditorDataTransferControls disabled={!source?.ready || Boolean(source?.busy) || Boolean(transfer) || !transferProtectionReady}
+            showReset={tab === "data" && dataTab === "settings"} unitName={source?.unitName}
+            beforeTransfer={beforeTransfer} afterTransfer={afterTransfer} />
+        </div>
       </header>
       {workspacesMounted && <BrTextCatalogProvider key={epoch}><div className="editor-workspaces" {...(transfer ? { inert: "" } : {})}>
       <div className="editor-document-body" role="tabpanel" hidden={tab !== "bcs" && tab !== "data"}>
@@ -98,7 +114,7 @@ export default function EditorApp() {
         <PaymentsWorkspace source={source} pbdSource={pbdSource} active={tab === "payments"} onOpenData={() => setTab("data")} />
       </div>
       </div></BrTextCatalogProvider>}
-      {transfer && <div className="bcs-working-overlay" role="status"><LoaderCircle className="spin" size={24} /><span>{transfer === "import" ? "Імпорт даних…" : "Експорт даних…"}</span></div>}
+      {transfer && <div className="bcs-working-overlay" role="status"><LoaderCircle className="spin" size={24} /><span>{transfer === "reset" ? "Скидання даних…" : transfer === "import" ? "Імпорт даних…" : "Експорт даних…"}</span></div>}
     </div>
   );
 }

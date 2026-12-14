@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { restoreWorkspaceDraft } from "./bcsWorkspaceDraft";
 import { paymentBcsFingerprint, restoredPaymentBcsBinding, paymentBcsLiveSource } from "./paymentBcsLive";
 import { buildBcsSheetSummary } from "./bcsSummary";
-import { createBlock, emptyPerson, missingRequiredPersonFields, peopleForExport, totalSlots, type BlockKind } from "./structure";
+import { createBlock, emptyPerson, missingRequiredPersonFields, peopleForExport, totalSlots, validateWorkspace, type BlockKind } from "./structure";
 
 const referencePath = process.env.BCSEDITOR_IMPORT_JSON_OUTPUT;
 
@@ -22,6 +22,32 @@ function legacyDraft() {
 }
 
 describe("BCS imported and saved workspace restoration", () => {
+  it("preserves the independent battalion total and distinguishes legacy per-unit sums", () => {
+    const base = legacyDraft();
+    const block = { ...base.blocks[0], battalionUnit: "company1", battalionStrength: 3 };
+    const old = { ...base, structureType: "battalion", authorizedStrength: 3, blocks: [block] };
+    const legacy = restoreWorkspaceDraft(old)!.draft;
+    expect(legacy.authorizedStrength).toBe(3);
+    expect(legacy).not.toHaveProperty("battalionTotal");
+    for (const authorizedStrength of [0, 1, 610, 20_000]) {
+      const next = restoreWorkspaceDraft({ ...old, battalionTotal: true, authorizedStrength })!;
+      const reopened = restoreWorkspaceDraft(JSON.parse(JSON.stringify(next.draft)))!;
+      expect(reopened.draft.battalionTotal).toBe(true);
+      expect(reopened.draft.authorizedStrength).toBe(authorizedStrength);
+      expect(reopened.data.blocks.find((b) => b.id === block.id)?.battalionStrength).toBe(3);
+      const message = validateWorkspace(base.unitName, base.reportDate, "battalion", authorizedStrength, [block]);
+      if (authorizedStrength === 0) expect(message).toContain("1 до 20 000");
+      else expect(message).toBe("");
+    }
+    for (const authorizedStrength of [-1, 1.25, 20_001]) {
+      expect(restoreWorkspaceDraft({ ...old, battalionTotal: true, authorizedStrength })).toBeNull();
+      expect(validateWorkspace(base.unitName, base.reportDate, "battalion", authorizedStrength, [block])).toContain("1 до 20 000");
+    }
+    for (const battalionTotal of [null, 1, "true"]) {
+      expect(restoreWorkspaceDraft({ ...old, battalionTotal })).toBeNull();
+    }
+    expect(restoreWorkspaceDraft({ ...base, battalionTotal: true })).toBeNull();
+  });
   it("stops oversized drafts before expanding slots or allocating the worksheet", () => {
     const draft = legacyDraft();
     const blocks = (count: number, slots: number) => Array.from({ length: count }, (_, i) =>

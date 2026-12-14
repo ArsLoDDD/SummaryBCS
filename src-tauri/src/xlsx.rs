@@ -362,10 +362,10 @@ pub fn write_bcs_workbook(
     theme: &str,
 ) -> Result<(), String> {
     validate_export_sheet_size(bcs_sheet_xml)?;
-    let file = File::create(path).map_err(|_| "Не вдалося створити Excel-файл.".to_string())?;
-    let mut archive = ZipWriter::new(file);
-    let options = SimpleFileOptions::default();
-    let files = [
+    publish_bcs_xlsx(path, |file| {
+        let mut archive = ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+        let files = [
         (
             "[Content_Types].xml",
             "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/><Override PartName=\"/xl/theme/theme1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/></Types>",
@@ -387,22 +387,74 @@ pub fn write_bcs_workbook(
         ("xl/worksheets/sheet1.xml", bcs_sheet_xml),
     ];
 
-    for (name, content) in files {
+        for (name, content) in files {
+            archive
+                .start_file(name, options)
+                .map_err(|_| "Не вдалося сформувати Excel-файл.".to_string())?;
+            archive
+                .write_all(content.as_bytes())
+                .map_err(|_| "Не вдалося записати Excel-файл.".to_string())?;
+        }
         archive
-            .start_file(name, options)
-            .map_err(|_| "Не вдалося сформувати Excel-файл.".to_string())?;
-        archive
-            .write_all(content.as_bytes())
-            .map_err(|_| "Не вдалося записати Excel-файл.".to_string())?;
+            .finish()
+            .map_err(|_| "Не вдалося завершити Excel-файл.".to_string())?;
+        Ok(())
+    })
+}
+
+// Save beside the destination so only a complete ZIP can replace a prior workbook.
+// A dropped temporary file is cleaned up on write, sync or replacement failure.
+fn publish_bcs_xlsx(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> Result<(), String>,
+) -> Result<(), String> {
+    if let Ok(metadata) = path.symlink_metadata() {
+        if !metadata.is_file() || metadata.permissions().readonly() {
+            return Err("Виберіть звичайний файл Excel з дозволом на запис.".into());
+        }
     }
-    archive
-        .finish()
-        .map_err(|_| "Не вдалося завершити Excel-файл.".to_string())?;
+    let folder = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::Builder::new()
+        .prefix(".bcs-")
+        .tempfile_in(folder)
+        .map_err(|_| {
+            "Не вдалося створити тимчасовий XLSX. Перевірте вільне місце та доступ до папки."
+                .to_string()
+        })?;
+    write(temp.as_file_mut())?;
+    temp.as_file_mut().sync_all().map_err(|_| {
+        "Не вдалося завершити запис XLSX на диск. Перевірте вільне місце.".to_string()
+    })?;
+    temp.persist(path).map_err(|_| {
+        "Не вдалося зберегти XLSX. Закрийте файл у Excel або виберіть іншу назву чи папку."
+            .to_string()
+    })?;
     Ok(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_export_cannot_truncate_a_previous_workbook() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Повторне збереження.xlsx");
+        std::fs::write(&path, b"original workbook").unwrap();
+        let result = publish_bcs_xlsx(&path, |file| {
+            file.write_all(b"partial ZIP").unwrap();
+            Err("disk full".into())
+        });
+        assert_eq!(result, Err("disk full".into()));
+        assert_eq!(std::fs::read(&path).unwrap(), b"original workbook");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        write_bcs_workbook(&path, "<worksheet/>", "<styles/>", "<theme/>").unwrap();
+        let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        assert!(archive.by_name("xl/worksheets/sheet1.xml").is_ok());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn parses_columns_beyond_z_and_rejects_missing_letters_without_panicking() {

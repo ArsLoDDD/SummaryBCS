@@ -2,8 +2,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import BcsDataPanel, { BcsExportTextField, BcsPositionFields, filterPersonnel, personnelPage, type BcsDataTab } from "./BcsDataPanel";
-import { editorPersonnelRows, normalizeEditorData, type BcsEditorData, type BcsPosition } from "./bcsEditorData";
-import { createBlock, emptyPerson, LOCATIONS } from "./structure";
+import { editorPersonnelRows, normalizeEditorData, removeEditorBlock, updateEditorBlock, type BcsEditorData, type BcsPosition } from "./bcsEditorData";
+import { createBattalionChild, createBlock, emptyPerson, LOCATIONS } from "./structure";
+import { assignmentChoices } from "./BlockRoster";
 
 function render(value: BcsPosition) {
   return renderToStaticMarkup(createElement(BcsPositionFields, { value, onChange: () => undefined }));
@@ -47,6 +48,64 @@ it("warns when the export limit is exceeded without cutting saved or pasted text
   expect(long).toContain("251");
   expect(long).toContain("250");
   expect(long).toContain(atLimit + "А");
+});
+
+describe("battalion directory", () => {
+  const staff = { ...createBattalionChild("staff"), id: "office", battalionStrength: 12 };
+  const child = { ...createBattalionChild("staff", "independent", staff), id: "forms", name: "Канцелярія" };
+  const other = { ...createBattalionChild("company1"), id: "other", name: child.name, battalionStrength: 5, battalionDisabled: true };
+  const data = normalizeEditorData([staff, child, other], {
+    "forms:0": { ...emptyPerson("forms"), fullName: "Перша особа", rank: "солдат", location: LOCATIONS[0] },
+    "other:0": { ...emptyPerson("other"), fullName: "Друга особа" },
+  });
+
+  function panel(activeTab: BcsDataTab, battalionUnit: string) {
+    return renderToStaticMarkup(<BcsDataPanel data={data} activeTab={activeTab} structureType="battalion" commanderByBlock={{}}
+      battalionUnit={battalionUnit} battalionControls={<em>Основні підрозділи</em>}
+      summary={{ main: [], functional: [], locations: [] }} onCommanderChange={() => undefined}
+      onChange={() => undefined} onError={() => undefined} onAddBlock={() => undefined} />);
+  }
+
+  it("lists only the selected parent's children and protects the last child even if disabled", () => {
+    const first = panel("blocks", "staff");
+    expect(first).toContain("<em>Основні підрозділи</em>");
+    expect(first).toContain('title="Окремий підрозділ"');
+    expect(first.match(/class="bcs-data-row-actions"/g)).toHaveLength(2);
+    expect(first).not.toContain("Єдиний внутрішній підрозділ");
+    const last = panel("blocks", "company1");
+    expect(last.match(/class="bcs-data-row-actions"/g)).toHaveLength(1);
+    expect(last).toContain('disabled="" title="В основному підрозділі має залишитися хоча б один внутрішній підрозділ."');
+    expect(last).toContain("Поза БЧС");
+    expect(last).toContain('aria-label="Редагувати Канцелярія"');
+    expect(() => removeEditorBlock(data, other.id)).toThrow(/Останній/);
+    expect(() => updateEditorBlock(data, other.id, { battalionUnit: "staff" })).toThrow(/залишитися/);
+  });
+
+  it("searches and distinguishes same-named children across parents without hiding disabled personnel", () => {
+    const markup = panel("people", "staff");
+    expect(markup).not.toContain("<em>Основні підрозділи</em>");
+    expect(markup).toContain('aria-label="Фільтр за основним підрозділом"');
+    expect(markup).toContain("Поза БЧС: 1");
+    expect(markup).not.toContain("Потрібно доповнити");
+    for (const person of Object.values(data.peopleBySlot)) expect(markup).toContain(person.fullName);
+    const labels = assignmentChoices(data.blocks).map(({ label }) => label);
+    expect(labels).toEqual(["Штаб", "Штаб · Канцелярія", "1 РУБАК · Канцелярія (поза БЧС)"]);
+    for (const label of labels) expect(markup).toContain(label);
+    const rows = editorPersonnelRows(data);
+    expect(filterPersonnel(rows, ["штаб", "канцелярія"], "", "").map(({ key }) => key)).toEqual(["forms:0"]);
+    expect(filterPersonnel(rows, [], "", "", "company1").map(({ key }) => key)).toEqual(["other:0"]);
+    expect(filterPersonnel(rows, [], "forms", "", "company1")).toEqual([]);
+  });
+
+  it("carries assignments intact while adopting destination inclusion and staffing", () => {
+    const moved = updateEditorBlock(data, child.id, { battalionUnit: "company1" });
+    expect(moved.peopleBySlot).toEqual(data.peopleBySlot);
+    expect(moved.blocks.find((block) => block.id === child.id)).toMatchObject({
+      battalionUnit: "company1", battalionDisabled: true, battalionStrength: 5,
+    });
+    const rows = filterPersonnel(editorPersonnelRows(moved), [], "", "", "company1");
+    expect(rows.map(({ key }) => key).sort()).toEqual(["forms:0", "other:0"]);
+  });
 });
 
 describe("large data tables", () => {

@@ -1,3 +1,7 @@
+import { version as appVersion } from "../package.json";
+import { journalDate } from "./documentDate";
+import { DOCUMENT_REQUISITE_FIELDS } from "./documentRequisites";
+import { reconcileBlocksForStructure, STRUCTURE_TYPES, type StructureType } from "./structure";
 import { rosterConflict, rosterIndex } from "./rosterIdentity";
 import { restoreWorkspaceDraft, type WorkspaceDraft } from "./bcsWorkspaceDraft";
 import { restorePbdWorkspace, type PbdWorkspaceState } from "./pbdModel";
@@ -5,7 +9,7 @@ import { restorePaymentsWorkspace, type PaymentsWorkspaceState } from "./payment
 import { restoreCrewDocument, type CrewDocument } from "./crewRegister";
 import { restoreBrWorkspace, type BrWorkspaceState } from "./brModel";
 
-export type EditorTransferMode = "export" | "import";
+export type EditorTransferMode = "export" | "import" | "reset";
 const LEGACY_EDITOR_DATA_VARIANTS = ["editor", "pbd-editor", "payments-editor", "crew-register-editor"] as const;
 export const EDITOR_DATA_VARIANTS = [...LEGACY_EDITOR_DATA_VARIANTS, "br-editor"] as const;
 export const EDITOR_DATA_MAX_SECTION_BYTES = 20 * 1024 * 1024;
@@ -94,13 +98,35 @@ export function editorDataBundleSummary(bundle: EditorDataBundle) {
   };
 }
 
+/** An absent editor draft triggers automatic recovery of the last archived XLSX.
+ * Persist an explicit clean roster and blanks for all settings mirrored in JSON. */
+export function createEditorResetBundle(type: StructureType, now = new Date()): EditorDataBundle {
+  if (!STRUCTURE_TYPES.some(({ value }) => value === type)) throw new Error("Оберіть тип нової структури.");
+  const editor: WorkspaceDraft = {
+    version: 1, structureType: type, reportDate: journalDate(now), followToday: true,
+    unitName: "", battalionHeading: "", battalionHeadingConfigured: false,
+    documentRequisites: {
+      ...Object.fromEntries(DOCUMENT_REQUISITE_FIELDS.map(({ key }) => [key, ""])),
+      acknowledgementSigners: [],
+    },
+    ...(type === "battalion" ? { battalionTotal: true, authorizedStrength: 0 } : { authorizedStrength: 1 }),
+    blocks: reconcileBlocksForStructure(type, []), peopleBySlot: {}, positions: [], positionByBlock: {},
+    commanderByBlock: {}, flightPlanByBlock: {}, paymentDataDate: null,
+  };
+  // Validate with the same readers as a restart before replacing any workspace.
+  return restoreEditorDataBundle({
+    format: "summary-bcs-editor-data", version: 1, createdAt: now.toISOString(), appVersion,
+    workspaces: { editor, "pbd-editor": null, "payments-editor": null, "crew-register-editor": null, "br-editor": null },
+  });
+}
+
 /** Parent owns cleanup of an unsuccessful freeze/drain. Remount only after it detached. */
 export async function runEditorDataBarrier<T>(mode: EditorTransferMode, before: (mode: EditorTransferMode) => Promise<void>, after: (mode: EditorTransferMode, changed: boolean) => Promise<void> | void, action: () => Promise<T>): Promise<T> {
   await before(mode);
   let changed = false;
   try {
     const result = await action();
-    changed = mode === "import";
+    changed = mode === "import" || mode === "reset";
     return result;
   } finally { await after(mode, changed); }
 }

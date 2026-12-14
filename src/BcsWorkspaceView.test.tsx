@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import BcsWorkspace from "./BcsWorkspace";
+import { bcsFileName, safeFilePart } from "./bcsFileName";
 
 describe("separate data and BCS workspaces", () => {
   it("does not show BCS parameters or its export actions in Data", () => {
@@ -31,5 +32,27 @@ describe("separate data and BCS workspaces", () => {
     expect(markup).not.toContain("attendance-period");
     expect(markup).not.toContain("Місце навчання");
     expect(markup).not.toContain("ТОВ — 10");
+  });
+});
+
+describe("suggested Excel file name", () => {
+  it("uses the short name and report date for each workbook", () => {
+    expect(bcsFileName("editor", "  1   РУБАК ", "2026-12-14")).toBe("БЧС 1 РУБАК 14.12.2026.xlsx");
+    expect(bcsFileName("summary", "2 ББпАК", "14.12.2026")).toBe("Зведений БЧС 2 ББпАК 14.12.2026.xlsx");
+    expect(bcsFileName("summary", "   ", "14.12.2026")).toBe("Зведений БЧС 14.12.2026.xlsx");
+    const long = bcsFileName("summary", "Ж".repeat(220), "14.12.2026");
+    expect(new TextEncoder().encode(long).length).toBeLessThanOrEqual(255);
+    expect(long).toMatch(/ 14\.12\.2026\.xlsx$/u);
+  });
+
+  it("bounds the UTF-8 size before opening the native dialog without splitting a character", () => {
+    const part = safeFilePart("І".repeat(106) + "📝" + "Ш".repeat(250));
+    expect(part).toBe("І".repeat(106));
+    expect(new TextEncoder().encode(part + " 14.12.2026.xlsx").length).toBeLessThan(256);
+  });
+
+  it("removes path separators, control characters and trailing periods", () => {
+    expect(safeFilePart("  Назва/А:*?    Б\nВ... ")).toBe("Назва-А- Б-В");
+    expect(safeFilePart("... ")).toBe("Підрозділ");
   });
 });

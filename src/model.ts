@@ -1,5 +1,10 @@
+import type { RankBreakdown } from "./bcsRanks";
+
 export interface UnitPreview {
+  ranks?: RankBreakdown;
   id: string;
+  /** Present only when a single battalion file supplied this row. */
+  battalionUnit?: string;
   path: string;
   fileName: string;
   unitName: string;
@@ -10,6 +15,9 @@ export interface UnitPreview {
 }
 
 export interface ImportPreview {
+  battalionName?: string;
+  /** Whole battalion staffing already includes separately supplied companies. */
+  battalionStrength?: number;
   date: string;
   totalRows: number;
   totalPersonnel: number;

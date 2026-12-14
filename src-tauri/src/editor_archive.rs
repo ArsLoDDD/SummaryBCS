@@ -231,6 +231,55 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// The short unit name is display text, never a path. Keep this in step
+/// with the editor's Save As suggestion, including its UTF-8 byte budget.
+fn bcs_name(unit: &str, date: &str) -> String {
+    let mut part = String::new();
+    let mut invalid = false;
+    for c in unit.chars() {
+        let forbidden = c.is_control() || "<>:\"/\\|?*".contains(c);
+        let next = if forbidden {
+            if invalid {
+                continue;
+            }
+            '-'
+        } else if c.is_whitespace() || c == '\u{feff}' {
+            if part.is_empty() || part.ends_with(' ') {
+                invalid = false;
+                continue;
+            }
+            ' '
+        } else {
+            c
+        };
+        invalid = forbidden;
+        if part.len() + next.len_utf8() > 215 {
+            break;
+        }
+        part.push(next);
+    }
+    let part = part.trim_end_matches([' ', '.']);
+    let unit = if part.is_empty() {
+        "Підрозділ"
+    } else {
+        part
+    };
+    format!("БЧС {unit} {}.xlsx", stamp(date))
+}
+
+/// A managed daily file can coexist with a user's own copy. This index is
+/// only a preference for already enumerated files, never a path to open.
+pub(crate) fn indexed_bcs_names(dir: &Path) -> BTreeMap<String, String> {
+    read(&dir.join(INDEX), 2 * 1024 * 1024)
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<Files>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(date, stored)| (date, stored.name))
+        .collect()
+}
+
 fn br_name(title: &str) -> String {
     let mut name = String::new();
     for c in title.trim().trim_end_matches(".docx").chars() {
@@ -292,22 +341,39 @@ fn store_file(
     }
     let target = dir.join(&name);
     let prior = read(&target, 64 * 1024 * 1024)?;
-    if let Some(b) = prior.as_deref() {
-        if previous.is_none_or(|v| v.name != name || v.hash != digest(b)) {
-            return Err(EXTERNAL.into());
-        }
-    }
-    // An old title may only retire a managed BR in this exact directory.
-    let old = previous
+    // Only retire the indexed previous title for this document. Prior BCS
+    // versions used just the date, without the unit. Never glob by suffix.
+    let bcs_suffix =
+        (name.starts_with("БЧС ") && name.ends_with(".xlsx") && validate_date(key).is_ok())
+            .then(|| format!(" {}.xlsx", stamp(key)));
+    let mut old = previous
         .filter(|v| {
-            key.starts_with("br-")
+            let managed_br =
+                key.starts_with("br-") && v.name.starts_with("БР") && v.name.ends_with(".docx");
+            let managed_bcs = bcs_suffix
+                .as_ref()
+                .is_some_and(|suffix| v.name.starts_with("БЧС ") && v.name.ends_with(suffix));
+            (managed_br || managed_bcs)
                 && v.name != name
-                && v.name.starts_with("БР")
-                && v.name.ends_with(".docx")
                 && !v.name.contains(['/', '\\', ':'])
                 && !files.iter().any(|(k, x)| k != key && x.name == v.name)
         })
         .map(|v| (dir.join(&v.name), v.hash.clone()));
+    if let Some(b) = prior.as_deref() {
+        // A case-only edit on macOS or Windows can address the same file.
+        // It must never be removed as an obsolete title after publication.
+        let same_file = bcs_suffix.is_some()
+            && old.as_ref().is_some_and(|(path, _)| {
+                fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+                    && path
+                        .canonicalize()
+                        .is_ok_and(|p| target.canonicalize().is_ok_and(|t| p == t))
+            });
+        if previous.is_none_or(|v| (v.name != name && !same_file) || v.hash != digest(b)) {
+            return Err(EXTERNAL.into());
+        }
+        old = None;
+    }
     let bytes = make(&mut stage)?;
     if bytes.is_empty() || bytes.len() > 64 * 1024 * 1024 {
         return Err(WRITE_ERROR.into());
@@ -338,7 +404,7 @@ fn store_file(
     if let Some((path, hash)) = old {
         if read(&path, 64 * 1024 * 1024)?.is_some_and(|b| digest(&b) == hash) {
             fs::remove_file(path)
-                .map_err(|_| "Нову копію БР записано, попередня назва лишилася на диску.")?;
+                .map_err(|_| "Нову копію записано, попередня назва лишилася на диску.")?;
         }
     }
     Ok(())
@@ -352,7 +418,12 @@ pub(crate) fn archive(root: &Path, item: Document) -> Result<(), String> {
             heading,
         } => {
             let dir = folder(root, "БЧС", &date)?;
-            store_file(&dir, &date, &format!("БЧС {}.xlsx", stamp(&date)), |s| {
+            let unit = request
+                .get("unitName")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("Укажіть коротку назву підрозділу для БЧС.")?;
+            let name = bcs_name(unit, &date);
+            store_file(&dir, &date, &name, |s| {
                 s.xlsx(|path| excel::write_bcs(path, &date, request, heading))
             })
         }

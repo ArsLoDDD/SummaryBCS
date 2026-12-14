@@ -3,6 +3,10 @@ use serde_json::json;
 use std::io::Read;
 
 fn department_fixture(path: &Path, unit: &str, label: &str) {
+    department_fixture_with_strength(path, unit, label, 20);
+}
+
+fn department_fixture_with_strength(path: &Path, unit: &str, label: &str, strength: i64) {
     let blocks = json!([
         {"id":"m","kind":"companyManagement","name":"Управління роти","slots":1},
         {"id":"c","kind":"crew","name":"ЕКІПАЖ","slots":1,"status":"Працюючий","uavType":"ФПВ","crewActual":7},
@@ -10,7 +14,7 @@ fn department_fixture(path: &Path, unit: &str, label: &str) {
         {"id":"a","kind":"attached","name":"Прикомандировані","slots":1}
     ]);
     let people=[("m","М"),("c","Е"),("d","Д"),("a","П")].map(|(id,tag)|json!({"blockId":id,"fullName":format!("ТЕСТ-{unit}-{tag} Іван"),"rank":"солдат","location":"ПУ","duties":tag}));
-    let request=serde_json::from_value(json!({"unitName":unit,"reportDate":"08.10.2026","structureType":"company","authorizedStrength":20,"blocks":blocks,"people":people,"outputPath":path.to_string_lossy()})).unwrap();
+    let request=serde_json::from_value(json!({"unitName":unit,"reportDate":"08.10.2026","structureType":"company","authorizedStrength":strength,"blocks":blocks,"people":people,"outputPath":path.to_string_lossy()})).unwrap();
     crate::generator::export_filled(request).unwrap();
 }
 
@@ -163,6 +167,55 @@ fn replace_fixture_name(xml: &mut String, row: usize, name: &str) {
     let start = xml.find(&format!("<c r=\"M{row}\"")).unwrap();
     let end = start + xml[start..].find("</c>").unwrap() + 4;
     xml.replace_range(start..end, &text_cell(12, row, name, 0));
+}
+
+#[test]
+fn visible_column_m_has_title_case_given_names_in_both_summary_layouts() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("summary.xlsx");
+    let mut request = staffing_request(dir.path(), &output);
+    let source = dir.path().join("a.xlsx");
+    rewrite(&source, "xl/worksheets/sheet1.xml", |mut xml| {
+        replace_fixture_name(&mut xml, 7, "пЕтРенКО-Коваль  АННА‑МАРІЯ ЛУК’ЯНІВНА");
+        replace_fixture_name(&mut xml, 8, "дЕм'ЯНЕНКО о.п.");
+        xml
+    });
+    let preview = preview_files(&[source.clone(), dir.path().join("b.xlsx")]).unwrap();
+    request["unitOrder"] = json!(preview
+        .units
+        .iter()
+        .map(|unit| &unit.id)
+        .collect::<Vec<_>>());
+    let original = fs::read(&source).unwrap();
+    let imported =
+        crate::editor_import::import_bcs_editor(source.to_string_lossy().into_owned()).unwrap();
+    let draft = serde_json::to_value(imported).unwrap();
+    let has_name = |name: &str| {
+        draft["peopleBySlot"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|p| p["fullName"] == name)
+    };
+    for continuous in [false, true] {
+        request["continuous"] = json!(continuous);
+        request["battalionName"] = json!("Підрозділ");
+        export_request(serde_json::from_value(request.clone()).unwrap()).unwrap();
+        let mut archive = ZipArchive::new(File::open(&output).unwrap()).unwrap();
+        let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
+        for expected in ["ПЕТРЕНКО-КОВАЛЬ Анна‑Марія Лук’янівна", "ДЕМ'ЯНЕНКО О.П."]
+        {
+            assert!(has_name(expected));
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| cell(r, 12).value == expected)
+                    .count(),
+                1,
+                "{expected}"
+            );
+        }
+    }
+    assert_eq!(fs::read(source).unwrap(), original);
 }
 
 #[test]
@@ -337,8 +390,8 @@ fn an_internal_blank_service_row_does_not_hide_people_after_it() {
         .map(|row| row.full_name.as_str())
         .collect::<Vec<_>>();
     assert_eq!(names.len(), 3);
-    assert!(names.contains(&"ТЕСТ-ОСТАННІЙ ІВАН"));
-    assert!(names.contains(&"ТЕСТ-УПРАВЛІННЯ ІВАН"));
+    assert!(names.contains(&"ТЕСТ-ОСТАННІЙ Іван"));
+    assert!(names.contains(&"ТЕСТ-УПРАВЛІННЯ Іван"));
 }
 
 #[test]
@@ -478,5 +531,309 @@ fn authorized_strength_is_read_from_the_footer_not_a_crew_name_or_personnel_posi
             98
         );
         assert_eq!(parse_file(&summary).unwrap().authorized_strength, 98);
+    }
+}
+
+fn battalion_fixture(path: &Path) {
+    let blocks = json!([
+        {"id":"m","kind":"independent","name":"Медпункт","slots":1,"battalionUnit":"medical","battalionStrength":0},
+        {"id":"s1","kind":"independent","name":"Канцелярія","slots":2,"battalionUnit":"staff","battalionStrength":9},
+        {"id":"c","kind":"companyManagement","name":"Управління роти","slots":1,"battalionUnit":"company3","battalionStrength":7},
+        {"id":"s2","kind":"department","name":"Відділ обліку","slots":1,"battalionUnit":"staff","battalionStrength":9}
+    ]);
+    let mut people: Vec<_> = ["m", "s1", "c", "s2"].iter().map(|id| json!({
+        "blockId": id, "fullName": format!("ТЕСТ-{id} Особа"), "rank": "солдат", "location": "ПУ"
+    })).collect();
+    people.push(json!({"blockId":"s1"}));
+    let request = serde_json::from_value(json!({
+        "unitName":"ТЕСТ", "reportDate":"08.10.2026", "structureType":"battalion",
+        "authorizedStrength":750, "blocks":blocks, "people":people, "outputPath":path
+    }))
+    .unwrap();
+    crate::generator::export_filled(request).unwrap();
+}
+
+#[test]
+fn battalion_splits_combines_and_preserves_custom_order_and_staffing_in_both_layouts() {
+    let dir = tempfile::tempdir().unwrap();
+    let battalion = dir.path().join("main.xlsx");
+    let company1 = dir.path().join("one.xlsx");
+    let company2 = dir.path().join("two.xlsx");
+    battalion_fixture(&battalion);
+    department_fixture_with_strength(&company1, "1 РУБАК", "Відділ 1", 115);
+    department_fixture_with_strength(&company2, "2 РУБАК", "Відділ 2", 105);
+
+    let single = preview_files(std::slice::from_ref(&battalion)).unwrap();
+    assert_eq!(single.battalion_strength, Some(750));
+    assert_eq!((single.total_rows, single.total_personnel), (5, 4));
+    assert_eq!(
+        single
+            .units
+            .iter()
+            .map(|u| (
+                u.battalion_unit.as_deref().unwrap(),
+                u.row_count,
+                u.authorized_strength
+            ))
+            .collect::<Vec<_>>(),
+        [("staff", 3, 9), ("company3", 1, 7), ("medical", 1, 0)]
+    );
+    let ordinary = preview_files(&[company2.clone(), company1.clone()]).unwrap();
+    assert_eq!(ordinary.battalion_strength, None);
+    assert_eq!(ordinary.units[0].unit_name, "2 РУБАК");
+    assert!(ordinary.units.iter().all(|u| u.battalion_unit.is_none()));
+
+    let paths = vec![company2, battalion.clone(), company1];
+    let mixed = preview_files(&paths).unwrap();
+    assert_eq!(mixed.battalion_strength, Some(750));
+    assert_eq!((mixed.total_rows, mixed.total_personnel), (13, 12));
+    assert_eq!(
+        mixed
+            .units
+            .iter()
+            .map(|u| u.unit_name.as_str())
+            .collect::<Vec<_>>(),
+        ["Штаб", "1 РУБАК", "2 РУБАК", "3 РУБАК", "Медпункт"]
+    );
+    assert_eq!(
+        mixed
+            .units
+            .iter()
+            .filter(|u| Path::new(&u.path) == battalion)
+            .map(|u| &u.id)
+            .collect::<Vec<_>>(),
+        single.units.iter().map(|u| &u.id).collect::<Vec<_>>()
+    );
+    let comparison = snapshot_comparison_paths(
+        paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+    )
+    .unwrap();
+    let comparison: BcsComparisonSnapshot =
+        serde_json::from_slice(&serde_json::to_vec(&comparison).unwrap()).unwrap();
+    assert_eq!(comparison_snapshot_info(&comparison).unwrap().unit_count, 5);
+    let summary = snapshot(&comparison.units, &schema().unwrap().locations).unwrap();
+    assert_eq!(summary.authorized, 750);
+    assert_eq!(summary.units["медпункт"].authorized, None);
+    assert_eq!(summary.units["1 рубак"].authorized, Some(115));
+    let ids = mixed.units.iter().rev().map(|u| &u.id).collect::<Vec<_>>();
+    for continuous in [false, true] {
+        let out = dir.path().join(format!("result-{continuous}.xlsx"));
+        export_request(serde_json::from_value(json!({
+            "paths":paths, "unitOrder":ids, "outputPath":out, "continuous":continuous, "battalionName":"ТЕСТ", "authorizedStrength":999
+        })).unwrap()).unwrap();
+        let combined = parse_file(&out).unwrap();
+        assert!(combined.is_summary);
+        let order: Vec<_> = if continuous {
+            let mut names = combined
+                .rows
+                .iter()
+                .map(|r| r.source_unit.as_str())
+                .collect::<Vec<_>>();
+            names.dedup();
+            names
+        } else {
+            std::iter::once(combined.unit_name.as_str())
+                .chain(
+                    combined
+                        .rows
+                        .iter()
+                        .filter(|row| is_unit_heading(row))
+                        .map(|r| r.section.as_str()),
+                )
+                .collect()
+        };
+        assert_eq!(order, ["Медпункт", "3 РУБАК", "2 РУБАК", "1 РУБАК", "Штаб"]);
+        assert_eq!(
+            combined
+                .rows
+                .iter()
+                .filter(|r| r.section == "Канцелярія")
+                .count(),
+            2
+        );
+        let staff = &combined.rows[combined.rows.len() - 3..];
+        assert_eq!(
+            staff.iter().map(|r| r.section.as_str()).collect::<Vec<_>>(),
+            ["Канцелярія", "Канцелярія", "Відділ обліку"]
+        );
+        let mut archive = ZipArchive::new(File::open(&out).unwrap()).unwrap();
+        let analytics = xlsx::read_sheet(&mut archive, "Аналітика").unwrap();
+        let totals_row = analytics.iter().find(|r| r.number == 3).unwrap();
+        assert_eq!(cell(totals_row, 1).value, "750");
+        assert!(cell(totals_row, 3).value.is_empty());
+        let medical = analytics.iter().find(|r| r.number == 6).unwrap();
+        assert_eq!(cell(medical, 0).value, "Медпункт");
+        assert_eq!(cell(medical, 2).value, "1");
+        assert_eq!(cell(medical, 3).value, "1");
+        for index in [1, 4, 5] {
+            assert!(cell(medical, index).value.is_empty());
+        }
+        assert_eq!(combined.unit_authorized.len(), 5);
+        assert_eq!(combined.unit_authorized["1 рубак"], 115);
+        assert_eq!(combined.unit_authorized["2 рубак"], 105);
+        assert_eq!(combined.unit_authorized["штаб"], 9);
+        assert_eq!(combined.unit_authorized["медпункт"], 0);
+        let totals = snapshot(&[combined], &schema().unwrap().locations).unwrap();
+        assert_eq!((totals.authorized, totals.total_personnel), (750, 12));
+        assert_eq!(totals.units["медпункт"].authorized, None);
+        assert_eq!(totals.units["штаб"].authorized, Some(9));
+    }
+}
+
+#[test]
+fn battalion_rejects_overlap_and_damaged_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let battalion = dir.path().join("main.xlsx");
+    let third = dir.path().join("third.xlsx");
+    battalion_fixture(&battalion);
+    department_fixture(&third, "3 РУБАК", "Відділ 3");
+    assert!(preview_files(std::slice::from_ref(&third))
+        .unwrap_err()
+        .contains("батальйонний"));
+    let error = preview_files(&[third, battalion.clone()]).unwrap_err();
+    assert!(
+        error.contains("вимкніть") && error.contains("main.xlsx") && error.contains("third.xlsx")
+    );
+    assert!(preview_files(&[battalion.clone(), battalion.clone()])
+        .unwrap_err()
+        .contains("дублює"));
+
+    let other = dir.path().join("other.xlsx");
+    department_fixture(&other, "2 РУБАК", "Відділ 2");
+    for (path, row) in [(&other, 7), (&battalion, 8)] {
+        rewrite(path, "xl/worksheets/sheet1.xml", |mut xml| {
+            replace_fixture_name(&mut xml, row, "ОСОБА Повтор");
+            xml
+        });
+    }
+    let collision = preview_files(&[battalion.clone(), other]).unwrap_err();
+    assert!(
+        collision.contains("Однакове ПІБ")
+            && collision.contains("Штаб")
+            && collision.contains("2 РУБАК")
+    );
+
+    for cell in ["X4", "X7", "Y7", "Z7", "Q8", "X8", "Y8", "Z8"] {
+        let damaged = dir.path().join(format!("missing-{cell}.xlsx"));
+        fs::copy(&battalion, &damaged).unwrap();
+        rewrite(&damaged, "xl/worksheets/sheet1.xml", |mut xml| {
+            remove_cell(&mut xml, cell);
+            xml
+        });
+        assert!(preview_files(&[damaged]).is_err(), "missing {cell}");
+    }
+
+    for (old, new, expected) in [
+        (
+            text_cell(23, 13, "medical", 0),
+            text_cell(23, 13, "isv", 0),
+            "не збігаються",
+        ),
+        (
+            number_cell(24, 8, 9, 0),
+            number_cell(24, 8, 8, 0),
+            "іншу штатну чисельність",
+        ),
+        (
+            text_cell(23, 12, "company3", 0),
+            text_cell(23, 12, "staff", 0),
+            "не збігаються",
+        ),
+    ] {
+        let damaged = dir.path().join("changed.xlsx");
+        fs::copy(&battalion, &damaged).unwrap();
+        rewrite(&damaged, "xl/worksheets/sheet1.xml", |xml| {
+            xml.replacen(&old, &new, 1)
+        });
+        let error = preview_files(&[damaged]).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn battalion_previous_company_labels_reopen_and_use_current_names_in_mixed_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.xlsx");
+    let first = dir.path().join("first.xlsx");
+    let second = dir.path().join("second.xlsx");
+    battalion_fixture(&main);
+    department_fixture(&first, "1 рота", "Відділ 1");
+    department_fixture(&second, "2 рота", "Відділ 2");
+    rewrite(&main, "xl/worksheets/sheet1.xml", |xml| {
+        assert!(xml.contains(&text_cell(0, 11, "3 РУБАК", 6)));
+        xml.replace("3 РУБАК", "3 рота")
+    });
+    crate::editor_import::import_bcs_editor(main.to_string_lossy().into_owned()).unwrap();
+    let preview = preview_files(&[second, main.clone(), first]).unwrap();
+    assert_eq!(preview.battalion_strength, Some(750));
+    assert_eq!(
+        preview
+            .units
+            .iter()
+            .map(|u| u.unit_name.as_str())
+            .collect::<Vec<_>>(),
+        ["Штаб", "1 РУБАК", "2 РУБАК", "3 РУБАК", "Медпункт"]
+    );
+    rewrite(&main, "xl/worksheets/sheet1.xml", |xml| {
+        xml.replace("3 рота", "2 рота")
+    });
+    assert!(preview_files(&[main]).is_err());
+}
+
+#[test]
+fn legacy_battalion_keeps_embedded_names_and_additive_staffing() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("legacy.xlsx");
+    let first = dir.path().join("first.xlsx");
+    battalion_fixture(&legacy);
+    department_fixture(&first, "1 РУБАК", "Відділ 1");
+    rewrite(&legacy, "xl/worksheets/sheet1.xml", |mut xml| {
+        for row in [7, 11, 13] {
+            let start = xml.find(&format!("<row r=\"{row}\"")).unwrap();
+            let end = start + xml[start..].find("</row>").unwrap() + 6;
+            xml.replace_range(start..end, "");
+            xml = xml.replace(&format!("<mergeCell ref=\"A{row}:P{row}\"/>"), "");
+        }
+        for (row, heading) in [
+            (8, "Штаб\nКанцелярія"),
+            (10, "Штаб\nВідділ обліку"),
+            (12, "3 рота\nУправління роти"),
+        ] {
+            let start = xml.find(&format!("<c r=\"A{row}\"")).unwrap();
+            let end = start + xml[start..].find("</c>").unwrap() + 4;
+            xml.replace_range(start..end, &text_cell(0, row, heading, 0));
+        }
+        xml.replace("<v>750</v>", "<v>16</v>")
+    });
+    let paths = [legacy.clone(), first];
+    let preview = preview_files(&paths).unwrap();
+    assert_eq!(preview.battalion_strength, None);
+    assert_eq!(preview.total_personnel, 8);
+    let units = parse_collection(&paths).unwrap();
+    assert_eq!(sum_authorized_strength(&units).unwrap(), 36);
+    assert_eq!(units[0].rows[0].section, "Канцелярія");
+    rewrite(&legacy, "xl/worksheets/sheet1.xml", |xml| {
+        xml.replace("<v>16</v>", "<v>17</v>")
+    });
+    assert!(preview_files(&paths).unwrap_err().contains("сума штатів"));
+}
+
+#[test]
+fn battalion_conflicting_totals_and_out_of_range_totals_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.xlsx");
+    battalion_fixture(&path);
+    let mut units = parse_file(&path).unwrap().into_units().unwrap();
+    units[0].battalion_strength = Some(751);
+    assert!(sum_authorized_strength(&units).is_err());
+    for value in [0, 20001] {
+        battalion_fixture(&path);
+        rewrite(&path, "xl/worksheets/sheet1.xml", |xml| {
+            xml.replace("<v>750</v>", &format!("<v>{value}</v>"))
+        });
+        assert!(parse_file(&path).is_err());
     }
 }

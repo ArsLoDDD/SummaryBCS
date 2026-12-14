@@ -7,6 +7,10 @@ import {
   importSummaryFileBatch,
   mergeSummaryFilePaths,
   nativeFileDropAction,
+  reorderSummaryUnit,
+  resetSummaryOrder,
+  summarySelection,
+  summaryStrengthState,
 } from "./summaryFiles";
 
 function preview(paths: string[]): ImportPreview {
@@ -18,6 +22,99 @@ function preview(paths: string[]): ImportPreview {
     })),
   };
 }
+
+function battalionPreview(ids: string[]): ImportPreview {
+  const source = preview(ids);
+  source.units = source.units.map((unit, index) => {
+    const split = !unit.id.startsWith("company");
+    const fileName = split ? "battalion.xlsx" : unit.id + ".xlsx";
+    return { ...unit, fileName, path: "C:/Reports/" + fileName, authorizedStrength: index + 1,
+      ...(split ? { battalionUnit: unit.id } : {}) };
+  });
+  return source;
+}
+
+describe("staffing for an import batch", () => {
+  it("uses the authoritative total through appends, manual order and reset without summing companies", async () => {
+    const first = { ...battalionPreview(["management", "staff"]), battalionStrength: 101 };
+    const mixed = { ...battalionPreview(["management", "staff", "company1", "company2"]), battalionStrength: 108 };
+    const reordered = reorderSummaryUnit(first, 0, 1);
+    const loaded = await importSummaryFileBatch(reordered, mixed.units.slice(2).map((item) => item.path), async () => mixed);
+    expect(summaryStrengthState(first, undefined, null).authorizedStrength).toBe(101);
+    for (const batch of [loaded, resetSummaryOrder(loaded!)]) {
+      expect(summaryStrengthState(batch, 299, "bad input")).toEqual({
+        value: "108", locked: true, authorizedStrength: 108, invalid: false,
+        hint: "З батальйонного БЧС · штат окремих рот не додається",
+      });
+    }
+  });
+
+  it("distinguishes explicit totals from missing totals and keeps prior manual settings available", () => {
+    const ordinary = preview(["one", "two"]);
+    const legacy = battalionPreview(["management", "staff", "company1"]);
+    expect(summaryStrengthState({ ...legacy, battalionStrength: 0 }, 21, null))
+      .toMatchObject({ value: "0", authorizedStrength: 0, locked: true });
+    expect(summaryStrengthState(ordinary, 21, null)).toMatchObject({ value: "21", locked: false, authorizedStrength: 21 });
+    expect(summaryStrengthState(ordinary, undefined, null)).toMatchObject({ value: "12", authorizedStrength: undefined });
+    expect(summaryStrengthState(legacy, undefined, null)).toMatchObject({ value: "6", locked: false, authorizedStrength: undefined });
+    expect(summaryStrengthState(ordinary, 21, "invalid").invalid).toBe(true);
+    expect(summaryStrengthState(null, 21, null)).toMatchObject({ value: "21", authorizedStrength: 21, locked: false });
+  });
+});
+
+describe("battalion workbooks and standalone units", () => {
+  it("opens a battalion alone and uses just one path even after reordering its units", async () => {
+    const single = battalionPreview(["management", "staff", "medical"]);
+    const path = single.units[0].path;
+    const load = vi.fn(async () => single);
+    const first = await importSummaryFileBatch(null, [path], load);
+    expect(first).toBe(single);
+    const changed = reorderSummaryUnit(first!, 2, 1);
+    expect(summarySelection(changed)).toEqual({ paths: [path], unitOrder: ["management", "medical", "staff"] });
+    expect(summarySelection(resetSummaryOrder(changed)).unitOrder).toEqual(["management", "staff", "medical"]);
+    expect(reorderSummaryUnit(changed, 1, 2).defaultUnits).toBeUndefined();
+    expect(await importSummaryFileBatch(changed, ["c:\\reports\\BATTALION.xlsx"], load)).toBe(changed);
+    expect(load).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
+  it("revalidates one path per file and applies backend order when appending to a split roster", async () => {
+    const first = battalionPreview(["management", "staff", "medical"]);
+    const mixed = battalionPreview(["management", "staff", "company1", "company2", "medical"]);
+    const load = vi.fn(async () => mixed);
+    const paths = ["C:/Reports/battalion.xlsx", "C:/Reports/company1.xlsx", "C:/Reports/company2.xlsx"];
+    const result = await importSummaryFileBatch(first, paths.slice(1), load);
+    // Before path deduplication, this was incorrectly skipped as 3 paths = 3 current units.
+    expect(load).toHaveBeenCalledExactlyOnceWith(paths);
+    expect(result).toBe(mixed);
+    expect(summarySelection(result!)).toEqual({ paths, unitOrder: ["management", "staff", "company1", "company2", "medical"] });
+    expect(result?.units.reduce((sum, unit) => sum + unit.authorizedStrength, 0)).toBe(15);
+  });
+
+  it("keeps reordered units, accepts fresh counts and gives new units their default slots", async () => {
+    const current = reorderSummaryUnit(battalionPreview(["management", "staff", "medical"]), 0, 1);
+    const mixed = battalionPreview(["management", "staff", "company1", "company2", "medical"]);
+    mixed.units[1].personnelCount = 7;
+    for (const unit of mixed.units) if (unit.battalionUnit) unit.id = "v2:" + unit.id;
+    const result = await importSummaryFileBatch(current, mixed.units.slice(2, 4).map((unit) => unit.path), async () => mixed);
+    expect(summarySelection(result!).unitOrder).toEqual(["v2:staff", "v2:management", "company1", "company2", "v2:medical"]);
+    expect(result?.units[0].personnelCount).toBe(7);
+    expect(result?.units[4].authorizedStrength).toBe(5);
+    expect(resetSummaryOrder(result!).units).toEqual(mixed.units);
+    expect(summarySelection(current).unitOrder).toEqual(["staff", "management", "medical"]);
+  });
+
+  it("does not bring a removed unit back after revalidation and keeps the previous selection on failure", async () => {
+    const first = reorderSummaryUnit(battalionPreview(["management", "staff", "medical"]), 2, 0);
+    const changedSource = battalionPreview(["management", "company1", "medical"]);
+    const result = await importSummaryFileBatch(first, ["C:/Reports/company1.xlsx"], async () => changedSource);
+    expect(summarySelection(result!).unitOrder).toEqual(["medical", "company1", "management"]);
+    const before = structuredClone(result);
+    await expect(importSummaryFileBatch(result, ["C:/Reports/company2.xlsx"], async () => {
+      throw new Error("Повтор підрозділу");
+    })).rejects.toThrow("Повтор підрозділу");
+    expect(result).toEqual(before);
+  });
+});
 
 describe("summary file batches", () => {
   it("imports the entire first selection with one backend request", async () => {

@@ -1,0 +1,14 @@
+[
+  { "id": "management", "name": "Управління батальйону" },
+  { "id": "staff", "name": "Штаб" },
+  { "id": "control", "name": "Пункт управління" },
+  { "id": "company1", "name": "1 РУБАК", "legacyName": "1 рота" },
+  { "id": "company2", "name": "2 РУБАК", "legacyName": "2 рота" },
+  { "id": "company3", "name": "3 РУБАК", "legacyName": "3 рота" },
+  { "id": "guard", "name": "Взвод охорони" },
+  { "id": "isv", "name": "ІСВ" },
+  { "id": "vz", "name": "ВЗ" },
+  { "id": "vtz", "name": "ВТЗ" },
+  { "id": "vmz", "name": "ВМЗ" },
+  { "id": "medical", "name": "Медпункт" }
+]

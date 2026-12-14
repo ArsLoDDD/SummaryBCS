@@ -74,6 +74,7 @@ pub(crate) fn latest_bcs(
             continue;
         }
         let name = folder.file_name().to_string_lossy().to_lowercase();
+        let indexed = crate::editor_archive::indexed_bcs_names(&folder.path());
         for file in fs::read_dir(folder.path()).map_err(|_| READ_ERROR)? {
             let file = file.map_err(|_| READ_ERROR)?;
             if !file.file_type().is_ok_and(|kind| kind.is_file()) {
@@ -90,14 +91,17 @@ pub(crate) fn latest_bcs(
             let standard = path
                 .file_name()
                 .is_some_and(|value| value.to_string_lossy().starts_with("БЧС "));
-            files.push((date, name == month, standard, path));
+            let current = indexed.get(&date).is_some_and(|tracked| {
+                path.file_name().and_then(|s| s.to_str()) == Some(tracked.as_str())
+            });
+            files.push((date, name == month, current, standard, path));
         }
     }
     if files.is_empty() {
         return Ok(None);
     }
     files.sort_unstable();
-    for (date, _, _, path) in files.into_iter().rev() {
+    for (date, _, _, _, path) in files.into_iter().rev() {
         let Some(path) = path.to_str() else {
             continue;
         };

@@ -8,9 +8,11 @@ import {
   type PersonInput,
   type StructureBlock,
 } from "./structure";
+import { emptyRanks, rankGroup, rankTotal, type RankBreakdown } from "./bcsRanks";
 import bcsRules from "./shared/bcs-rules.json";
 
 export interface BcsSheetSummary {
+  ranks: RankBreakdown;
   main: Array<[string, number]>;
   functional: Array<[string, number]>;
   locations: Array<[string, number]>;
@@ -77,10 +79,17 @@ export function buildBcsSheetSummary(
   const countOwnLocation = (location: string) => populated.filter(({ block, person }) =>
     isOwn(block) && person.location === location,
   ).length;
+  const ranks = emptyRanks();
+  for (const { block, person } of populated) {
+    const group = rankGroup(person.rank);
+    ranks.all[group]++;
+    if (isOwn(block) || isActing(block, person)) ranks.listed[group]++;
+    if (isOwn(block) && !ABSENT_LOCATIONS.has(person.location)) ranks.present[group]++;
+  }
   const main: Array<[string, number]> = [
     ["По штату", authorizedStrength],
-    ["По списку", populated.filter(({ block, person }) => isOwn(block) || isActing(block, person)).length],
-    ["В наявності", populated.filter(({ block, person }) => isOwn(block) && !ABSENT_LOCATIONS.has(person.location)).length],
+    ["По списку", rankTotal(ranks.listed)],
+    ["В наявності", rankTotal(ranks.present)],
     ["Відпустка", countOwnLocation("ВІДП")],
     ["Шпиталь", countOwnLocation("ЛІК") + countOwnLocation("ВЛК")],
     ["Відрядження", countOwnLocation("НАВЧ") + countOwnLocation("ВІДР")],
@@ -114,7 +123,7 @@ export function buildBcsSheetSummary(
   ]);
   locations.push(["Не вказано / інше", populated.filter(({ person }) => !LOCATIONS.includes(person.location)).length]);
   locations.push(["Загалом", populated.length]);
-  return { main, functional, locations, rowCount: Math.max(main.length, functional.length, locations.length) };
+  return { ranks, main, functional, locations, rowCount: Math.max(main.length, functional.length, locations.length) };
 }
 
 export function crewTypeSummaryRows(

@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import SummaryApp, { ComparisonResults } from "./SummaryApp";
+import SummaryApp, { ComparisonResults, SummaryUnitInfo } from "./SummaryApp";
 import type { ComparisonResult } from "./model";
 
 function result(patch: Partial<ComparisonResult> = {}): ComparisonResult {
@@ -42,8 +42,23 @@ describe("comparison result completeness", () => {
 
 it("offers the staffing total and grouped layout before adding BCS files", () => {
   const markup = renderToStaticMarkup(createElement(SummaryApp));
+  expect(markup).toContain("Додайте БЧС батальйону або щонайменше два окремі БЧС");
   const controls = markup.split('class="summary-bcs-options"')[1].split("</div>")[0];
   expect(controls).toContain('aria-label="За штатом"');
   expect(controls).toContain('placeholder="Авто"');
   expect(controls).toMatch(/<input[^>]*type="checkbox"[^>]*checked[^>]*>По підрозділах/u);
+});
+
+it("identifies the parent workbook and displays each split unit's counts independently", () => {
+  const unit = { id: "file-staff", path: "/test/bcs.xlsx", fileName: "bcs.xlsx", date: "14.12.2026",
+    unitName: "Штаб", personnelCount: 2, rowCount: 4, authorizedStrength: 7 };
+  const split = renderToStaticMarkup(<SummaryUnitInfo unit={{ ...unit, battalionUnit: "staff" }} />);
+  expect(split).toContain("<strong>Штаб</strong>");
+  expect(split).toContain('title="/test/bcs.xlsx"');
+  expect(split).toContain("БЧС батальйону · За списком 2 · За штатом 7 · bcs.xlsx");
+  const unspecified = renderToStaticMarkup(<SummaryUnitInfo unit={{ ...unit, battalionUnit: "staff", authorizedStrength: 0 }} />);
+  expect(unspecified).toContain("БЧС батальйону · За списком 2 · bcs.xlsx");
+  expect(unspecified).not.toContain("За штатом 0");
+  const ordinary = renderToStaticMarkup(<SummaryUnitInfo unit={{ ...unit, unitName: "1 рота", fileName: "one.xlsx" }} />);
+  expect(ordinary).toContain("Окремий БЧС · За списком 2 · За штатом 7 · one.xlsx");
 });

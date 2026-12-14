@@ -184,3 +184,86 @@ fn archive_rejects_replaced_month_symlink() {
     assert!(archive(tmp.path(), pbd("ABC")).is_err());
     assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn bcs_name_uses_the_short_unit_and_an_intact_portable_date() {
+    assert_eq!(
+        bcs_name("  1   РУБАК  ", DATE),
+        "БЧС 1 РУБАК 03.12.2026.xlsx"
+    );
+    assert_eq!(
+        bcs_name(" Назва/А:*?    Б\nВ... ", DATE),
+        "БЧС Назва-А- Б-В 03.12.2026.xlsx"
+    );
+    assert_eq!(bcs_name("... ", DATE), "БЧС Підрозділ 03.12.2026.xlsx");
+    let part = "І".repeat(106);
+    let name = bcs_name(&format!("{part}📝{}", "Ш".repeat(250)), DATE);
+    assert_eq!(name, format!("БЧС {part} 03.12.2026.xlsx"));
+    assert!(name.len() < 256);
+}
+
+fn bcs(unit: &str, date: &str) -> Document {
+    let mut request = excel::sample_bcs();
+    request["unitName"] = json!(unit);
+    request["reportDate"] = json!(stamp(date));
+    Document::Bcs {
+        date: date.into(),
+        request,
+        heading: "Штаб".into(),
+    }
+}
+
+#[test]
+fn bcs_daily_update_renames_only_the_managed_workbook_after_a_successful_write() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let dir = folder(root, "БЧС", DATE).unwrap();
+    let legacy = "БЧС 03.12.2026.xlsx";
+    store_file(&dir, DATE, legacy, |s| {
+        s.xlsx(|path| excel::write_bcs(path, DATE, excel::sample_bcs(), String::new()))
+    })
+    .unwrap();
+    let baseline = fs::read(dir.join(legacy)).unwrap();
+    let mut bad = bcs("1 РУБАК", DATE);
+    if let Document::Bcs { request, .. } = &mut bad {
+        request["reportDate"] = json!("04.12.2026");
+    }
+    assert!(archive(root, bad).is_err());
+    assert_eq!(fs::read(dir.join(legacy)).unwrap(), baseline);
+    let target = dir.join("БЧС 1 РУБАК 03.12.2026.xlsx");
+    assert!(!target.exists());
+    archive(root, bcs("1 РУБАК", DATE)).unwrap();
+    assert!(!dir.join(legacy).exists());
+    assert!(target.is_file());
+    archive(root, bcs("1 РУБАК", DATE)).unwrap();
+    archive(root, bcs("1 РУБАК", "2026-12-04")).unwrap();
+    archive(root, bcs("2 РУБАК", DATE)).unwrap();
+    assert!(!target.exists());
+    assert!(dir.join("БЧС 2 РУБАК 03.12.2026.xlsx").is_file());
+    assert!(dir.join("БЧС 1 РУБАК 04.12.2026.xlsx").is_file());
+    assert_eq!(
+        excel::latest_bcs(root).unwrap().unwrap().report_date,
+        "2026-12-04"
+    );
+}
+
+#[test]
+fn renamed_bcs_preserves_external_edits_and_prioritizes_the_index_on_recovery() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let dir = folder(root, "БЧС", DATE).unwrap();
+    archive(root, bcs("Я", DATE)).unwrap();
+    let old = dir.join("БЧС Я 03.12.2026.xlsx");
+    excel::write_bcs(&old, DATE, excel::sample_bcs(), "Edited".into()).unwrap();
+    let external = fs::read(&old).unwrap();
+    archive(root, bcs("1 РУБАК", DATE)).unwrap();
+    assert_eq!(fs::read(&old).unwrap(), external);
+    let recovered = excel::latest_bcs(root).unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(recovered).unwrap()["unitName"],
+        "1 РУБАК"
+    );
+    assert!(archive(root, bcs("Я", DATE)).is_err());
+    assert_eq!(fs::read(&old).unwrap(), external);
+    assert!(dir.join("БЧС 1 РУБАК 03.12.2026.xlsx").is_file());
+}

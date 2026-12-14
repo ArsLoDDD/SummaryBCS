@@ -1,3 +1,4 @@
+import { battalionNames } from "./battalion";
 import { canonicalPersonnelKey } from "./bcsSummary";
 import type { BcsEditorData } from "./bcsEditorData";
 import { personHasAnyData } from "./structure";
@@ -29,7 +30,10 @@ export function rosterIndex(data: Roster) {
 function place(data: Roster, key: string) {
   const id = data.peopleBySlot[key].blockId;
   const block = data.blocks.find((item) => item.id === id);
-  return `«${block?.name || "Без назви"}», місце ${Number(key.slice(key.lastIndexOf(":") + 1)) + 1}`;
+  const parent = block?.battalionUnit && battalionNames.get(block.battalionUnit);
+  const name = block?.name || "Без назви";
+  const label = parent && parent !== name ? `${parent} · ${name}` : name;
+  return `«${label}»${block?.battalionDisabled ? " (поза БЧС)" : ""}, місце ${Number(key.slice(key.lastIndexOf(":") + 1)) + 1}`;
 }
 
 export function rosterConflict(data: Roster, index = rosterIndex(data)): string {

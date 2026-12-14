@@ -17,6 +17,8 @@ pub struct ImportedEditorWorkspace {
     battalion_heading: Option<String>,
     pub(crate) report_date: String,
     structure_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    battalion_total: Option<bool>,
     authorized_strength: u32,
     blocks: Vec<ImportedBlock>,
     people_by_slot: BTreeMap<String, ImportedPerson>,
@@ -29,6 +31,10 @@ struct ImportedBlock {
     id: String,
     kind: String,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    battalion_unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    battalion_strength: Option<i64>,
     position_name: String,
     slots: u32,
     status: String,
@@ -319,7 +325,7 @@ fn person_from_row(row: &SheetRow, block_id: &str) -> ImportedPerson {
         block_id: block_id.to_string(),
         position: value(row, 10),
         rank: value(row, 11),
-        full_name: value(row, 12),
+        full_name: crate::bcs_rules::format_full_name(&value(row, 12)),
         duties: value(row, 13),
         location: value(row, 14),
         note: value(row, 15),
@@ -328,6 +334,82 @@ fn person_from_row(row: &SheetRow, block_id: &str) -> ImportedPerson {
 
 fn singleton(kind: &str) -> bool {
     matches!(kind, "companyManagement" | "platoonManagement" | "custom")
+}
+
+// An XLSX exported by the editor always starts with a single unit name (A6).
+// Only an explicitly marked battalion may have additional full-width bars.
+fn parent_headings(
+    banners: &[&SheetRow],
+    battalion: bool,
+) -> Result<BTreeMap<usize, (String, i64)>, String> {
+    let mut headings = BTreeMap::new();
+    if !battalion && !banners.is_empty() {
+        return Err(
+            "Файл містить декілька блоків підрозділів. Імпортуйте окремий БЧС одного підрозділу."
+                .into(),
+        );
+    }
+    for row in banners {
+        let parent = crate::bcs_rules::battalion_heading(row)?.ok_or_else(|| {
+            format!(
+                "Рядок {}. Відсутня службова позначка основного підрозділу батальйону.",
+                row.number
+            )
+        })?;
+        headings.insert(row.number, parent);
+    }
+    Ok(headings)
+}
+
+// Each child must belong to the parent shown directly above it. In older
+// workbooks the parent was embedded in column A of the child instead.
+fn battalion_block(
+    group: &[&SheetRow],
+    headings: &BTreeMap<usize, (String, i64)>,
+    strengths: &mut HashMap<String, i64>,
+) -> Result<(String, i64, String), String> {
+    let anchor = group[0];
+    let info = crate::bcs_rules::battalion_row(anchor)?;
+    let caption = cell(anchor, 0);
+    let section = cell(anchor, 16);
+    let marked = !headings.is_empty();
+    if (marked
+        && headings
+            .range(..anchor.number)
+            .next_back()
+            .is_none_or(|(_, (parent, strength))| parent != &info.0 || strength != &info.1))
+        || caption.has_formula
+        || section.has_formula
+        || !crate::bcs_rules::battalion_section_matches(
+            &caption.value,
+            &section.value,
+            &info.0,
+            marked,
+        )
+    {
+        return Err(format!("Рядок {}. Назва або належність внутрішнього підрозділу не збігається з його заголовком.", anchor.number));
+    }
+    for row in &group[1..] {
+        if crate::bcs_rules::battalion_row(row)? != info
+            || cell(row, 16).has_formula
+            || cell(row, 16).value != section.value
+        {
+            return Err(format!(
+                "Рядок {}. Дані підрозділу батальйону всередині одного блоку не збігаються.",
+                row.number
+            ));
+        }
+    }
+    if strengths
+        .insert(info.0.clone(), info.1)
+        .is_some_and(|strength| strength != info.1)
+    {
+        return Err(format!(
+            "Рядок {}. Для одного підрозділу батальйону зазначено різну чисельність за штатом.",
+            group[0].number
+        ));
+    }
+    Ok(info)
 }
 
 fn push_warning(warnings: &mut Vec<String>, text: String) {
@@ -372,6 +454,10 @@ fn parse_workspace(
         .is_some_and(|row| value(row, 19) == "__BCS_KIND_V1");
     let header = rows.iter().find(|row| schema.headers.iter().enumerate().all(|(column, expected)| header_key(&cell(row, column).value) == header_key(expected)))
         .ok_or_else(|| "Не розпізнано таблицю БЧС. Потрібні всі 16 колонок стандартного БЧС у початковому порядку.".to_string())?;
+    let battalion = crate::bcs_rules::has_battalion_header(header)?;
+    if battalion && !semantic_kinds {
+        return Err("У БЧС батальйону відсутній службовий заголовок типів підрозділів.".into());
+    }
     let title = rows
         .iter()
         .filter(|row| row.number < header.number)
@@ -408,6 +494,12 @@ fn parse_workspace(
         .iter()
         .filter(|row| row.number > header.number && row.number < summary_start)
         .collect::<Vec<_>>();
+    if candidate_rows
+        .windows(2)
+        .any(|rows| rows[0].number >= rows[1].number)
+    {
+        return Err("Номери рядків БЧС повторюються або порушено порядок рядків.".into());
+    }
     let banner_rows = candidate_rows
         .iter()
         .copied()
@@ -422,15 +514,14 @@ fn parse_workspace(
                 })
         })
         .collect::<Vec<_>>();
-    if banner_rows.len() > 1 {
-        return Err(
-            "Файл містить декілька блоків підрозділів. Імпортуйте окремий БЧС одного підрозділу."
-                .into(),
-        );
-    }
-    let banner = banner_rows
-        .first()
+    let (banner, parent_banners) = banner_rows
+        .split_first()
         .ok_or_else(|| "Не знайдено рядок з назвою підрозділу над особовим складом.".to_string())?;
+    if battalion && (banner.number != 6 || crate::bcs_rules::battalion_heading(banner)?.is_some()) {
+        return Err("Не знайдено рядок з назвою батальйону перед основними підрозділами.".into());
+    }
+    let headings = parent_headings(parent_banners, battalion)?;
+    let has_battalion_total = !headings.is_empty();
     if cell(banner, 0).has_formula {
         return Err(
             "Назва підрозділу задана формулою. Збережіть у цьому полі звичайний текст.".into(),
@@ -439,7 +530,7 @@ fn parse_workspace(
     let unit_name = value(banner, 0);
     let battalion_heading = rows
         .iter()
-        .find(|row| row.number == 1 && value(row, 16) == "__BCS_BATTALION_HEADING_V1")
+        .find(|row| row.number == 1 && value(row, 16) == crate::bcs_rules::BATTALION_HEADING_MARKER)
         .map(|row| value(row, 17));
     if battalion_heading.as_ref().is_some_and(|heading| {
         heading.chars().count() > 500 || heading.chars().any(char::is_control)
@@ -464,15 +555,33 @@ fn parse_workspace(
             if count.has_formula {
                 push_warning(&mut warnings, "«По штату» прочитано зі збереженого значення формули; формули під час імпорту не виконуються.".into());
             }
-            parsed_count(&count.value).filter(|count| *count > 0)
-        }).unwrap_or_else(|| {
-            push_warning(&mut warnings, "Не знайдено коректної чисельності «По штату». Вкажіть її в параметрах підрозділу.".into());
-            0
+            parsed_count(&count.value).filter(|count| (battalion && !has_battalion_total) || *count > 0)
         });
+    if battalion && authorized_strength.is_none() {
+        return Err("Не знайдено коректної чисельності за штатом у БЧС батальйону.".into());
+    }
+    let authorized_strength = authorized_strength.unwrap_or_else(|| {
+        push_warning(
+            &mut warnings,
+            "Не знайдено коректної чисельності «По штату». Вкажіть її в параметрах підрозділу."
+                .into(),
+        );
+        0
+    });
 
     let mut groups: Vec<Vec<&SheetRow>> = Vec::new();
     let mut current_end = 0usize;
     for row in data_rows {
+        if headings.contains_key(&row.number) {
+            current_end = 0;
+            continue;
+        }
+        if battalion && cell(row, 25).value.trim() == crate::bcs_rules::BATTALION_HEADING_MARKER {
+            return Err(format!(
+                "Рядок {}. Пошкоджено об’єднаний заголовок основного підрозділу.",
+                row.number
+            ));
+        }
         let has_person = has_person_data(row);
         let has_block = (0..10).any(|column| !value(row, column).is_empty());
         let merged_group = merges.iter().find(|merge| {
@@ -523,7 +632,8 @@ fn parse_workspace(
     }
     let mut blocks: Vec<ImportedBlock> = Vec::new();
     let mut people_by_slot = BTreeMap::new();
-    let mut singleton_indices = HashMap::<String, usize>::new();
+    let mut singleton_indices = HashMap::<(Option<String>, String), usize>::new();
+    let mut battalion_strengths = HashMap::new();
     let mut missing_locations = 0usize;
     let mut unknown_locations = 0usize;
     let mut incomplete_people = 0usize;
@@ -537,7 +647,7 @@ fn parse_workspace(
     for (group_index, group) in groups.into_iter().enumerate() {
         let anchor = group[0];
         let metadata = |column| metadata_value(rows, merges, anchor, column);
-        let section = metadata(0);
+        let section = metadata(if battalion { 16 } else { 0 });
         let kind = if semantic_kinds {
             let stored_kind = value(anchor, 19);
             let kind = crate::bcs_rules::validated_kind(&stored_kind).ok_or_else(|| {
@@ -560,12 +670,19 @@ fn parse_workspace(
             block_kind(&section, !metadata(4).is_empty()).to_string()
         };
         let crew = kind == "crew";
-        let name = if crew {
-            metadata(4)
-        } else if section.is_empty() {
-            "Інші".into()
+        let (battalion_unit, battalion_strength, name) = if battalion {
+            let (unit, strength, name) =
+                battalion_block(&group, &headings, &mut battalion_strengths)?;
+            (Some(unit), Some(strength), name)
         } else {
-            section.clone()
+            let name = if crew {
+                metadata(4)
+            } else if section.is_empty() {
+                "Інші".into()
+            } else {
+                section.clone()
+            };
+            (None, None, name)
         };
         let name = if name.is_empty() {
             push_warning(
@@ -604,9 +721,21 @@ fn parse_workspace(
                     .get(group_index)
                     .map_or(usize::MAX, |next| next - 1),
             );
+        if has_battalion_total && headings.range(anchor.number..=merged_end).next().is_some() {
+            return Err(format!(
+                "Рядок {}. Блок перекриває заголовок наступного підрозділу.",
+                anchor.number
+            ));
+        }
         let physical_slots = group
             .last()
             .map_or(1, |row| row.number.max(merged_end) - anchor.number + 1);
+        if physical_slots > 2_000 {
+            return Err(format!(
+                "Рядок {}: у блоці понад 2 000 місць.",
+                anchor.number
+            ));
+        }
         let official_cell = metadata_cell(rows, merges, anchor, 6);
         let stated_slots = parsed_count(&official_cell.value);
         if official_cell.has_formula {
@@ -656,10 +785,8 @@ fn parse_workspace(
         if crew && !UAV_TYPES.contains(&uav_type.as_str()) {
             push_warning(&mut warnings, format!("Рядок {}: тип БпАК не розпізнано. Початкове значення збережено; оберіть тип перед експортом.", anchor.number));
         }
-        let merge_index = singleton_indices
-            .get(&kind)
-            .copied()
-            .filter(|_| singleton(&kind));
+        let singleton_key = (battalion_unit.clone(), kind.clone());
+        let merge_index = singleton_indices.get(&singleton_key).copied();
         let (block_index, offset) = if let Some(index) = merge_index {
             let previous = &blocks[index];
             if previous.position_name != metadata(1)
@@ -689,12 +816,14 @@ fn parse_workspace(
             let index = blocks.len();
             let id = format!("imported-row-{}", anchor.number);
             if singleton(&kind) {
-                singleton_indices.insert(kind.clone(), index);
+                singleton_indices.insert(singleton_key, index);
             }
             blocks.push(ImportedBlock {
                 id,
                 kind: kind.clone(),
                 name,
+                battalion_unit,
+                battalion_strength,
                 position_name: metadata(1),
                 slots,
                 status,
@@ -707,6 +836,9 @@ fn parse_workspace(
             (index, 0)
         };
         let id = &blocks[block_index].id;
+        if people_by_slot.len() + slots as usize > 20_000 {
+            return Err("БЧС містить понад 20 000 місць.".into());
+        }
         for slot in 0..slots {
             let physical_row = anchor.number + slot as usize;
             let source = group.iter().find(|row| row.number == physical_row);
@@ -756,7 +888,19 @@ fn parse_workspace(
     }
     let has_company = blocks.iter().any(|block| block.kind == "companyManagement");
     let has_platoon = blocks.iter().any(|block| block.kind == "platoonManagement");
-    let structure_type = if has_company {
+    let structure_type = if battalion {
+        if has_battalion_total && headings.len() != battalion_strengths.len() {
+            return Err(
+                "Виявлено порожній або повторний заголовок основного підрозділу батальйону.".into(),
+            );
+        }
+        if !has_battalion_total
+            && battalion_strengths.values().sum::<i64>() != i64::from(authorized_strength)
+        {
+            return Err("Загальна чисельність за штатом не збігається із сумою основних підрозділів батальйону.".into());
+        }
+        "battalion"
+    } else if has_company {
         "company"
     } else if has_platoon || normalized(&unit_name).contains("взвод") {
         "platoon"
@@ -768,12 +912,14 @@ fn parse_workspace(
     } else {
         ("platoonManagement", "Управління взводу")
     };
-    if !blocks.iter().any(|block| block.kind == management.0) {
+    if !battalion && !blocks.iter().any(|block| block.kind == management.0) {
         let id = "imported-required-management".to_string();
         blocks.push(ImportedBlock {
             id: id.clone(),
             kind: management.0.into(),
             name: management.1.into(),
+            battalion_unit: None,
+            battalion_strength: None,
             position_name: String::new(),
             slots: 1,
             status: String::new(),
@@ -821,6 +967,7 @@ fn parse_workspace(
         battalion_heading,
         report_date,
         structure_type: structure_type.into(),
+        battalion_total: has_battalion_total.then_some(true),
         authorized_strength,
         blocks,
         people_by_slot,
@@ -942,6 +1089,10 @@ mod tests {
     fn keeps_all_personnel_fields_blocks_and_independent_actual_count() {
         let (rows, merges) = fixture();
         let workspace = parse_workspace(&rows, &merges).unwrap();
+        let json = serde_json::to_value(&workspace).unwrap();
+        assert!(json.get("battalionTotal").is_none());
+        assert!(json["blocks"][0].get("battalionUnit").is_none());
+        assert!(json["blocks"][0].get("battalionStrength").is_none());
         assert_eq!(workspace.unit_name, "1 РУБАК");
         assert_eq!(workspace.report_date, "2026-10-08");
         assert_eq!(workspace.authorized_strength, 13);
@@ -1271,6 +1422,213 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(original_people, restored_people);
+    }
+
+    #[test]
+    fn battalion_xlsx_preserves_parents_child_names_and_independent_management_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("battalion.xlsx");
+        let people = ["m", "s", "s", "d", "c1", "c2"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| {
+                json!({
+                    "blockId": id, "fullName":format!("ПРИКЛАД-{index} Ім’я"),
+                    "rank":"солдат", "location":"ПУ", "note":format!("Примітка {index}")
+                })
+            })
+            .collect::<Vec<_>>();
+        let request = serde_json::from_value(json!({
+            "unitName":"Тестовий батальйон", "reportDate":"14.12.2026",
+            "structureType":"battalion", "authorizedStrength":124, "outputPath":path,
+            "blocks":[
+                {"id":"m","kind":"independent","name":"Управління батальйону","slots":1,
+                 "battalionUnit":"management","battalionStrength":2},
+                {"id":"s","kind":"independent","name":"Сектор обліку","slots":2,
+                 "battalionUnit":"staff","battalionStrength":6},
+                {"id":"d","kind":"department","name":"Діловодство","slots":1,
+                 "battalionUnit":"staff","battalionStrength":6},
+                {"id":"c1","kind":"companyManagement","name":"Управління роти","slots":1,
+                 "battalionUnit":"company1","battalionStrength":7},
+                {"id":"c2","kind":"companyManagement","name":"Управління роти","slots":1,
+                 "battalionUnit":"company2","battalionStrength":9}
+            ], "people":people,
+        }))
+        .unwrap();
+        crate::generator::export_filled(request).unwrap();
+        let restored = import_bcs_editor(path.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(restored.structure_type, "battalion");
+        // The total is for the whole battalion, including units with separate workbooks.
+        assert_eq!(restored.authorized_strength, 124);
+        assert_eq!(restored.unit_name, "Тестовий батальйон");
+        assert_eq!(restored.blocks.len(), 5);
+        assert_eq!(restored.people_by_slot.len(), 6);
+        assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+        let saved = serde_json::to_value(&restored).unwrap();
+        assert_eq!(saved["battalionTotal"], true);
+        for (i, (unit, strength, name, index)) in [
+            ("management", 2, "Управління батальйону", 0),
+            ("staff", 6, "Сектор обліку", 1),
+            ("staff", 6, "Діловодство", 3),
+            ("company1", 7, "Управління роти", 4),
+            ("company2", 9, "Управління роти", 5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let block = &saved["blocks"][i];
+            assert_eq!(block["battalionUnit"], unit);
+            assert_eq!(block["battalionStrength"], strength);
+            assert_eq!(block["name"], name);
+            let id = &restored.blocks[i].id;
+            assert_eq!(
+                restored.people_by_slot[&format!("{id}:0")].note,
+                format!("Примітка {index}")
+            );
+        }
+        assert_eq!(restored.blocks[1].slots, 2);
+        assert_eq!(
+            restored.people_by_slot["imported-row-10:1"].note,
+            "Примітка 2"
+        );
+        assert_eq!(
+            restored
+                .blocks
+                .iter()
+                .map(|block| block.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "imported-row-8",
+                "imported-row-10",
+                "imported-row-12",
+                "imported-row-14",
+                "imported-row-16"
+            ]
+        );
+
+        let mut archive = ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
+        let merges = read_merges(&mut archive).unwrap();
+        for (number, column, new_value) in [
+            (4, 23, ""),
+            (7, 25, ""),                    // Missing heading marker
+            (7, 12, "Людина"),              // Never discard a person in a header
+            (9, 0, "Медпункт"),             // Heading differs from its parent id
+            (9, 24, "5"),                   // Heading disagrees with the child metadata
+            (10, 0, "Штаб\nСектор обліку"), // Legacy prefix in a marked workbook
+            (11, 24, "5"),                  // Conflicting strengths within a merged block
+            (11, 23, "management"),         // Splitting a merged block across parents
+            (11, 25, "Інша назва"),
+            (11, 16, "Інша назва"),
+            (12, 24, "7"), // Two strengths for one parent
+            (11, 23, "missing"),
+            (14, 23, "company2"), // Child outside its declared parent
+        ] {
+            let mut corrupt = rows.clone();
+            let row = corrupt.iter_mut().find(|r| r.number == number).unwrap();
+            row.cells[column].value = new_value.into();
+            assert!(
+                parse_workspace(&corrupt, &merges).is_err(),
+                "{number} / {column}"
+            );
+        }
+        let mut missing = rows.clone();
+        missing.retain(|row| row.number != 9);
+        assert!(parse_workspace(&missing, &merges).is_err());
+        let mut empty = rows.clone();
+        empty.retain(|row| row.number != 14);
+        assert!(parse_workspace(&empty, &merges).is_err());
+        let mut duplicated = rows.clone();
+        for row in &mut duplicated {
+            if matches!(row.number, 15 | 16) {
+                row.cells[23].value = "company1".into();
+                row.cells[24].value = "7".into();
+                if row.number == 15 {
+                    row.cells[0].value = "1 рота".into();
+                }
+            }
+        }
+        assert!(parse_workspace(&duplicated, &merges).is_err());
+        let mut zero = rows.clone();
+        let total = zero
+            .iter_mut()
+            .find(|row| value(row, 4) == "По штату")
+            .unwrap();
+        total.cells[5].value = "0".into();
+        assert!(parse_workspace(&zero, &merges).is_err());
+    }
+
+    #[test]
+    fn battalion_xlsx_without_companies_does_not_inject_an_extra_management_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("staff.xlsx");
+        let request = serde_json::from_value(json!({
+            "unitName":"Тестовий батальйон", "reportDate":"14.12.2026", "outputPath":path,
+            "structureType":"battalion", "authorizedStrength":56,
+            "blocks":[{"id":"s","kind":"independent","name":"Штаб","slots":1,
+                       "battalionUnit":"staff","battalionStrength":0}],
+            "people":[{"blockId":"s", "fullName":"ПРИКЛАД Ім’я", "rank":"солдат", "location":"ПУ"}],
+        }))
+        .unwrap();
+        crate::generator::export_filled(request).unwrap();
+        let restored = import_bcs_editor(path.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(restored.structure_type, "battalion");
+        assert_eq!(restored.authorized_strength, 56);
+        assert_eq!(restored.blocks.len(), 1);
+        assert_eq!(restored.blocks[0].battalion_unit.as_deref(), Some("staff"));
+        assert_eq!(restored.blocks[0].battalion_strength, Some(0));
+        assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+    }
+
+    #[test]
+    fn legacy_battalion_without_bars_retains_its_prefix_layout_and_subtotals() {
+        let (mut rows, mut merges) = fixture();
+        rows.retain(|row| matches!(row.number, 1 | 4 | 6 | 7 | 8 | 15 | 16));
+        merges.retain(|merge| merge.first_row == 6);
+        let header = rows.iter_mut().find(|row| row.number == 4).unwrap();
+        header.cells.resize_with(26, Cell::default);
+        header.cells[19].value = "__BCS_KIND_V1".into();
+        for (column, marker) in crate::bcs_rules::BATTALION_HEADERS.iter().enumerate() {
+            header.cells[23 + column].value = marker.to_string();
+        }
+        for row in rows.iter_mut().filter(|row| matches!(row.number, 7 | 8)) {
+            let name = if row.number == 7 {
+                "Штаб"
+            } else {
+                "Група обліку"
+            };
+            row.cells[..10].fill(Cell::default());
+            row.cells.resize_with(26, Cell::default);
+            row.cells[0].value = if row.number == 7 {
+                name.into()
+            } else {
+                format!("Штаб\n{name}")
+            };
+            row.cells[6].value = "1".into();
+            row.cells[16].value = name.into();
+            row.cells[19].value = "independent".into();
+            row.cells[23].value = "staff".into();
+            row.cells[24].value = "13".into();
+            row.cells[25].value = name.into();
+        }
+        let restored = parse_workspace(&rows, &merges).unwrap();
+        assert_eq!(restored.structure_type, "battalion");
+        assert_eq!(restored.authorized_strength, 13);
+        assert_eq!(restored.blocks.len(), 2);
+        assert_eq!(restored.blocks[1].name, "Група обліку");
+        assert_eq!(restored.people_by_slot.len(), 2);
+        assert!(serde_json::to_value(restored)
+            .unwrap()
+            .get("battalionTotal")
+            .is_none());
+        rows.last_mut().unwrap().cells[5].value = "14".into();
+        assert!(parse_workspace(&rows, &merges).is_err());
+        rows.last_mut().unwrap().cells[5].value = "0".into();
+        for row in rows.iter_mut().filter(|row| matches!(row.number, 7 | 8)) {
+            row.cells[24].value = "0".into();
+        }
+        let restored = parse_workspace(&rows, &merges).unwrap();
+        assert_eq!(restored.authorized_strength, 0);
     }
 
     #[test]

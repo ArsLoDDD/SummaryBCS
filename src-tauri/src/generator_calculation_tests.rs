@@ -383,3 +383,299 @@ fn oversized_output_fails_before_touching_an_existing_destination() {
     assert!(error.contains("20 МБ"));
     assert_eq!(std::fs::read(&path).unwrap(), b"unchanged original");
 }
+
+fn battalion_block(
+    id: &str,
+    kind: &str,
+    name: &str,
+    unit: &str,
+    strength: u32,
+    slots: usize,
+) -> Value {
+    let mut value = block(id, kind, name, slots);
+    value["battalionUnit"] = json!(unit);
+    value["battalionStrength"] = json!(strength);
+    value
+}
+
+fn battalion_request(
+    path: &Path,
+    blocks: Vec<Value>,
+    people: Vec<Value>,
+    strength: u32,
+) -> FilledBcsRequest {
+    serde_json::from_value(json!({
+        "unitName":"Батальйон", "reportDate":"08.10.2026", "structureType":"battalion",
+        "authorizedStrength":strength, "blocks":blocks, "people":people, "outputPath":path.to_string_lossy()
+    })).unwrap()
+}
+
+#[test]
+fn battalion_preserves_child_identity_and_parent_order_without_multiplying_staffing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("groups.xlsx");
+    let blocks = vec![
+        battalion_block(
+            "c2",
+            "companyManagement",
+            "Управління роти",
+            "company2",
+            9,
+            1,
+        ),
+        battalion_block("s1", "independent", "Штаб", "staff", 3, 1),
+        battalion_block("c1a", "department", "Група А", "company1", 8, 2),
+        battalion_block(
+            "c1",
+            "companyManagement",
+            "Управління роти",
+            "company1",
+            8,
+            1,
+        ),
+        battalion_block(
+            "m",
+            "independent",
+            "Управління батальйону",
+            "management",
+            1,
+            1,
+        ),
+    ];
+    let people = vec![
+        person("c2", "Особа П’ята", ""),
+        person("c1a", "Особа Четверта", ""),
+        json!({"blockId":"c1a"}),
+        person("c1", "Особа Третя", ""),
+        person("s1", "Особа Друга", ""),
+        person("m", "Особа Перша", ""),
+    ];
+    export_filled(battalion_request(&path, blocks, people, 80)).unwrap();
+    let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+    let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
+    let at = |number: usize, col: usize| {
+        let row = rows.iter().find(|row| row.number == number).unwrap();
+        assert!(!row.cells[col].has_formula);
+        row.cells[col].value.as_str()
+    };
+    for (offset, marker) in BATTALION_HEADERS.iter().enumerate() {
+        assert_eq!(at(4, offset + 23), *marker);
+    }
+    let sheet = xml(&path);
+    assert_eq!(at(6, 0), "Батальйон");
+    assert_eq!(sheet.matches(BATTALION_HEADING_MARKER).count(), 5); // Q1 plus four bands
+    assert!(sheet.contains(r#"<pane ySplit="6" topLeftCell="A7""#));
+    for (number, id, strength, label) in [
+        (7, "management", 1, "Управління батальйону"),
+        (9, "staff", 3, "Штаб"),
+        (11, "company1", 8, "1 РУБАК"),
+        (15, "company2", 9, "2 РУБАК"),
+    ] {
+        let row = rows.iter().find(|item| item.number == number).unwrap();
+        assert_eq!(row.cells[0].style, Some(6));
+        assert!(sheet.contains(&text_cell(15, number, "", 6)));
+        assert_eq!(at(number, 0), label);
+        assert_eq!(at(number, 25), BATTALION_HEADING_MARKER);
+        assert_eq!(
+            crate::bcs_rules::battalion_heading(row).unwrap(),
+            Some((id.into(), strength))
+        );
+        assert!(sheet.contains(&format!(r#"<mergeCell ref="A{number}:P{number}"/>"#)));
+    }
+    assert_eq!(at(8, 0), "Управління батальйону");
+    assert_eq!(at(10, 0), "Штаб");
+    // A department intentionally precedes management as arranged in the editor.
+    assert_eq!(at(12, 0), "Група А");
+    assert_eq!(at(13, 0), "");
+    assert_eq!(at(14, 0), "Управління роти");
+    assert_eq!(at(16, 0), "Управління роти");
+    assert!(sheet.contains(r#"<mergeCell ref="A12:A13"/>"#));
+    assert!(sheet.contains(r#"sqref="L8:L8 L10:L10 L12:L14 L16:L16""#));
+    assert!(sheet.contains(r#"sqref="O8:O8 O10:O10 O12:O14 O16:O16""#));
+    assert!(sheet.contains(r#"sqref="A8:P8 A10:P10 A12:P14 A16:P16""#));
+    assert!(sheet.contains(r#"<f t="shared" si="11" ref="W12:W14">TRIM("#));
+    assert!(sheet.contains(r#"<c r="W14" s="0" t="str"><f t="shared" si="11"/>"#));
+    assert!(sheet.contains("COUNTIF($W$7:$W$16,&quot;?*&quot;)"));
+    for (row, id, strength) in [
+        (8, "management", "1"),
+        (10, "staff", "3"),
+        (12, "company1", "8"),
+        (13, "company1", "8"),
+        (14, "company1", "8"),
+        (16, "company2", "9"),
+    ] {
+        assert_eq!(at(row, 23), id);
+        assert_eq!(at(row, 24), strength);
+        let data = rows.iter().find(|item| item.number == row).unwrap();
+        assert_eq!(
+            crate::bcs_rules::battalion_row(data).unwrap(),
+            (id.into(), strength.parse().unwrap(), at(row, 25).into())
+        );
+    }
+    for number in [12, 13] {
+        assert_eq!(at(number, 16), "Група А");
+        assert_eq!(at(number, 25), "Група А");
+    }
+    // Totals for independent company files are already included in the
+    // global headcount. Legacy child subtotals must not overwrite it.
+    assert_eq!(total(&sheet, "По штату"), 80);
+    assert_eq!(total(&sheet, "По списку"), 5);
+    assert!(!sheet.contains("company3"));
+}
+
+#[test]
+fn battalion_rejects_unreliable_group_metadata_and_duplicate_assignments_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("existing.xlsx");
+    std::fs::write(&path, b"before").unwrap();
+    let a = battalion_block("a", "custom", "Інші", "staff", 7, 1);
+    let b = battalion_block("b", "department", "Група", "staff", 7, 1);
+    let other = battalion_block("b", "department", "Група", "medical", 5, 1);
+    let people = vec![
+        person("a", "Особа Перша", ""),
+        person("b", "Особа Друга", ""),
+    ];
+    let rejected = |second: Value, entries: Vec<Value>, strength, message: &str| {
+        let error = export_filled(battalion_request(
+            &path,
+            vec![a.clone(), second],
+            entries,
+            strength,
+        ))
+        .unwrap_err();
+        assert!(error.contains(message), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
+    };
+    for (field, bad, message) in [
+        ("battalionUnit", json!("absent"), "основний підрозділ"),
+        ("battalionUnit", Value::Null, "основний підрозділ"),
+        ("battalionStrength", json!(8), "Різна чисельність"),
+        ("name", json!(BATTALION_HEADING_MARKER), "зарезервовано"),
+        ("battalionStrength", json!(20_001), "чисельність за штатом"),
+        ("name", json!("Група\nА"), "в один рядок"),
+        ("kind", json!("custom"), "лише один раз"),
+    ] {
+        let mut invalid = b.clone();
+        invalid[field] = bad;
+        rejected(invalid, people.clone(), 7, message);
+    }
+    rejected(b, people.clone(), 0, "Чисельність за штатом");
+    rejected(
+        other.clone(),
+        vec![people[0].clone(), json!({"blockId":"b"})],
+        12,
+        "немає людей",
+    );
+    rejected(
+        other,
+        vec![people[0].clone(), person("b", "ОСОБА  ПЕРША", "")],
+        12,
+        "Однакове ПІБ",
+    );
+}
+
+#[test]
+fn battalion_accepts_missing_legacy_subtotals_but_requires_a_global_staffing_figure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("strength.xlsx");
+    let people = vec![person("a", "Особа Перша", "")];
+    let mut unit = battalion_block("a", "independent", "Медпункт", "medical", 0, 1);
+    unit.as_object_mut().unwrap().remove("battalionStrength");
+    for invalid in [0, 20_001] {
+        assert!(export_filled(battalion_request(
+            &path,
+            vec![unit.clone()],
+            people.clone(),
+            invalid
+        ))
+        .is_err());
+        assert!(!path.exists());
+    }
+    export_filled(battalion_request(&path, vec![unit], people.clone(), 200)).unwrap();
+    let sheet = xml(&path);
+    assert_eq!(total(&sheet, "По штату"), 200);
+    assert!(sheet.contains(&number_cell(24, 7, 0, 0)));
+    assert!(sheet.contains(&number_cell(24, 8, 0, 0)));
+    let mut company = request(
+        &path,
+        vec![block("a", "companyManagement", "Управління роти", 1)],
+        people,
+    );
+    company.authorized_strength = 0;
+    assert!(export_filled(company.clone()).is_err());
+    company.authorized_strength = 1;
+    export_filled(company).unwrap();
+    let sheet = xml(&path);
+    for marker in BATTALION_HEADERS {
+        assert!(!sheet.contains(marker));
+    }
+}
+
+#[test]
+fn full_battalion_export_keeps_every_child_and_person_in_editor_order_across_all_headings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("full-battalion.xlsx");
+    let units = [
+        "management",
+        "staff",
+        "control",
+        "company1",
+        "company2",
+        "company3",
+        "guard",
+        "isv",
+        "vz",
+        "vtz",
+        "vmz",
+        "medical",
+    ];
+    let mut blocks = Vec::new();
+    let mut people = Vec::new();
+    // Order across parents is canonical. Within each parent and block keep
+    // the input order even when its types and names would sort differently.
+    for unit in units.iter().rev() {
+        for (label, kind) in [("Б", "independent"), ("А", "department")] {
+            let id = format!("{unit}-{label}");
+            blocks.push(battalion_block(
+                &id,
+                kind,
+                &format!("Група {label}"),
+                unit,
+                0,
+                50,
+            ));
+            for index in (1..=50).rev() {
+                people.push(person(&id, &format!("ЗАПИС-{id}-{index}"), "Облік"));
+            }
+        }
+    }
+    export_filled(battalion_request(&path, blocks, people, 1700)).unwrap();
+    let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+    xlsx::validate_archive(&mut archive).unwrap();
+    let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
+    let mut body = rows.iter().filter(|row| row.number >= 7);
+    for unit in units {
+        let heading = body.next().unwrap();
+        assert_eq!(
+            crate::bcs_rules::battalion_heading(heading).unwrap(),
+            Some((unit.into(), 0))
+        );
+        for label in ["Б", "А"] {
+            for index in (1..=50).rev() {
+                let row = body.next().unwrap();
+                assert_eq!(row.cells[23].value, unit);
+                assert_eq!(row.cells[25].value, format!("Група {label}"));
+                assert_eq!(
+                    row.cells[12].value,
+                    format!("ЗАПИС-{unit}-{label}-{index}").to_uppercase()
+                );
+            }
+        }
+    }
+    let sheet = xml(&path);
+    assert_eq!(total(&sheet, "По штату"), 1700);
+    assert_eq!(total(&sheet, "По списку"), 1200);
+    assert_eq!(total(&sheet, "Загалом"), 1200);
+    assert_eq!(total(&sheet, "Група Б"), 600);
+    assert_eq!(sheet.matches(BATTALION_HEADING_MARKER).count(), 13); // Q1 and 12 bands
+}

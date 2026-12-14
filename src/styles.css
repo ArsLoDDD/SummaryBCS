@@ -196,6 +196,12 @@ button:disabled {
 .editor-data-transfer-header[hidden] { display: none; }
 .editor-data-transfer-header h2 { margin: 0; font-size: 18px; }
 .editor-data-transfer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.editor-data-transfer-actions .editor-reset-button { color: #a62828; border-color: #e4b2ad; margin-left: 6px; }
+.editor-data-transfer-actions .editor-reset-button:hover:not(:disabled) { background: #fff3f1; border-color: #b52c2c; }
+.bcs-data-modal.editor-reset-dialog { width: min(540px, 100%); }
+.editor-reset-dialog .bcs-data-modal-content { display: grid; gap: 15px; }
+.editor-reset-dialog p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.editor-reset-hint { padding: 10px 12px; background: #f3f6fb; color: #405473; border-radius: 6px; font-size: 13px; }
 .jbd-workspace { display: flex; flex-direction: column; background: #f5f7fa; }
 .jbd-workspace > header { padding: 16px 20px; border-bottom: 1px solid #dfe5ee; background: #fff; }
 .jbd-workspace h2 { margin: 0; font-size: 20px; }

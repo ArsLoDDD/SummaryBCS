@@ -1,3 +1,6 @@
+import BcsRankPanel from "./BcsRankPanel";
+import { combineRanks, rankTotal } from "./bcsRanks";
+import { bcsFileName } from "./bcsFileName";
 import { type ReactNode, type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
@@ -25,7 +28,7 @@ import {
   type ComparisonResult,
   type ExportRequest,
   type ImportPreview,
-  moveUnit,
+  type UnitPreview,
 } from "./model";
 import {
   appendComparisonFileBatch,
@@ -33,6 +36,11 @@ import {
   type ComparisonSide,
   importSummaryFileBatch,
   nativeFileDropAction,
+  reorderSummaryUnit,
+  resetSummaryOrder,
+  summarySelection,
+  summaryStrengthState,
+  type SummaryPreview,
 } from "./summaryFiles";
 
 type AppTab = "summary" | "comparison";
@@ -77,8 +85,18 @@ function Notification({ kind, children }: { kind: "error" | "success"; children:
   return <TransientNotification kind={kind}>{children}</TransientNotification>;
 }
 
+export function SummaryUnitInfo({ unit }: { unit: UnitPreview }) {
+  const staffing = unit.battalionUnit && !unit.authorizedStrength ? "" : ` · За штатом ${unit.authorizedStrength}`;
+  return <div className="unit-main">
+    <strong>{unit.unitName}</strong>
+    <span title={unit.path}>
+      {unit.battalionUnit ? "БЧС батальйону" : "Окремий БЧС"} · За списком {unit.ranks ? rankTotal(unit.ranks.listed) : unit.personnelCount}{staffing} · {unit.fileName}
+    </span>
+  </div>;
+}
+
 function SummaryWorkflow({ active }: { active: boolean }) {
-  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [preview, setPreview] = useState<SummaryPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [donePath, setDonePath] = useState("");
@@ -91,9 +109,10 @@ function SummaryWorkflow({ active }: { active: boolean }) {
   const settingsRead = useRef<Promise<SummaryBcsSettings> | null>(null);
   const settingsQueue = useMemo(() => new WorkspaceSaveQueue((payload) => invoke<void>("save_workspace_draft", { variant: "summary-settings", payload })), []);
   const { battalionName, battalionHeading, authorizedStrength } = settings;
-  const fileStrength = preview?.units.reduce((sum, unit) => sum + unit.authorizedStrength, 0);
-  const invalidStrength = !!strengthInput?.trim() && parseSummaryStrength(strengthInput) === undefined;
+  const staffing = summaryStrengthState(preview, authorizedStrength, strengthInput);
+  const shortName = battalionName.trim() || preview?.battalionName?.trim() || "";
   function editStrength(text: string) {
+    if (staffing.locked) return;
     setStrengthInput(text);
     const strength = parseSummaryStrength(text);
     if (strength === undefined && text.trim()) return;
@@ -120,7 +139,7 @@ function SummaryWorkflow({ active }: { active: boolean }) {
     void settingsQueue.enqueue(JSON.stringify(settings)).catch((cause: unknown) => setError(`Не вдалося зберегти параметри БЧС: ${messageFrom(cause)}`));
   }, [native, settingsReady, settingsBlocked, settings, settingsQueue]);
 
-  const order = useMemo(() => preview?.units.map((unit) => unit.id) ?? [], [preview]);
+  const selection = useMemo(() => preview ? summarySelection(preview) : null, [preview]);
 
   const importPaths = useCallback(async (paths: string[]) => {
     if (paths.length === 0 || busyRef.current) return;
@@ -131,6 +150,7 @@ function SummaryWorkflow({ active }: { active: boolean }) {
     try {
       const next = await importSummaryFileBatch(preview, paths, (allPaths) =>
         invoke<ImportPreview>("import_bcs_files", { paths: allPaths }));
+      if (typeof next?.battalionStrength === "number") setStrengthInput(null);
       setPreview(next);
     } catch (cause) {
       setError(messageFrom(cause));
@@ -180,13 +200,12 @@ function SummaryWorkflow({ active }: { active: boolean }) {
   }, [donePath]);
 
   function reorder(from: number, to: number) {
-    setPreview((current) =>
-      current ? { ...current, units: moveUnit(current.units, from, to) } : current,
-    );
+    setPreview((current) => current ? reorderSummaryUnit(current, from, to) : current);
+    setDonePath("");
   }
 
   async function exportFile() {
-    if (!preview || busyRef.current || settingsDisabled || invalidStrength) return;
+    if (!preview || !selection || busyRef.current || settingsDisabled || staffing.invalid) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -195,18 +214,17 @@ function SummaryWorkflow({ active }: { active: boolean }) {
       await trackWorkspaceOperation(pendingWrite, async () => {
         const outputPath = await save({
           title: "Зберегти зведений БЧС",
-          defaultPath: `Зведення_БЧС_${preview.date.replaceAll(".", "-")}.xlsx`,
+          defaultPath: bcsFileName("summary", shortName, preview.date),
           filters: [{ name: "Excel", extensions: ["xlsx"] }],
         });
         if (!outputPath) return;
         const saved = await invoke<string>("export_summary", {
           request: {
-            paths: preview.units.map((unit) => unit.path),
-            unitOrder: order,
+            ...selection,
             outputPath,
             continuous,
-            authorizedStrength,
-            battalionName: battalionName.trim(),
+            authorizedStrength: staffing.authorizedStrength,
+            battalionName: shortName,
             battalionHeading: battalionHeading.trim(),
           } satisfies ExportRequest,
         });
@@ -231,17 +249,15 @@ function SummaryWorkflow({ active }: { active: boolean }) {
         <label className="summary-strength">
           За штатом
           <input aria-label="За штатом" aria-describedby="summary-strength-hint" type="text" inputMode="numeric"
-            value={strengthInput ?? String(authorizedStrength ?? fileStrength ?? "")} placeholder="Авто"
-            disabled={settingsDisabled} aria-invalid={invalidStrength} onFocus={(event) => event.currentTarget.select()}
+            value={staffing.value} readOnly={staffing.locked} placeholder="Авто"
+            disabled={settingsDisabled} aria-invalid={staffing.invalid} onFocus={(event) => event.currentTarget.select()}
             onChange={(event) => editStrength(event.currentTarget.value)}
-            onBlur={() => { if (!invalidStrength) setStrengthInput(null); }} />
+            onBlur={() => { if (!staffing.invalid) setStrengthInput(null); }} />
         </label>
-        <span id="summary-strength-hint" role="status" className={invalidStrength ? "summary-strength-error" : undefined}>
-          {invalidStrength ? "Укажіть ціле додатне число до 15 цифр або очистьте поле."
-            : authorizedStrength === undefined ? "Автоматично з файлів підрозділів"
-              : fileStrength === undefined ? "Вказано вручну" : `Вказано вручну · Сума з файлів — ${fileStrength}`}
+        <span id="summary-strength-hint" role="status" className={staffing.invalid ? "summary-strength-error" : undefined}>
+          {staffing.hint}
         </span>
-        {(invalidStrength || authorizedStrength !== undefined) &&
+        {!staffing.locked && (staffing.invalid || authorizedStrength !== undefined) &&
           <button type="button" disabled={settingsDisabled} onClick={() => { editStrength(""); setStrengthInput(null); }}>
             Брати з файлів
           </button>}
@@ -251,7 +267,8 @@ function SummaryWorkflow({ active }: { active: boolean }) {
         <section className={`empty-panel${isDraggingFiles ? " dragging" : ""}`}>
           <FileSpreadsheet size={40} aria-hidden="true" />
           <h2>{isDraggingFiles ? "Відпустіть файли тут" : "Оберіть файли підрозділів"}</h2>
-          <p>Додайте щонайменше два XLSX-файли БЧС за одну дату.</p>
+          <p>Додайте БЧС батальйону або щонайменше два окремі БЧС за одну дату.</p>
+          <p>Підрозділи з батальйонного XLSX з’являться окремими рядками. Можна додати й файли рот.</p>
           <button className="primary-button" onClick={chooseFiles} disabled={busy}>
             {busy && <LoaderCircle className="spin" size={18} />}
             Обрати файли
@@ -262,9 +279,13 @@ function SummaryWorkflow({ active }: { active: boolean }) {
           <div className="panel-header">
             <div>
               <h2>Підрозділи</h2>
-              <p>{isDraggingFiles ? "Відпустіть файли, щоб додати їх до зведення." : "Перетягніть рядки, щоб змінити порядок у файлі."}</p>
+              <p>{isDraggingFiles ? "Відпустіть файли, щоб додати їх до зведення." : "Змініть порядок рядків перетягуванням або стрілками."}</p>
             </div>
             <div className="summary-file-actions">
+              {preview.defaultUnits && <button type="button" className="text-button" disabled={busy}
+                onClick={() => { setPreview(resetSummaryOrder(preview)); setDonePath(""); }}>
+                Відновити початковий порядок
+              </button>}
               <button type="button" className="icon-button" title="Додати файли" aria-label="Додати файли" onClick={chooseFiles} disabled={busy}>
                 <FilePlus2 size={18} aria-hidden="true" />
               </button>
@@ -279,12 +300,14 @@ function SummaryWorkflow({ active }: { active: boolean }) {
           </div>
 
           <div className="summary-line">
-            <strong className="summary-bcs-title">ЗВЕДЕНИЙ БЧС{battalionName.trim() && " " + battalionName.trim()}</strong>
+            <strong className="summary-bcs-title">ЗВЕДЕНИЙ БЧС{shortName && " " + shortName}</strong>
             <span>Дата: <b>{preview.date}</b></span>
+            <span>Файлів: <b>{selection?.paths.length}</b></span>
             <span>Підрозділів: <b>{preview.units.length}</b></span>
             <span>Особового складу: <b>{preview.totalPersonnel}</b></span>
           </div>
 
+          <BcsRankPanel total={combineRanks(preview.units)} units={preview.units} />
           <ol className="unit-list">
             {preview.units.map((unit, index) => (
               <li
@@ -300,10 +323,7 @@ function SummaryWorkflow({ active }: { active: boolean }) {
               >
                 <GripVertical className="drag-handle" size={20} aria-hidden="true" />
                 <span className="order-number">{index + 1}</span>
-                <div className="unit-main">
-                  <strong>{unit.unitName}</strong>
-                  <span>{unit.fileName} · {unit.personnelCount} осіб · {unit.authorizedStrength} за штатом</span>
-                </div>
+                <SummaryUnitInfo unit={unit} />
                 <div className="reorder-buttons">
                   <button aria-label={`Перемістити ${unit.unitName} вище`} disabled={busy || index === 0} onClick={() => reorder(index, index - 1)}><ArrowUp size={17} /></button>
                   <button aria-label={`Перемістити ${unit.unitName} нижче`} disabled={busy || index === preview.units.length - 1} onClick={() => reorder(index, index + 1)}><ArrowDown size={17} /></button>
@@ -315,12 +335,12 @@ function SummaryWorkflow({ active }: { active: boolean }) {
           <footer className="action-row">
             <label className="summary-battalion-name"><span>Коротка назва батальйону</span>
               <input aria-label="Коротка назва батальйону для БЧС" maxLength={250} value={battalionName}
-                disabled={settingsDisabled} required={continuous}
+                disabled={settingsDisabled} required={continuous && !preview.battalionName}
                 onChange={(event) => setSettings((current) => ({ ...current, battalionName: event.target.value }))}
-                placeholder="Назва для зведеного БЧС" />
+                placeholder={preview.battalionName || "Назва для зведеного БЧС"} />
             </label>
             <label className="summary-battalion-name"><span>Старший підрозділ у заголовку БЧС</span><input aria-label="Старший підрозділ у заголовку зведеного БЧС" maxLength={500} value={battalionHeading} disabled={settingsDisabled} onChange={(event) => setSettings((current) => ({ ...current, battalionHeading: event.target.value }))} /></label>
-            <button className="primary-button" onClick={exportFile} disabled={settingsDisabled || invalidStrength || (continuous && !battalionName.trim())}>
+            <button className="primary-button" onClick={exportFile} disabled={settingsDisabled || staffing.invalid || (continuous && !shortName)}>
               {busy && <LoaderCircle className="spin" size={18} />}
               Сформувати XLSX
             </button>

@@ -41,6 +41,9 @@ fn unit(id: &str, name: &str, date: &str, authorized: i64, rows: Vec<BcsRow>) ->
         is_summary: false,
         authorized_strength: authorized,
         unit_authorized: BTreeMap::new(),
+        battalion_unit: None,
+        source_battalion_name: None,
+        battalion_strength: None,
         unit_authorized_sum: None,
         rows,
     }
@@ -610,4 +613,30 @@ fn large_export_reimport_retains_fifty_units_five_thousand_people_and_one_thousa
         .units
         .values()
         .all(|unit| unit.authorized == Some(120)));
+}
+
+#[test]
+fn comparison_display_formats_old_uppercase_names_without_changing_identity() {
+    let mut old = person(1, "department", "Група", "ПУ");
+    old.full_name = "ШЕВЧЕНКО ІВАН ОЛЕКСІЙОВИЧ".into();
+    let mut current = old.clone();
+    current.full_name = "шевченко Іван Олексійович".into();
+    assert!(!compare(vec![old.clone()], vec![current.clone()]).has_changes);
+    current.location = "ВІДП".into();
+    let mut gone = person(2, "department", "Група", "ПУ");
+    gone.full_name = "КОВАЛЬ ОЛЬГА ЮРІЇВНА".into();
+    let mut added = person(3, "department", "Група", "ПУ");
+    added.full_name = "МЕЛЬНИК мАР’ЯН ПЕТРОВИЧ".into();
+    let result = compare(vec![old, gone], vec![current, added]);
+    assert_eq!(result.personnel_changes.len(), 3);
+    for (kind, expected) in [
+        ("changed", "ШЕВЧЕНКО Іван Олексійович"),
+        ("added", "МЕЛЬНИК Мар’ян Петрович"),
+        ("removed", "КОВАЛЬ Ольга Юріївна"),
+    ] {
+        assert!(result
+            .personnel_changes
+            .iter()
+            .any(|item| item.kind == kind && item.person_name == expected));
+    }
 }

@@ -1,4 +1,12 @@
-use crate::bcs_rules::{assignment_key, is_tvo_position, person_key, validated_kind};
+#[path = "bcs_ranks.rs"]
+mod ranks;
+use ranks::RankBreakdown;
+
+use crate::bcs_rules::{
+    assignment_key, battalion_heading, battalion_order_for_name, battalion_row,
+    battalion_section_matches, battalion_unit, current_battalion_label, format_full_name,
+    has_battalion_header, is_tvo_position, person_key, validated_kind,
+};
 use crate::xlsx::{self, Cell, SheetRow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -80,7 +88,19 @@ struct ParsedBcs {
     date: String,
     is_summary: bool,
     authorized_strength: i64,
+    // The split unit keeps the editor's short battalion name for Save As.
+    // Comparison history and the original file stay unchanged.
+    #[serde(skip)]
+    source_battalion_name: Option<String>,
+    // A raw battalion file uses canonical parent IDs until it is split.
+    // Imported summaries use normalized unit names from the analytics sheet.
     unit_authorized: BTreeMap<String, i64>,
+    // Each split part keeps its identity and the shared, authoritative total
+    // so reordering or a trip through saved comparison history cannot lose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    battalion_unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    battalion_strength: Option<i64>,
     // Only present when the verified sum of the unit rows differs from the
     // explicitly entered total. Older comparison snapshots omit this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,6 +111,9 @@ struct ParsedBcs {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnitPreview {
+    ranks: RankBreakdown,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    battalion_unit: Option<String>,
     id: String,
     path: String,
     file_name: String,
@@ -104,6 +127,10 @@ pub struct UnitPreview {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    battalion_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    battalion_strength: Option<i64>,
     date: String,
     total_rows: usize,
     total_personnel: usize,
@@ -203,6 +230,8 @@ const ABSENT_LOCATIONS: [&str; 8] = [
 
 #[derive(Debug, Clone, PartialEq)]
 struct UnitAnalytics {
+    ranks: RankBreakdown,
+    known_strength: bool,
     unit_name: String,
     authorized: i64,
     listed: i64,
@@ -225,7 +254,7 @@ struct AnalyticsData {
 struct ChartSeries {
     name: String,
     value_column: String,
-    values: Vec<f64>,
+    values: Vec<Option<f64>>,
 }
 
 #[derive(Debug, Clone)]
@@ -407,10 +436,41 @@ fn kind_is_external(kind: &str) -> bool {
 }
 
 const SUMMARY_STRENGTH: &str = "Загальний штат";
+const BATTALION_TOTAL_SOURCE: &str = "За БЧС батальйону";
 const UNIT_STRENGTH_SUM: &str = "Сума штатів";
 const MAX_SUMMARY_STRENGTH: i64 = 999_999_999_999_999;
 
+fn validate_battalion_total(count: i64) -> Result<(), String> {
+    if !(1..=20_000).contains(&count) {
+        return Err("У батальйонному БЧС вкажіть загальний штат від 1 до 20 000.".into());
+    }
+    Ok(())
+}
+
+/// An editor battalion covers the entire establishment, including companies
+/// that provide their own rosters. Never add those companies a second time.
+fn fixed_battalion_strength(units: &[ParsedBcs]) -> Result<Option<i64>, String> {
+    let mut fixed = None;
+    for count in units.iter().filter_map(|unit| unit.battalion_strength) {
+        validate_battalion_total(count)?;
+        if fixed.is_some_and(|prior| prior != count) {
+            return Err(
+                "У батальйонних БЧС різний загальний штат. Перевірте файли за цю дату.".into(),
+            );
+        }
+        fixed = Some(count);
+    }
+    Ok(fixed)
+}
+
 fn sum_authorized_strength(units: &[ParsedBcs]) -> Result<i64, String> {
+    if let Some(total) = fixed_battalion_strength(units)? {
+        return Ok(total);
+    }
+    sum_unit_strengths(units)
+}
+
+fn sum_unit_strengths(units: &[ParsedBcs]) -> Result<i64, String> {
     units.iter().try_fold(0i64, |total, unit| {
         total
             .checked_add(unit.authorized_strength)
@@ -430,6 +490,8 @@ fn unit_authorized_from_analytics(
     {
         return None;
     }
+    let totals = rows.iter().find(|row| row.number == 3);
+    let from_battalion = totals.is_some_and(|row| cell(row, 2).value == BATTALION_TOTAL_SOURCE);
     let mut counts = BTreeMap::new();
     let mut sum = 0i64;
     for row in rows.iter().filter(|row| row.number >= 6) {
@@ -441,7 +503,11 @@ fn unit_authorized_from_analytics(
         if name.has_formula || count.has_formula {
             return None;
         }
-        let count = parse_integer(&count.value, "По штату").ok()?;
+        let count = if from_battalion && count.value.trim().is_empty() {
+            0
+        } else {
+            parse_integer(&count.value, "По штату").ok()?
+        };
         sum = sum.checked_add(count)?;
         if counts.insert(normalize(&name.value), count).is_some() {
             return None;
@@ -453,15 +519,18 @@ fn unit_authorized_from_analytics(
 
     // A different overall total is legitimate only when both direct numbers
     // in the exported analytics row agree with the footer and source rows.
-    let totals = rows.iter().find(|row| row.number == 3);
     if let Some(row) = totals.filter(|row| {
-        cell(row, 0).value == SUMMARY_STRENGTH || cell(row, 2).value == UNIT_STRENGTH_SUM
+        from_battalion
+            || cell(row, 0).value == SUMMARY_STRENGTH
+            || cell(row, 2).value == UNIT_STRENGTH_SUM
     }) {
+        let check = cell(row, if from_battalion { 19 } else { 3 });
         if (0..4).any(|index| cell(row, index).has_formula)
+            || check.has_formula
             || cell(row, 0).value != SUMMARY_STRENGTH
-            || cell(row, 2).value != UNIT_STRENGTH_SUM
+            || (!from_battalion && cell(row, 2).value != UNIT_STRENGTH_SUM)
             || parse_integer(&cell(row, 1).value, SUMMARY_STRENGTH).ok()? != total
-            || parse_integer(&cell(row, 3).value, UNIT_STRENGTH_SUM).ok()? != sum
+            || parse_integer(&check.value, UNIT_STRENGTH_SUM).ok()? != sum
             || !(1..=MAX_SUMMARY_STRENGTH).contains(&total)
         {
             return None;
@@ -519,6 +588,84 @@ fn hash_file(path: &Path) -> Result<String, String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
+}
+
+// X:Z repeat the parent, strength and raw block name on each physical row.
+// Check them against the visible block and Q before separating the units.
+#[derive(Default)]
+struct BattalionGroups {
+    strengths: BTreeMap<String, i64>,
+    block_name: String,
+    heading: Option<String>,
+}
+
+impl BattalionGroups {
+    fn start_unit(&mut self, id: String, strength: i64, row: usize) -> Result<(), String> {
+        if (self.heading.is_none() && !self.strengths.is_empty())
+            || (self.heading.is_some() && self.block_name.is_empty())
+            || self.strengths.contains_key(&id)
+        {
+            return Err(format!(
+                "Рядок {row}. Заголовок основного підрозділу повторюється або порушено поділ батальйонного БЧС."
+            ));
+        }
+        self.strengths.insert(id.clone(), strength);
+        self.heading = Some(id);
+        self.block_name.clear();
+        Ok(())
+    }
+
+    fn unit_for_row(
+        &mut self,
+        row: &SheetRow,
+        previous: Option<&BcsRow>,
+    ) -> Result<String, String> {
+        let (parent, strength, block_name) = battalion_row(row)?;
+        if self.heading.as_ref().is_some_and(|id| *id != parent) {
+            return Err(format!(
+                "Заголовок і основний підрозділ у рядку {} не збігаються.",
+                row.number
+            ));
+        }
+        let child = cell(row, 16);
+        if child.has_formula || child.value.trim().is_empty() {
+            return Err(format!(
+                "Пошкоджено назву вкладеного підрозділу в рядку {}.",
+                row.number
+            ));
+        }
+        if self
+            .strengths
+            .insert(parent.clone(), strength)
+            .is_some_and(|prior| prior != strength)
+        {
+            return Err(format!(
+                "У рядку {} вказано іншу штатну чисельність для цього підрозділу.",
+                row.number
+            ));
+        }
+        let heading = cell(row, 0).value.trim();
+        if heading.is_empty() {
+            if self.block_name != block_name
+                || previous.is_none_or(|last| {
+                    last.source_unit != parent
+                        || last.section != child.value.trim()
+                        || last.kind != cell(row, 19).value.trim()
+                })
+            {
+                return Err(format!(
+                    "Змінено дані підрозділу всередині блоку в рядку {}.",
+                    row.number
+                ));
+            }
+        } else {
+            if !battalion_section_matches(heading, &child.value, &parent, self.heading.is_some()) {
+                return Err(format!("Видима назва й службові дані підрозділу в рядку {} не збігаються. Повторно експортуйте БЧС із редактора.", row.number));
+            }
+            self.block_name = block_name;
+        }
+        Ok(parent)
+    }
 }
 
 fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
@@ -620,7 +767,14 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
     let mut group_number = 0usize;
     let mut last_body_row_number = 6usize;
     let has_kind_metadata = cell(header, 19).value == "__BCS_KIND_V1";
-    let preserve_empty_rows = is_summary && has_kind_metadata;
+    let battalion = has_battalion_header(header).map_err(|e| format!("«{file_name}»: {e}"))?;
+    if battalion && (is_summary || !has_kind_metadata) {
+        return Err(format!(
+            "«{file_name}»: пошкоджено структуру батальйонного БЧС."
+        ));
+    }
+    let mut groups = BattalionGroups::default();
+    let preserve_empty_rows = (is_summary || battalion) && has_kind_metadata;
     if has_unit_metadata && !has_kind_metadata {
         return Err(format!(
             "«{file_name}»: відсутні службові типи підрозділів суцільного БЧС."
@@ -654,7 +808,8 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
             .find(|row| {
                 row.number < footer
                     && ((0..16).any(|index| !cell(row, index).value.trim().is_empty())
-                        || (preserve_empty_rows && !cell(row, 19).value.trim().is_empty()))
+                        || (preserve_empty_rows && !cell(row, 19).value.trim().is_empty())
+                        || (battalion && !cell(row, 25).value.trim().is_empty()))
             })
             .map(|row| row.number)
     });
@@ -667,11 +822,27 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         if body_end.is_none() && source.number != expected_row_number {
             break;
         }
+        // Consume only validated heading rows. A unit header must never become
+        // a group, carry data into the next block, or count as a roster slot.
+        if let Some((id, strength)) =
+            battalion_heading(source).map_err(|e| format!("«{file_name}»: {e}"))?
+        {
+            if !battalion {
+                return Err(format!(
+                    "«{file_name}»: відсутні службові заголовки батальйонного БЧС."
+                ));
+            }
+            groups
+                .start_unit(id, strength, source.number)
+                .map_err(|e| format!("«{file_name}»: {e}"))?;
+            continue;
+        }
         let raw_values = (0..16)
             .map(|index| cell(source, index).value.trim().to_string())
             .collect::<Vec<_>>();
         if raw_values.iter().all(String::is_empty)
-            && !(preserve_empty_rows && !cell(source, 19).value.trim().is_empty())
+            && (!preserve_empty_rows || cell(source, 19).value.trim().is_empty())
+            && (!battalion || cell(source, 25).value.trim().is_empty())
         {
             if body_end.is_some() {
                 continue;
@@ -688,9 +859,9 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
                 source.number
             ));
         }
-        // Generated templates repeat column A on each physical person row so
-        // summary formulas can work without hidden helper columns.  B:J still
-        // mark the first row of a logical structure block.
+        // Legacy templates may repeat A on every row. In summaries with
+        // kind metadata and in battalion files, A is merged within a block,
+        // so adjacent child blocks with identical names still stay separate.
         let metadata_kind = if has_kind_metadata {
             let kind = cell(source, 19);
             if kind.has_formula {
@@ -712,7 +883,11 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         } else {
             None
         };
-        let source_unit = if has_unit_metadata {
+        let source_unit = if battalion {
+            groups
+                .unit_for_row(source, rows.last())
+                .map_err(|e| format!("«{file_name}»: {e}"))?
+        } else if has_unit_metadata {
             let source_name = cell(source, 20);
             if source_name.has_formula || source_name.value.trim().is_empty() {
                 return Err(format!(
@@ -726,6 +901,7 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         };
         let starts_group = rows.is_empty()
             || metadata_kind == Some("unitHeader")
+            || (preserve_empty_rows && !raw_values[0].is_empty())
             || (has_unit_metadata
                 && rows
                     .last()
@@ -750,10 +926,15 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         nonnegative_count(&values[5], "Кількість в/с, що працює в екіпажі")?;
         nonnegative_count(&values[6], "Кількість в/с за штатом")?;
         let style = source.cells.iter().find_map(|value| value.style);
-        let section = values[0].clone();
+        let section = if battalion {
+            // Q contains the original child section in both editor formats.
+            cell(source, 16).value.trim().to_owned()
+        } else {
+            values[0].clone()
+        };
         let kind = metadata_kind.unwrap_or_else(|| legacy_kind(&section));
         let crew_status = values[7].clone();
-        let full_name = person_key(&values[12]);
+        let full_name = format_full_name(&values[12]);
         rows.push(BcsRow {
             source_row: source.number,
             source_unit,
@@ -799,6 +980,29 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
     let authorized_strength =
         authorized_strength_from_rows(&sheet_rows, authorized_row, &file_name)?;
 
+    let battalion_strength = groups.heading.is_some().then_some(authorized_strength);
+    if let Some(total) = battalion_strength {
+        validate_battalion_total(total).map_err(|e| format!("«{file_name}»: {e}"))?;
+    }
+    if battalion_strength.is_some() && groups.block_name.is_empty() {
+        return Err(format!(
+            "«{file_name}»: під останнім заголовком батальйонного БЧС немає даних."
+        ));
+    }
+    let strengths = groups.strengths;
+    // Only legacy files calculated the total by adding parent strengths.
+    if battalion
+        && battalion_strength.is_none()
+        && strengths
+            .values()
+            .try_fold(0i64, |total, count| total.checked_add(*count))
+            != Some(authorized_strength)
+    {
+        return Err(format!(
+            "«{file_name}»: сума штатів основних підрозділів не збігається з підсумком БЧС."
+        ));
+    }
+
     let mut unit_names = BTreeSet::from([normalize(&unit_name)]);
     for row in &rows {
         if is_summary && is_unit_heading(row) {
@@ -812,10 +1016,13 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         unit_authorized_from_analytics(&mut archive, authorized_strength, &unit_names)
             .unwrap_or_default()
     } else {
-        (BTreeMap::new(), None)
+        (strengths, None)
     };
 
     Ok(ParsedBcs {
+        battalion_unit: None,
+        source_battalion_name: None,
+        battalion_strength,
         id,
         path: path.to_path_buf(),
         file_name,
@@ -829,17 +1036,94 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
     })
 }
 
+impl ParsedBcs {
+    fn reported_strength(&self) -> Option<i64> {
+        (self.battalion_strength.is_none() || self.authorized_strength > 0)
+            .then_some(self.authorized_strength)
+    }
+
+    /// A chapter is an ordinary unit for export, comparisons and history. Only
+    /// its preview ID and origin distinguish it from a separate workbook.
+    fn into_units(mut self) -> Result<Vec<Self>, String> {
+        if self.is_summary || self.unit_authorized.is_empty() {
+            return Ok(vec![self]);
+        }
+        let mut parts = BTreeMap::new();
+        let strengths = std::mem::take(&mut self.unit_authorized);
+        let rows = std::mem::take(&mut self.rows);
+        for (parent, strength) in strengths {
+            let (_, label) = battalion_unit(&parent)
+                .ok_or_else(|| format!("«{}»: невідомий основний підрозділ.", self.file_name))?;
+            parts.insert(
+                parent.clone(),
+                Self {
+                    id: format!("{}:{parent}", self.id),
+                    source_battalion_name: Some(self.unit_name.clone()),
+                    battalion_unit: Some(parent),
+                    unit_name: label.to_string(),
+                    authorized_strength: strength,
+                    ..self.clone()
+                },
+            );
+        }
+        for mut row in rows {
+            let parent = std::mem::take(&mut row.source_unit);
+            let part = parts.get_mut(&parent).ok_or_else(|| {
+                format!(
+                    "«{}»: у рядку {} немає основного підрозділу.",
+                    self.file_name, row.source_row
+                )
+            })?;
+            if row.kind == "independent" {
+                let label = current_battalion_label(&row.section, Some(&parent));
+                if label != row.section {
+                    row.section = label.to_owned();
+                }
+            }
+            part.rows.push(row);
+        }
+        Ok(parts.into_values().collect())
+    }
+
+    fn battalion_order(&self) -> Option<usize> {
+        match &self.battalion_unit {
+            Some(parent) => battalion_unit(parent).map(|(order, _)| order),
+            None => battalion_order_for_name(&self.unit_name),
+        }
+    }
+}
+
+fn order_battalion_units(units: &mut [ParsedBcs]) -> Result<(), String> {
+    let mut seen = HashMap::new();
+    for unit in units.iter_mut() {
+        if unit.battalion_unit.is_none() {
+            unit.unit_name = current_battalion_label(&unit.unit_name, None).to_owned();
+        }
+        if let Some(order) = unit.battalion_order() {
+            if let Some(previous) = seen.insert(order, unit.file_name.as_str()) {
+                return Err(format!(
+                    "Підрозділ «{}» трапляється у кількох файлах. Перевірте «{}» та «{}». Якщо є окремий БЧС підрозділу, вимкніть його в батальйонному БЧС і збережіть файл ще раз.",
+                    unit.unit_name, previous, unit.file_name
+                ));
+            }
+        }
+    }
+    // Unrecognized independent files keep their relative order at the end.
+    units.sort_by_cached_key(|unit| unit.battalion_order().unwrap_or(usize::MAX));
+    Ok(())
+}
+
 fn parse_date_group(
     paths: &[PathBuf],
     minimum_files: usize,
     empty_message: &str,
 ) -> Result<Vec<ParsedBcs>, String> {
-    if paths.len() < minimum_files {
+    if paths.is_empty() {
         return Err(empty_message.into());
     }
     let mut parsed: Vec<ParsedBcs> = Vec::with_capacity(paths.len());
     let mut file_ids = HashSet::new();
-    let mut units = HashSet::new();
+    let mut has_battalion = false;
     let mut expected_date: Option<String> = None;
     for path in paths {
         let item = parse_file(path)?;
@@ -847,12 +1131,6 @@ fn parse_date_group(
             return Err(format!(
                 "Файл «{}» дублює вже доданий файл.",
                 item.file_name
-            ));
-        }
-        if !units.insert(normalize(&item.unit_name)) {
-            return Err(format!(
-                "Підрозділ «{}» трапляється у кількох файлах.",
-                item.unit_name
             ));
         }
         if let Some(date) = &expected_date {
@@ -865,15 +1143,36 @@ fn parse_date_group(
         } else {
             expected_date = Some(item.date.clone());
         }
-        parsed.push(item);
+        let parts = item.into_units()?;
+        has_battalion |= parts.iter().any(|part| part.battalion_unit.is_some());
+        parsed.extend(parts);
+    }
+    if has_battalion {
+        fixed_battalion_strength(&parsed)?;
+        order_battalion_units(&mut parsed)?;
+    } else if paths.len() < minimum_files {
+        return Err(empty_message.into());
+    }
+    let mut units = HashSet::new();
+    for unit in &parsed {
+        if !units.insert(normalize(&unit.unit_name)) {
+            return Err(format!(
+                "Підрозділ «{}» трапляється у кількох файлах.",
+                unit.unit_name
+            ));
+        }
     }
     Ok(parsed)
 }
 
 fn parse_collection(paths: &[PathBuf]) -> Result<Vec<ParsedBcs>, String> {
-    let units = parse_date_group(paths, 2, "Оберіть щонайменше два файли БЧС.")?;
+    let units = parse_date_group(
+        paths,
+        2,
+        "Оберіть батальйонний БЧС або щонайменше два окремі файли БЧС підрозділів.",
+    )?;
     if units.iter().any(|unit| unit.is_summary) {
-        return Err("Для зведення додавайте лише окремі БЧС підрозділів, а не готовий зведений файл: інакше люди та штат можуть порахуватися двічі. Готові зведення можна завантажувати у вкладку «Порівняння».".into());
+        return Err("Для зведення додавайте лише окремі БЧС підрозділів або батальйонний БЧС із редактора. Щоб уникнути подвійного обліку, готовий зведений файл завантажуйте у вкладці «Порівняння».".into());
     }
     // Both preview and export re-read these files. Historical comparisons use
     // parse_date_group directly and must keep all records, including homonyms.
@@ -899,31 +1198,38 @@ fn parse_collection(paths: &[PathBuf]) -> Result<Vec<ParsedBcs>, String> {
 
 pub fn preview_files(paths: &[PathBuf]) -> Result<ImportPreview, String> {
     let parsed = parse_collection(paths)?;
+    let battalion_strength = fixed_battalion_strength(&parsed)?;
     let date = parsed[0].date.clone();
     let total_rows = parsed.iter().map(|item| item.rows.len()).sum();
-    let total_personnel = parsed
+    let names = parsed
         .iter()
-        .flat_map(|item| &item.rows)
-        .filter(|row| !row.full_name.trim().is_empty())
-        .count();
-    let units = parsed
+        .filter_map(|u| u.source_battalion_name.as_deref())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .collect::<BTreeSet<_>>();
+    let battalion_name = (names.len() == 1).then(|| names.first().unwrap().to_string());
+    let units: Vec<UnitPreview> = parsed
         .into_iter()
-        .map(|item| UnitPreview {
-            id: item.id,
-            path: item.path.to_string_lossy().into_owned(),
-            file_name: item.file_name,
-            unit_name: item.unit_name,
-            date: item.date,
-            row_count: item.rows.len(),
-            personnel_count: item
-                .rows
-                .iter()
-                .filter(|row| !row.full_name.trim().is_empty())
-                .count(),
-            authorized_strength: item.authorized_strength,
+        .map(|item| {
+            let ranks = RankBreakdown::from_rows(&item.rows);
+            UnitPreview {
+                ranks,
+                battalion_unit: item.battalion_unit,
+                id: item.id,
+                path: item.path.to_string_lossy().into_owned(),
+                file_name: item.file_name,
+                unit_name: item.unit_name,
+                date: item.date,
+                row_count: item.rows.len(),
+                personnel_count: ranks.all.total() as usize,
+                authorized_strength: item.authorized_strength,
+            }
         })
         .collect();
+    let total_personnel = units.iter().map(|u| u.personnel_count).sum();
     Ok(ImportPreview {
+        battalion_name,
+        battalion_strength,
         date,
         total_rows,
         total_personnel,
@@ -941,12 +1247,6 @@ pub fn export_request(request: ExportRequest) -> Result<String, String> {
     {
         return Err("Файл зведення повинен мати розширення .xlsx.".into());
     }
-    if request
-        .authorized_strength
-        .is_some_and(|count| !(1..=MAX_SUMMARY_STRENGTH).contains(&count))
-    {
-        return Err("Штатна чисельність має бути цілим додатним числом до 15 цифр.".into());
-    }
     let battalion_name = request.battalion_name.trim();
     if let Some(heading) = &request.battalion_heading {
         crate::crew_register::validate_text(heading, "Старший підрозділ у заголовку БЧС", 500)?;
@@ -963,6 +1263,13 @@ pub fn export_request(request: ExportRequest) -> Result<String, String> {
     }
     let paths = request.paths.iter().map(PathBuf::from).collect::<Vec<_>>();
     let parsed = parse_collection(&paths)?;
+    if fixed_battalion_strength(&parsed)?.is_none()
+        && request
+            .authorized_strength
+            .is_some_and(|count| !(1..=MAX_SUMMARY_STRENGTH).contains(&count))
+    {
+        return Err("Штатна чисельність має бути цілим додатним числом до 15 цифр.".into());
+    }
     if parsed.len() != request.unit_order.len() {
         return Err("Список підрозділів для експорту неповний.".into());
     }
@@ -973,12 +1280,12 @@ pub fn export_request(request: ExportRequest) -> Result<String, String> {
     let mut ordered = Vec::with_capacity(request.unit_order.len());
     for id in &request.unit_order {
         let item = by_id.remove(id).ok_or_else(|| {
-            "Порядок підрозділів містить невідомий або повторений файл.".to_string()
+            "Порядок містить невідомий або повторений підрозділ. Оновіть список файлів.".to_string()
         })?;
         ordered.push(item);
     }
     if !by_id.is_empty() {
-        return Err("Порядок підрозділів не містить усіх файлів.".into());
+        return Err("У списку для експорту бракує одного або кількох підрозділів.".into());
     }
 
     if let Ok(metadata) = fs::symlink_metadata(&output) {
@@ -1086,13 +1393,12 @@ fn is_unit_heading(row: &BcsRow) -> bool {
 }
 
 fn snapshot(units: &[ParsedBcs], locations: &[String]) -> Result<ComparisonSnapshot, String> {
-    let mut result = ComparisonSnapshot::default();
+    let mut result = ComparisonSnapshot {
+        authorized: sum_authorized_strength(units)?,
+        ..ComparisonSnapshot::default()
+    };
     let configured_locations = locations.iter().cloned().collect::<HashSet<_>>();
     for unit in units {
-        result.authorized = result
-            .authorized
-            .checked_add(unit.authorized_strength)
-            .ok_or_else(|| "Сума штатної чисельності завелика.".to_string())?;
         let personnel = unit
             .rows
             .iter()
@@ -1180,7 +1486,7 @@ fn snapshot(units: &[ParsedBcs], locations: &[String]) -> Result<ComparisonSnaps
                 .entry(crate::bcs_rules::person_key(&row.full_name))
                 .or_default()
                 .push(ComparisonPerson {
-                    name: row.full_name.clone(),
+                    name: format_full_name(&row.full_name),
                     unit_name: current_unit_name.clone(),
                     kind: effective_kind(row).to_string(),
                     section: row.section.clone(),
@@ -1217,9 +1523,12 @@ fn snapshot(units: &[ParsedBcs], locations: &[String]) -> Result<ComparisonSnaps
                 })
                 .count() as i64;
             let authorized = if unit.is_summary {
-                unit.unit_authorized.get(&normalize(&name)).copied()
+                unit.unit_authorized
+                    .get(&normalize(&name))
+                    .copied()
+                    .filter(|count| *count > 0)
             } else {
-                Some(unit.authorized_strength)
+                unit.reported_strength()
             };
             result.units.insert(
                 normalize(&name),
@@ -1486,7 +1795,7 @@ fn comparison_personnel_changes(
         if !details.is_empty() {
             changes.push(PersonnelChange {
                 kind: "changed".into(),
-                person_name: current.name.to_uppercase(),
+                person_name: current.name.clone(),
                 details: format!("{}: {}", current.unit_name, details.join("; ")),
             });
         }
@@ -1552,13 +1861,13 @@ fn comparison_personnel_changes(
         } else if current.is_empty() {
             removals.extend(previous);
         } else {
-            warnings.push(format!("Неоднозначний ПІБ «{}»: залишилося {} записів за першу дату й {} за другу. Без унікального ідентифікатора не можна достовірно визначити персональні зміни; записи не об’єднано і не відкинуто.", key.to_uppercase(), previous.len(), current.len()));
+            warnings.push(format!("Неоднозначний ПІБ «{}»: залишилося {} записів за першу дату й {} за другу. Без унікального ідентифікатора не можна достовірно визначити персональні зміни; записи не об’єднано і не відкинуто.", format_full_name(&key), previous.len(), current.len()));
         }
     }
     for person in additions {
         changes.push(PersonnelChange {
             kind: "added".into(),
-            person_name: person.name.to_uppercase(),
+            person_name: person.name.clone(),
             details: format!(
                 "Додано: {} · {} · {}",
                 person.unit_name,
@@ -1578,7 +1887,7 @@ fn comparison_personnel_changes(
     for person in removals {
         changes.push(PersonnelChange {
             kind: "removed".into(),
-            person_name: person.name.to_uppercase(),
+            person_name: person.name.clone(),
             details: format!("Вибув: {} · {}", person.unit_name, person.location),
         });
     }
@@ -1699,7 +2008,11 @@ fn compare_parsed(before: &[ParsedBcs], after: &[ParsedBcs]) -> Result<Compariso
             "Порівнюйте однаковий формат: два БЧС одного підрозділу або два загальні БЧС.".into(),
         );
     }
-    let single_unit = before.len() == 1 && after.len() == 1 && !before_summary;
+    let single_unit = before.len() == 1
+        && after.len() == 1
+        && !before_summary
+        && before[0].battalion_strength.is_none()
+        && after[0].battalion_strength.is_none();
     if single_unit && normalize(&before[0].unit_name) != normalize(&after[0].unit_name) {
         return Err(format!("Для порівняння одного підрозділу оберіть той самий підрозділ за обидві дати: «{}» і «{}» не збігаються.", before[0].unit_name, after[0].unit_name));
     }
@@ -1863,6 +2176,7 @@ fn validate_comparison_snapshot(value: &BcsComparisonSnapshot) -> Result<(), Str
     if value.version != 1 || value.units.is_empty() {
         return Err(invalid());
     }
+    fixed_battalion_strength(&value.units)?;
     let date = &value.units[0].date;
     if !valid_date(date) {
         return Err(invalid());
@@ -1876,6 +2190,13 @@ fn validate_comparison_snapshot(value: &BcsComparisonSnapshot) -> Result<(), Str
             || normalize(&unit.unit_name).is_empty()
             || !names.insert(normalize(&unit.unit_name))
             || unit.authorized_strength < 0
+            || (unit.battalion_strength.is_some()
+                && (unit.is_summary
+                    || unit
+                        .battalion_unit
+                        .as_deref()
+                        .and_then(battalion_unit)
+                        .is_none_or(|(_, name)| unit.unit_name != name)))
             || unit.rows.is_empty()
         {
             return Err(invalid());
@@ -2028,23 +2349,9 @@ fn analytics_data(units: &[ParsedBcs], locations: &[String]) -> Result<Analytics
 
     let mut unit_rows = Vec::with_capacity(units.len());
     for unit in units {
-        let personnel = unit
-            .rows
-            .iter()
-            .filter(|row| !row.full_name.trim().is_empty())
-            .collect::<Vec<_>>();
-        let own = personnel.iter().filter(|row| !row.is_external).count() as i64;
-        let temporary_acting = personnel
-            .iter()
-            .filter(|row| is_temporary_acting(row))
-            .count() as i64;
-        let listed = own
-            .checked_add(temporary_acting)
-            .ok_or_else(|| "Чисельність підрозділу завелика.".to_string())?;
-        let present = personnel
-            .iter()
-            .filter(|row| !row.is_external && !ABSENT_LOCATIONS.contains(&row.location.as_str()))
-            .count() as i64;
+        let ranks = RankBreakdown::from_rows(&unit.rows);
+        let listed = ranks.listed.total();
+        let present = ranks.present.total();
         let staffing_percent = if unit.authorized_strength > 0 {
             listed as f64 * 100.0 / unit.authorized_strength as f64
         } else {
@@ -2057,6 +2364,8 @@ fn analytics_data(units: &[ParsedBcs], locations: &[String]) -> Result<Analytics
             0.0
         };
         unit_rows.push(UnitAnalytics {
+            ranks,
+            known_strength: unit.reported_strength().is_some(),
             unit_name: unit.unit_name.clone(),
             authorized: unit.authorized_strength,
             listed,
@@ -2375,7 +2684,23 @@ fn build_analytics_sheet(
             5,
         ),
     );
-    if let Some((total, unit_sum)) = manual_totals {
+    if let Some(total) = fixed_battalion_strength(units)? {
+        insert_cell(&mut rows, 3, 0, text_cell(0, 3, SUMMARY_STRENGTH, 181));
+        insert_cell(&mut rows, 3, 1, number_cell(1, 3, total, 180));
+        insert_cell(
+            &mut rows,
+            3,
+            2,
+            text_cell(2, 3, BATTALION_TOTAL_SOURCE, 181),
+        );
+        // A check value for re-import only. A partial sum isn't a second total.
+        insert_cell(
+            &mut rows,
+            3,
+            19,
+            number_cell(19, 3, sum_unit_strengths(units)?, 180),
+        );
+    } else if let Some((total, unit_sum)) = manual_totals {
         insert_cell(&mut rows, 3, 0, text_cell(0, 3, SUMMARY_STRENGTH, 181));
         insert_cell(&mut rows, 3, 1, number_cell(1, 3, total, 180));
         insert_cell(&mut rows, 3, 2, text_cell(2, 3, UNIT_STRENGTH_SUM, 181));
@@ -2404,16 +2729,18 @@ fn build_analytics_sheet(
     for (offset, unit) in data.units.iter().enumerate() {
         let row = 6 + offset;
         insert_cell(&mut rows, row, 0, text_cell(0, row, &unit.unit_name, 181));
-        insert_cell(&mut rows, row, 1, number_cell(1, row, unit.authorized, 180));
+        if unit.known_strength {
+            insert_cell(&mut rows, row, 1, number_cell(1, row, unit.authorized, 180));
+            insert_cell(
+                &mut rows,
+                row,
+                4,
+                decimal_cell(4, row, unit.staffing_percent, 180),
+            );
+            insert_cell(&mut rows, row, 5, number_cell(5, row, unit.deficit, 180));
+        }
         insert_cell(&mut rows, row, 2, number_cell(2, row, unit.listed, 180));
         insert_cell(&mut rows, row, 3, number_cell(3, row, unit.present, 180));
-        insert_cell(
-            &mut rows,
-            row,
-            4,
-            decimal_cell(4, row, unit.staffing_percent, 180),
-        );
-        insert_cell(&mut rows, row, 5, number_cell(5, row, unit.deficit, 180));
         insert_cell(
             &mut rows,
             row,
@@ -2437,14 +2764,16 @@ fn build_analytics_sheet(
         &data.crew_types,
     );
     write_two_column_table(&mut rows, "Місця (лише ненульові)", 4, 17, &data.locations);
+    let rank_title = data.units.len() + 7;
+    let rank_merges = ranks::write_table(&mut rows, &data.units, rank_title);
 
     let mut sheet = String::from(
-        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"2\" topLeftCell=\"A3\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols><col min=\"1\" max=\"1\" width=\"24\" customWidth=\"1\"/><col min=\"2\" max=\"7\" width=\"17\" customWidth=\"1\"/><col min=\"8\" max=\"8\" width=\"3\" customWidth=\"1\"/><col min=\"9\" max=\"9\" width=\"24\" customWidth=\"1\"/><col min=\"10\" max=\"10\" width=\"14\" customWidth=\"1\"/><col min=\"11\" max=\"11\" width=\"3\" customWidth=\"1\"/><col min=\"12\" max=\"12\" width=\"24\" customWidth=\"1\"/><col min=\"13\" max=\"13\" width=\"14\" customWidth=\"1\"/><col min=\"14\" max=\"14\" width=\"3\" customWidth=\"1\"/><col min=\"15\" max=\"15\" width=\"24\" customWidth=\"1\"/><col min=\"16\" max=\"16\" width=\"14\" customWidth=\"1\"/><col min=\"17\" max=\"17\" width=\"3\" customWidth=\"1\"/><col min=\"18\" max=\"18\" width=\"24\" customWidth=\"1\"/><col min=\"19\" max=\"19\" width=\"14\" customWidth=\"1\"/></cols><sheetData>",
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"2\" topLeftCell=\"A3\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols><col min=\"1\" max=\"1\" width=\"24\" customWidth=\"1\"/><col min=\"2\" max=\"7\" width=\"17\" customWidth=\"1\"/><col min=\"8\" max=\"8\" width=\"3\" customWidth=\"1\"/><col min=\"9\" max=\"9\" width=\"24\" customWidth=\"1\"/><col min=\"10\" max=\"10\" width=\"14\" customWidth=\"1\"/><col min=\"11\" max=\"11\" width=\"3\" customWidth=\"1\"/><col min=\"12\" max=\"12\" width=\"24\" customWidth=\"1\"/><col min=\"13\" max=\"13\" width=\"14\" customWidth=\"1\"/><col min=\"14\" max=\"14\" width=\"3\" customWidth=\"1\"/><col min=\"15\" max=\"15\" width=\"24\" customWidth=\"1\"/><col min=\"16\" max=\"16\" width=\"14\" customWidth=\"1\"/><col min=\"17\" max=\"17\" width=\"3\" customWidth=\"1\"/><col min=\"18\" max=\"18\" width=\"24\" customWidth=\"1\"/><col min=\"19\" max=\"19\" width=\"14\" customWidth=\"1\"/><col min=\"20\" max=\"20\" width=\"0\" hidden=\"1\" customWidth=\"1\"/></cols><sheetData>",
     );
     for (row_number, cells) in &rows {
         let height = match *row_number {
             1 => 28,
-            5 => 34,
+            n if n == 5 || n == rank_title + 1 => 34,
             _ => 24,
         };
         sheet.push_str(&format!(
@@ -2456,17 +2785,7 @@ fn build_analytics_sheet(
         sheet.push_str("</row>");
     }
 
-    let maximum_table_rows = [
-        data.units.len(),
-        data.absence_reasons.len().max(1),
-        data.crew_statuses.len(),
-        data.crew_types.len().max(1),
-        data.locations.len().max(1),
-    ]
-    .into_iter()
-    .max()
-    .unwrap_or(1);
-    let top = 7 + maximum_table_rows;
+    let top = rows.keys().next_back().copied().unwrap_or(5) + 2;
     let unit_first = 6;
     let unit_last = 5 + data.units.len();
     let categories = data
@@ -2488,18 +2807,26 @@ fn build_analytics_sheet(
                     values: data
                         .units
                         .iter()
-                        .map(|unit| unit.authorized as f64)
+                        .map(|unit| unit.known_strength.then_some(unit.authorized as f64))
                         .collect(),
                 },
                 ChartSeries {
                     name: "По списку".into(),
                     value_column: "C".into(),
-                    values: data.units.iter().map(|unit| unit.listed as f64).collect(),
+                    values: data
+                        .units
+                        .iter()
+                        .map(|unit| Some(unit.listed as f64))
+                        .collect(),
                 },
                 ChartSeries {
                     name: "В наявності".into(),
                     value_column: "D".into(),
-                    values: data.units.iter().map(|unit| unit.present as f64).collect(),
+                    values: data
+                        .units
+                        .iter()
+                        .map(|unit| Some(unit.present as f64))
+                        .collect(),
                 },
             ],
             horizontal: false,
@@ -2522,7 +2849,7 @@ fn build_analytics_sheet(
                     values: data
                         .units
                         .iter()
-                        .map(|unit| unit.staffing_percent)
+                        .map(|unit| unit.known_strength.then_some(unit.staffing_percent))
                         .collect(),
                 },
                 ChartSeries {
@@ -2531,7 +2858,7 @@ fn build_analytics_sheet(
                     values: data
                         .units
                         .iter()
-                        .map(|unit| unit.presence_percent)
+                        .map(|unit| Some(unit.presence_percent))
                         .collect(),
                 },
             ],
@@ -2564,7 +2891,10 @@ fn build_analytics_sheet(
             series: vec![ChartSeries {
                 name: "Кількість".into(),
                 value_column: value_column.into(),
-                values: values.iter().map(|(_, value)| *value as f64).collect(),
+                values: values
+                    .iter()
+                    .map(|(_, value)| Some(*value as f64))
+                    .collect(),
             }],
             horizontal: true,
             percent_axis: false,
@@ -2615,8 +2945,19 @@ fn build_analytics_sheet(
         top + 50,
     );
 
+    let mut merges = vec![
+        "A1:S1", "A2:S2", "A4:G4", "I4:J4", "L4:M4", "O4:P4", "R4:S4",
+    ];
+    merges.extend(rank_merges.iter().map(String::as_str));
+    sheet.push_str(&format!(
+        "</sheetData><mergeCells count=\"{}\">",
+        merges.len()
+    ));
+    for range in merges {
+        sheet.push_str(&format!("<mergeCell ref=\"{range}\"/>"));
+    }
     sheet.push_str(
-        "</sheetData><mergeCells count=\"7\"><mergeCell ref=\"A1:S1\"/><mergeCell ref=\"A2:S2\"/><mergeCell ref=\"A4:G4\"/><mergeCell ref=\"I4:J4\"/><mergeCell ref=\"L4:M4\"/><mergeCell ref=\"O4:P4\"/><mergeCell ref=\"R4:S4\"/></mergeCells><pageMargins left=\"0.25\" right=\"0.25\" top=\"0.3\" bottom=\"0.3\" header=\"0\" footer=\"0\"/><pageSetup paperSize=\"8\" orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/><drawing r:id=\"rIdDrawing\"/></worksheet>",
+        "</mergeCells><pageMargins left=\"0.25\" right=\"0.25\" top=\"0.3\" bottom=\"0.3\" header=\"0\" footer=\"0\"/><pageSetup paperSize=\"8\" orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/><drawing r:id=\"rIdDrawing\"/></worksheet>",
     );
     Ok((sheet, charts))
 }
@@ -2646,10 +2987,11 @@ fn chart_xml(spec: &ChartSpec, chart_index: usize) -> String {
                 .values
                 .iter()
                 .enumerate()
-                .map(|(point, value)| {
+                .filter_map(|(point, value)| {
+                    let value = (*value)?;
                     // Match the precision stored in the analytics table, so
                     // refreshing a chart cannot change its displayed values.
-                    format!("<c:pt idx=\"{point}\"><c:v>{value:.1}</c:v></c:pt>")
+                    Some(format!("<c:pt idx=\"{point}\"><c:v>{value:.1}</c:v></c:pt>"))
                 })
                 .collect::<String>();
             format!(
@@ -2691,7 +3033,7 @@ fn percent_chart_maximum(spec: &ChartSpec) -> u64 {
     let largest = spec
         .series
         .iter()
-        .flat_map(|series| series.values.iter().copied())
+        .flat_map(|series| series.values.iter().flatten().copied())
         .filter(|value| value.is_finite())
         .fold(100.0_f64, f64::max);
     ((largest / 50.0).ceil() * 50.0) as u64
@@ -2705,7 +3047,7 @@ fn chart_major_unit(spec: &ChartSpec) -> u64 {
     let maximum_value = spec
         .series
         .iter()
-        .flat_map(|series| series.values.iter().copied())
+        .flat_map(|series| series.values.iter().flatten().copied())
         .filter(|value| value.is_finite())
         .fold(0.0_f64, f64::max);
 
@@ -2941,7 +3283,9 @@ fn export_workbook_with_titles(
     }
     let data_end = cursor.saturating_sub(1);
     let summary = cursor + 2;
-    let unit_sum = sum_authorized_strength(units)?;
+    let fixed = fixed_battalion_strength(units)?;
+    let unit_sum = sum_unit_strengths(units)?;
+    let total = fixed.or(authorized_strength).unwrap_or(unit_sum);
     let title = battalion_name.map(|name| format!("БЧС {name}:"));
     write_summary_with_title(
         &mut sheet,
@@ -2949,7 +3293,7 @@ fn export_workbook_with_titles(
         units,
         &schema.locations,
         title.as_deref().unwrap_or("ЗВЕДЕНИЙ БЧС:"),
-        authorized_strength.unwrap_or(unit_sum),
+        total,
     )?;
     sheet.push_str(&format!(
         "</sheetData><autoFilter ref=\"A4:P{data_end}\"/><mergeCells count=\"{}\">{}</mergeCells><pageMargins left=\"0.25\" right=\"0.25\" top=\"0.3\" bottom=\"0.3\" header=\"0\" footer=\"0\"/><pageSetup paperSize=\"8\" orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/></worksheet>",
@@ -2963,9 +3307,7 @@ fn export_workbook_with_titles(
     let (analytics_sheet, charts) = build_analytics_sheet(
         units,
         &schema.locations,
-        authorized_strength
-            .filter(|total| *total != unit_sum)
-            .map(|total| (total, unit_sum)),
+        (fixed.is_none() && total != unit_sum).then_some((total, unit_sum)),
     )?;
     write_summary_package(
         path,
@@ -3189,6 +3531,10 @@ mod comparison_regression_tests;
 mod calculation_regression_tests;
 
 #[cfg(test)]
+#[path = "bcs_battalion_large_tests.rs"]
+mod battalion_large_tests;
+
+#[cfg(test)]
 #[path = "bcs_layout_history_tests.rs"]
 mod layout_history_tests;
 
@@ -3207,6 +3553,9 @@ mod tests {
             is_summary: false,
             authorized_strength: authorized,
             unit_authorized: BTreeMap::new(),
+            battalion_unit: None,
+            source_battalion_name: None,
+            battalion_strength: None,
             unit_authorized_sum: None,
             rows: vec![BcsRow {
                 color_key: "crew-working".into(),

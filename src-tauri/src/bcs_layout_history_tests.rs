@@ -384,6 +384,9 @@ fn unit(index: usize, date: &str) -> ParsedBcs {
         is_summary: false,
         authorized_strength: index as i64 + 4,
         unit_authorized: BTreeMap::new(),
+        battalion_unit: None,
+        source_battalion_name: None,
+        battalion_strength: None,
         unit_authorized_sum: None,
         rows: vec![
             crew,

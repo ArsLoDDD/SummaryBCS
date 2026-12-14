@@ -4,10 +4,19 @@ import { EditorDialog } from "./EditorDialog";
 import type { BcsEditorData, EditorPersonnelRow } from "./bcsEditorData";
 import { defaultBlockName, type StructureBlock } from "./structure";
 import { rosterNameKey } from "./rosterIdentity";
+import { battalionNames } from "./battalion";
+
+export function rosterBlockName(block: StructureBlock) {
+  const name = block.name.trim() || defaultBlockName(block.kind);
+  const parent = block.battalionUnit && battalionNames.get(block.battalionUnit);
+  if (!parent) return name;
+  const label = rosterNameKey(parent) === rosterNameKey(name) ? parent : `${parent} · ${name}`;
+  return block.battalionDisabled ? `${label} (поза БЧС)` : label;
+}
 
 export function blockChoices(blocks: StructureBlock[]) {
   const totals = new Map<string, number>();
-  const labels = blocks.map((block) => block.name.trim() || defaultBlockName(block.kind));
+  const labels = blocks.map(rosterBlockName);
   for (const label of labels) totals.set(label, (totals.get(label) ?? 0) + 1);
   return blocks.map((block, i) => ({
     value: block.id,
@@ -39,10 +48,12 @@ export function MovePersonDialog({ data, row, onClose, onMove }: {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(40);
   const words = rosterNameKey(query).split(" ");
-  const options = assignmentChoices(data.blocks).filter(({ value, label }) => value !== row.block.id && matches(label, words));
+  const choices = assignmentChoices(data.blocks);
+  const current = choices.find(({ value }) => value === row.block.id);
+  const options = choices.filter(({ value, label }) => value !== row.block.id && matches(label, words));
   return <EditorDialog title="Перемістити людину" onClose={onClose} showSubmit={false} onSubmit={(event) => event.preventDefault()}>
     <section className="bcs-roster">
-      <div><strong>{row.person.fullName || `Місце ${row.index + 1}`}</strong> · {row.block.name}</div>
+      <div><strong>{row.person.fullName || `Місце ${row.index + 1}`}</strong> · {current?.label ?? rosterBlockName(row.block)}</div>
       <RosterSearch value={query} label="Куди перемістити? Пошук підрозділу" onChange={(value) => { setQuery(value); setLimit(40); }} />
       <div className="bcs-roster-list">
         {options.slice(0, limit).map(({ value, label }) => <button key={value} type="button" className="bcs-roster-choice"
@@ -75,6 +86,7 @@ export default function BlockRoster({ block, rows, blocks, onEdit, onTransfer, o
         onClick={() => { setAdding(!adding); setQuery(""); setLimit(40); }}><Users size={16} />{adding ? "Показати склад" : "Додати зі списку"}</button>
       <button type="button" className="bcs-data-button" onClick={() => onEdit()}><Plus size={16} />Нова людина</button></>}
     </header>
+    {block.battalionDisabled && <small className="bcs-data-excluded">Цей основний підрозділ вимкнено. Його склад зберігається в довіднику та не потрапляє в поточний БЧС.</small>}
     {adding && <RosterSearch label="Пошук за ПІБ, позивним або підрозділом" value={query} onChange={(value) => { setQuery(value); setLimit(40); }} />}
     <div className="bcs-roster-list">
       {!shown.length && <p>{adding ? "Немає інших людей за цим запитом." : "У підрозділі ще немає людей."}</p>}

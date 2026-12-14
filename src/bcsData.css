@@ -79,6 +79,7 @@
 .bcs-data-search input { width: 100%; min-height: 36px; padding: 0; border: 0; outline: none; background: transparent; color: #182230; font: inherit; }
 .bcs-data-search:focus-within { outline: 2px solid #b4caff; outline-offset: 1px; }
 .bcs-data-filter { flex: 0 1 210px; min-width: 170px; }
+.bcs-data-parent-filter { flex-basis: 240px; }
 .bcs-data-filter .custom-select-trigger,
 .bcs-data-add-block .custom-select-trigger { min-height: 38px; padding-top: 6px; padding-bottom: 6px; font-size: 14px; }
 .bcs-data-result-count { margin-left: auto; color: #66768a; font-size: 12px; white-space: nowrap; }
@@ -221,6 +222,17 @@
 .bcs-roster header, .bcs-roster-person, .bcs-roster-choice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .bcs-roster header strong { margin-right: auto; }
 .bcs-roster small { display: block; color: #53657f; font-size: 12px; line-height: 1.45; }
+.bcs-data-panel .bcs-data-excluded, .bcs-data-modal .bcs-data-excluded {
+  display: inline-block;
+  width: fit-content;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: #fff3dd;
+  color: #80450e;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.bcs-data-table small.bcs-data-excluded { display: block; color: #80450e; }
 .bcs-roster-list { max-height: 235px; overflow-y: auto; overscroll-behavior: contain; }
 .bcs-roster-list p { color: #566882; margin: 4px 0; }
 .bcs-roster-person, .bcs-roster-choice { border: 0; border-bottom: 1px solid #e0e7f1; width: 100%; padding: 9px 6px; text-align: left; font: inherit; background: #fff; color: inherit; }

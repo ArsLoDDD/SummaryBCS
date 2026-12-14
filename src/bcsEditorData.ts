@@ -9,6 +9,7 @@ import {
   formatBlockName,
   formatFullName,
   isValidAttachedFrom,
+  isSingletonBlockKind,
   normalizeLegacyBlockName,
   normalizedSlots,
   personHasAnyData,
@@ -200,7 +201,7 @@ export function normalizeEditorData(
   const normalizedBlocks = blocks.map((block) => {
     const next = {
       ...block,
-      name: normalizeLegacyBlockName(block.kind, block.name),
+      name: normalizeLegacyBlockName(block.kind, block.name, block.battalionUnit),
       slots: slotsById.get(block.id)!,
       positionName: uppercase(block.positionName),
       bro: uppercase(block.bro),
@@ -291,7 +292,21 @@ export function updateEditorBlock(data: BcsEditorData, id: string, patch: Partia
     }
   }
   const nextBlock = { ...block, ...patch, id, slots };
-  nextBlock.name = formatBlockName(nextBlock.kind, nextBlock.name);
+  const moved = nextBlock.battalionUnit !== block.battalionUnit;
+  if (moved) {
+    const sibling = data.blocks.find((item) => item.battalionUnit === nextBlock.battalionUnit);
+    if (!nextBlock.battalionUnit || !sibling || !block.battalionUnit) throw new Error("Оберіть основний підрозділ.");
+    if (!data.blocks.some((item) => item.id !== id && item.battalionUnit === block.battalionUnit)) {
+      throw new Error("В основному підрозділі має залишитися хоча б один блок.");
+    }
+    nextBlock.battalionDisabled = sibling.battalionDisabled;
+    nextBlock.battalionStrength = sibling.battalionStrength;
+  }
+  if (nextBlock.battalionUnit && isSingletonBlockKind(nextBlock.kind)
+    && data.blocks.some((item) => item.id !== id && item.battalionUnit === nextBlock.battalionUnit && item.kind === nextBlock.kind)) {
+    throw new Error("Такий блок уже є в цьому основному підрозділі.");
+  }
+  nextBlock.name = formatBlockName(nextBlock.kind, nextBlock.name, nextBlock.battalionUnit);
   nextBlock.positionName = uppercase(nextBlock.positionName);
   nextBlock.bro = uppercase(nextBlock.bro);
   nextBlock.workSector = uppercase(nextBlock.workSector);
@@ -308,8 +323,12 @@ export function updateEditorBlock(data: BcsEditorData, id: string, patch: Partia
       nextBlock.crewActual = 0;
     }
   }
-  const blocks = data.blocks.map((item) => item.id === id ? nextBlock : item);
-  let next: BcsEditorData = { ...data, blocks: nextBlock.kind === block.kind ? blocks : sortBlocksByBcsOrder(blocks) };
+  // A transferred block joins the end of its new group without disturbing
+  // the existing manual order, regardless of the source parent’s position.
+  const blocks = moved
+    ? [...data.blocks.filter((item) => item.id !== id), nextBlock]
+    : data.blocks.map((item) => item.id === id ? nextBlock : item);
+  let next: BcsEditorData = { ...data, blocks: nextBlock.kind === block.kind && !moved ? blocks : sortBlocksByBcsOrder(blocks) };
   if (slots < block.slots) {
     next = { ...next, peopleBySlot: Object.fromEntries(Object.entries(data.peopleBySlot).filter(([key]) => {
       if (key.slice(0, key.lastIndexOf(":")) !== id) return true;
@@ -472,6 +491,10 @@ export function clearEditorSlot(data: BcsEditorData, blockId: string, index: num
 
 /** The caller confirms deletion and guards required management blocks. */
 export function removeEditorBlock(data: BcsEditorData, id: string): BcsEditorData {
+  const parent = data.blocks.find((block) => block.id === id)?.battalionUnit;
+  if (parent && !data.blocks.some((block) => block.id !== id && block.battalionUnit === parent)) {
+    throw new Error("Останній блок основного підрозділу можна вимкнути разом із підрозділом.");
+  }
   if (Object.values(data.peopleBySlot).some((person) => person.blockId === id && personHasAnyData(person))) {
     throw new Error("Спочатку переведіть або виключіть усіх людей із цього підрозділу.");
   }
