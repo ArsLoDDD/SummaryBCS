@@ -1,7 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import ReportDateControl, { shiftReportDate } from "./ReportDateControl";
+import ReportDateControl from "./ReportDateControl";
+import { shiftReportDate } from "./documentDate";
 
 describe("shared report date navigation", () => {
   it("moves across month, year and leap-day boundaries", () => {

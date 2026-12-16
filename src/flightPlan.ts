@@ -1,3 +1,5 @@
+import { crewExportName } from "./crewRegister";
+import { journalDate, shiftReportDate } from "./documentDate";
 import { personnelByBlock, type SharedEditorBridge } from "./editorShared";
 import { emptyFlightWeather, FLIGHT_WEATHER_FIELDS, flightWeatherIssues, formatFlightWeather, parseFlightWeather, type FlightWeatherValues } from "./flightWeather";
 
@@ -151,8 +153,17 @@ function flightTaskText(task: string): string {
   return `Бойове чергування, ${value.toLocaleLowerCase("uk-UA")}`;
 }
 
+/** New plans always cover tomorrow in Kyiv, even when browsing another BCS date. */
+export function flightPlanDate(now = new Date()): string {
+  return shiftReportDate(journalDate(now), 1);
+}
+
+export function flightPlanExportName(plan: FlightPlanDocument): string {
+  return crewExportName(plan).replace(/\.xlsx$/u, " — План польотів.xlsx");
+}
+
 /** The same values feed the on-screen sheet and XLSX. Never change the BCS roster here. */
-export function projectFlightPlan(source: FlightSource): FlightPlanDocument {
+export function projectFlightPlan(source: FlightSource, reportDate = flightPlanDate()): FlightPlanDocument {
   const people = personnelByBlock(source.data);
   const rows = source.data.blocks.filter((block) => block.kind === "crew").flatMap((block): FlightPlanRow[] => {
     const flight = crewFlightData(source.flightPlanByBlock?.[block.id], block.status === "Працюючий");
@@ -179,7 +190,7 @@ export function projectFlightPlan(source: FlightSource): FlightPlanDocument {
         flight.vehicleModel.trim().toLocaleUpperCase("uk-UA"), flight.vehiclePlate.trim().toLocaleUpperCase("uk-UA"),
       ].filter(Boolean).join("\n"), flight.startTime, flight.endTime] }];
   }).map((row, index) => ({ ...row, cells: row.cells.map((cell, column) => column === 0 ? String(index + 1) : cell) }));
-  return { unitName: source.unitName, reportDate: source.reportDate, rows };
+  return { unitName: source.unitName, reportDate, rows };
 }
 
 export function flightPlanIssues(source: FlightSource, projected?: FlightPlanDocument | null): string[] {

@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import SummaryApp, { ComparisonResults, SummaryUnitInfo } from "./SummaryApp";
+import PbdSummary from "./PbdSummary";
 import type { ComparisonResult } from "./model";
 
 function result(patch: Partial<ComparisonResult> = {}): ComparisonResult {
@@ -38,6 +39,16 @@ describe("comparison result completeness", () => {
     expect(markup).toContain("Змін не виявлено");
     expect(markup).not.toContain('role="alert"');
   });
+});
+
+it("opens a separate empty report workspace with an import action and disabled export", () => {
+  expect(renderToStaticMarkup(<SummaryApp/>)).toContain('role="tab" aria-selected="false">ПБД</button>');
+  expect(renderToStaticMarkup(<PbdSummary active={false}/>)).toBe("");
+  const page = renderToStaticMarkup(<PbdSummary active/>);
+  expect(page).toContain("Додайте донесення рот за одну дату");
+  expect(page).toContain("Додати ПБД");
+  expect(page).toMatch(/<button class="crew-button primary" disabled=""[^>]*>.*?Експорт DOCX/u);
+  expect(page).not.toContain("ДЕМО");
 });
 
 it("offers the staffing total and grouped layout before adding BCS files", () => {

@@ -105,7 +105,7 @@ export function crewExportError(document: CrewDocument): string {
   return "";
 }
 
-export function crewExportName(document: CrewDocument): string {
+export function crewExportName(document: Pick<CrewDocument, "unitName" | "reportDate">): string {
   const unit = [...document.unitName].map((character) => character.charCodeAt(0) < 32 || /[<>:"/\\|?*]/.test(character) ? " " : character).join("").trim();
   return `${unit || "Облік екіпажів"} ${displayCrewDate(document.reportDate)}.xlsx`;
 }

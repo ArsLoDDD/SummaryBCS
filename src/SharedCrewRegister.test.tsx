@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import SharedCrewRegister, { readPreviousCrewRegister, trackCrewExport } from "./SharedCrewRegister";
 import { createBlock, emptyPerson, personKey } from "./structure";
 import type { SharedEditorBridge } from "./editorShared";
+import { flightPlanExportName, projectFlightPlan } from "./flightPlan";
 import type { CrewDocument } from "./crewRegister";
 import { flushWorkspaceSaves, registerWorkspaceFlush } from "./workspaceClose";
 
@@ -44,7 +45,6 @@ describe("crew register shared source", () => {
     expect(cells[5]).toBe("—");
     expect(cells[6]).toContain("АЛЬФА І.");
     expect(cells[6]).toContain("БЕТА П.");
-    expect(markup).toContain("09.12.2026");
     expect(markup).not.toContain("Редагувати у Даних");
     expect(markup).toContain("<h2>План польотів</h2>");
     expect(markup).not.toContain("Облік XLSX · 6 колонок");
@@ -53,6 +53,29 @@ describe("crew register shared source", () => {
     expect(markup).toContain('type="checkbox"');
     expect(markup).not.toContain('type="text"');
     expect(JSON.stringify(value.data)).toBe(before);
+  });
+
+  it.each([
+    ["2026-12-15T10:00:00Z", "2026-12-16", "16.12.2026"],
+    ["2026-12-30T21:59:59Z", "2026-12-31", "31.12.2026"],
+    ["2026-12-30T22:00:00Z", "2027-01-01", "01.01.2027"],
+    ["2026-06-29T21:00:00Z", "2026-07-01", "01.07.2026"],
+    ["2028-02-28T16:00:00Z", "2028-02-29", "29.02.2028"],
+    ["2026-03-28T21:30:00Z", "2026-03-29", "29.03.2026"],
+  ])("shows and exports tomorrow in Kyiv at %s regardless of the BCS date", (now, iso, stamp) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(now));
+      const value = source();
+      const plan = projectFlightPlan(value);
+      expect(plan.reportDate).toBe(iso);
+      expect(flightPlanExportName(plan)).toBe(`Підрозділ А ${stamp} — План польотів.xlsx`);
+      expect(render(value)).toContain(`<time dateTime="${iso}">${stamp}</time>`);
+      expect(value.reportDate).toBe("2026-12-09");
+      expect(projectFlightPlan({ ...value, reportDate: iso })).toEqual(plan);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("uses only a manually selected commander and reflects subsequent shared-data changes", () => {

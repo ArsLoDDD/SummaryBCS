@@ -1,12 +1,11 @@
 import { archiveDocument } from "./editorArchive";
-import { journalDate } from "./documentDate";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Download, LoaderCircle, Minus, Plus } from "lucide-react";
 import { useTransientNotification } from "./notifications";
 import { SharedFlightPlanTable } from "./SharedFlightPlanTable";
-import { crewFlightData, flightPlanIssues, projectFlightPlan } from "./flightPlan";
+import { crewFlightData, flightPlanDate, flightPlanExportName, flightPlanIssues, projectFlightPlan, type FlightPlanDocument } from "./flightPlan";
 import { EditorDialog } from "./EditorDialog";
 import { FlightWeatherFields } from "./FlightWeatherFields";
 import { flightWeatherIssues, formatFlightWeather } from "./flightWeather";
@@ -14,12 +13,23 @@ import {
   crewDocumentHasData, crewExportName, displayCrewDate,
   restoreCrewDocument, type CrewDocument,
 } from "./crewRegister";
-import { projectSharedCrewDocument, type SharedEditorBridge } from "./editorShared";
+import type { SharedEditorBridge } from "./editorShared";
 import { registerWorkspaceFlush } from "./workspaceClose";
 import "./sharedCrewRegister.css";
 
 const ZOOM_STEPS = [35, 40, 50, 60, 70, 80, 90, 100, 110, 125];
 type LegacyResult = { document: CrewDocument | null; error?: string };
+
+function subscribeToPlanDate(refresh: () => void) {
+  const timer = window.setInterval(refresh, 30_000);
+  window.addEventListener("focus", refresh);
+  document.addEventListener("visibilitychange", refresh);
+  return () => {
+    window.clearInterval(timer);
+    window.removeEventListener("focus", refresh);
+    document.removeEventListener("visibilitychange", refresh);
+  };
+}
 
 function nativeAvailable(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -67,19 +77,18 @@ export default function SharedCrewRegister({ source, onOpenData, active = true }
   const exportPromise = useRef<Promise<void> | null>(null);
   const legacyRead = useRef<Promise<LegacyResult> | null>(null);
   const native = nativeAvailable();
-  const document = useMemo(() => active && source?.ready && !source.blocked ? projectSharedCrewDocument(source) : null, [source, active]);
-  const flightDocument = useMemo(() => source?.ready && !source.blocked ? projectFlightPlan(source) : null, [source]);
+  const planDate = useSyncExternalStore(subscribeToPlanDate, flightPlanDate, flightPlanDate);
+  const flightDocument = useMemo(() => source?.ready && !source.blocked ? projectFlightPlan(source, planDate) : null, [source, planDate]);
   const issues = useMemo(() => source?.ready && !source.blocked ? flightPlanIssues(source, flightDocument) : [], [source, flightDocument]);
   const unavailable = !source || !source.ready || source.blocked;
   const exportError = flightDocument ? issues[0] ?? "" : "Дочекайтеся завантаження спільних даних.";
-  const priorArchive = useRef({ date: "", content: "" });
+  const priorArchive = useRef("");
   useEffect(() => {
     if (!native || !source?.ready || source.blocked || source.busy || !flightDocument || exportError) return;
-    const { reportDate, ...body } = flightDocument;
-    const current = JSON.stringify(body);
-    const prior = priorArchive.current;
-    priorArchive.current = { date: reportDate, content: current };
-    if (prior.content === current && (reportDate === prior.date || reportDate !== journalDate())) return;
+    const current = JSON.stringify(flightDocument);
+    if (priorArchive.current === current) return;
+    priorArchive.current = current;
+    const { reportDate } = flightDocument;
     archiveDocument("plan:" + reportDate, { kind: "plan", date: reportDate, request: flightDocument });
   }, [native, source, flightDocument, exportError]);
   const zoomIndex = ZOOM_STEPS.indexOf(zoom);
@@ -113,22 +122,24 @@ export default function SharedCrewRegister({ source, onOpenData, active = true }
     return registerWorkspaceFlush(async () => { await exportPromise.current; });
   }, [native]);
 
-  function exportDocument(current: CrewDocument, archive = false) {
-    const flight = !archive;
+  function exportDocument(current: FlightPlanDocument | CrewDocument) {
     if (!nativeAvailable() || source?.busy) return;
+    // Capture the date once at click time, including just after midnight or wake-up.
+    const snapshot = "version" in current ? current : { ...current, reportDate: flightPlanDate() };
+    const previous = "version" in snapshot;
     const operation = trackCrewExport(exportPromise, async () => {
       setExporting(true);
       setNotice(null);
       try {
         const outputPath = await save({
-          title: flight ? "Зберегти план польотів" : archive ? "Зберегти попередній окремий облік" : "Зберегти облік екіпажів",
-          defaultPath: flight ? crewExportName(current).replace(/\.xlsx$/u, " — План польотів.xlsx") : `${archive ? "Попередній облік — " : ""}${crewExportName(current)}`,
-          filters: [{ name: "Excel — облік екіпажів", extensions: ["xlsx"] }],
+          title: previous ? "Зберегти попередній окремий облік" : "Зберегти план польотів",
+          defaultPath: previous ? `Попередній облік — ${crewExportName(snapshot)}` : flightPlanExportName(snapshot),
+          filters: [{ name: previous ? "Excel — облік екіпажів" : "Excel — план польотів", extensions: ["xlsx"] }],
         });
         if (!outputPath) return;
-        const saved = flight
-          ? await invoke<string>("export_flight_plan", { request: { ...flightDocument, outputPath } })
-          : await invoke<string>("crew_export_backup_document", { request: { document: current, outputPath } });
+        const saved = previous
+          ? await invoke<string>("crew_export_backup_document", { request: { document: snapshot, outputPath } })
+          : await invoke<string>("export_flight_plan", { request: { ...snapshot, outputPath } });
         setNotice({ kind: "success", text: `Файл збережено: ${saved}` });
       } catch (error: unknown) {
         setNotice({ kind: "error", text: messageFrom(error) });
@@ -148,14 +159,14 @@ export default function SharedCrewRegister({ source, onOpenData, active = true }
       <h2>План польотів</h2>
       <div className="shared-crew-register-meta">
         <span title={source?.unitName || undefined}>Підрозділ: <strong>{source?.unitName || "не вказано"}</strong></span>
-        <span>Дата звіту: <time dateTime={source?.reportDate || undefined}>{source?.reportDate ? displayCrewDate(source.reportDate) : "—"}</time></span>
+        <span>Дата плану: <time dateTime={planDate}>{displayCrewDate(planDate)}</time></span>
       </div>
     </header>
     <div className="shared-crew-register-toolbar">
       <button className="crew-button primary" disabled={!native || unavailable || source?.busy || exporting || Boolean(exportError)}
         title={!native ? "Експорт доступний у встановленій програмі." : exportError || undefined}
-        onClick={() => { if (document) void exportDocument(document); }}><Download size={16} />Експорт плану XLSX</button>
-      <span className="crew-register-status" role="status">{!source?.ready ? "Завантаження даних…" : source.busy ? "Оновлення даних…" : document ? `Екіпажів: ${document.rows.length}` : "Дані недоступні"}</span>
+        onClick={() => { if (flightDocument) void exportDocument(flightDocument); }}><Download size={16} />Експорт плану XLSX</button>
+      <span className="crew-register-status" role="status">{!source?.ready ? "Завантаження даних…" : source.busy ? "Оновлення даних…" : flightDocument ? `Екіпажів: ${source.data.blocks.filter((block) => block.kind === "crew").length}` : "Дані недоступні"}</span>
       {exporting && <LoaderCircle className="spin" size={16} aria-label="Експорт триває" />}
       <div className="crew-register-zoom" aria-label="Масштаб таблиці">
         <button className="crew-button icon" title="Зменшити масштаб" aria-label="Зменшити масштаб" disabled={zoomIndex <= 0}
@@ -188,7 +199,7 @@ export default function SharedCrewRegister({ source, onOpenData, active = true }
       <summary>Попередній окремий облік <span>· {legacy.rows.length} екіпажів · {displayCrewDate(legacy.reportDate)}</span></summary>
       <div className="shared-crew-register-legacy-content">
         <p>Ці записи збережено окремо без змін. Вони не об’єднуються зі спільними даними автоматично.</p>
-        <button className="crew-button" disabled={!native || exporting || source?.busy} onClick={() => void exportDocument(legacy, true)}><Download size={16} />Експортувати попередній облік XLSX</button>
+        <button className="crew-button" disabled={!native || exporting || source?.busy} onClick={() => void exportDocument(legacy)}><Download size={16} />Експортувати попередній облік XLSX</button>
       </div>
     </details>}
     {weatherCrew && weatherData && <EditorDialog title={`Погода · ${weatherCrew.name}`} className="flight-weather-dialog" submitLabel="Готово" showCancel={false}

@@ -1,0 +1,175 @@
+import { validCrewDate } from "./crewRegister";
+import template from "./pbdTemplate.json";
+
+export interface ImportedPbdText {
+  fileName: string;
+  fingerprint: string;
+  paragraphs: string[];
+}
+
+export interface PbdSummarySource {
+  fileName: string;
+  fingerprint: string;
+  unit: string;
+  date: string;
+  sections: Record<string, string>;
+  warnings: string[];
+}
+
+const compact = (value: string) => value.replace(/[\u00ad\u200b\ufeff]/gu, "").replace(/\s+/gu, " ").trim();
+const folded = (value: string) => compact(value).toLocaleUpperCase("uk-UA").replace(/[“”„«»]/gu, '"');
+const number = /^(10|[1-9](?:\.[1-9])?)(?:[.)]\s*|\s+)(?=\p{L})/u;
+const normalTitle = (value: string) => folded(value).replace(/[.:]+$/u, "").trim();
+const subProblems = new Set(["8.1", "8.2"]);
+
+// Use the editor's actual Word heading captions. Word may store numbering in
+// numbering.xml, e.g. the 7 in section 7 never appears in document.xml.
+const headings = new Map<string, string>();
+for (const paragraph of template.paragraphs) {
+  const line = compact(paragraph);
+  const prefix = number.exec(line);
+  if (prefix) headings.set(prefix[1], normalTitle(line.slice(prefix[0].length)));
+  else if (line.startsWith("ВИТРАТИ ")) headings.set("7", normalTitle(line));
+}
+
+function heading(value: string, afterNine = false) {
+  const line = compact(value);
+  if (!line) return;
+  const prefix = number.exec(line);
+  const rest = line.slice(prefix?.[0].length ?? 0);
+  const title = normalTitle(rest);
+  if ((afterNine && prefix?.[1] === "10") || /^ЗАГАЛЬНЕ КІЛЬКІСНО[-–—]ЯКІСНЕ СПІВВІДНОШЕННЯ/u.test(title)) {
+    return { id: "10", tail: "" };
+  }
+  for (const [id, caption] of headings) {
+    if (prefix && prefix[1] !== id) continue;
+    if (title === caption) return { id, tail: "" };
+    if (prefix && title.startsWith(caption) && /^[.:]/u.test(rest.slice(caption.length))) {
+      return { id, tail: rest.slice(caption.length + 1).trim() };
+    }
+  }
+  if (prefix?.[1] === "3.3" && title === "ХІД ВИКОНАННЯ СПЛАНОВАНИХ ЗАВДАНЬ") return { id: "3.3", tail: "" };
+  if (prefix?.[1] === "7" && title.startsWith("ВІДОМОСТІ ЩОДО ВИТРАТ ")) return { id: "7", tail: rest.split(":").slice(1).join(":").trim() };
+}
+
+function metadata(header: string, fileName: string, paragraphs: string[], warnings: string[]) {
+  const normalized = compact(header);
+  const start = /ПІДСУМКОВЕ БОЙОВЕ ДОНЕСЕННЯ /iu.exec(normalized);
+  const title = start && normalized.slice(start.index).split(/ Карта \d+:/iu, 1)[0].match(/ КОМАНДИРА (.+)/iu)?.[1];
+  if (!title) throw new Error("Не знайдено заголовка ротного ПБД.");
+  const dateMatch = /(?<!\d)(\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})(?!\d)/u.exec(title);
+  const date = dateMatch?.[1].split(".").reverse().join("-") ?? "";
+  if (!validCrewDate(date)) throw new Error("Відсутня або некоректна дата в заголовку ПБД.");
+  const longName = title.slice(0, dateMatch?.index).split(/,?\s+КСП(?:\s|$)|,|\s+\d{1,2}:\d{2}/iu)[0].trim();
+  if (!longName || /^не заповнено/iu.test(longName)) throw new Error("У заголовку ПБД не вказано підрозділ.");
+  const nameInFile = /^(?:Підсумкове[ _]+(?:бойове[ _]+)?донесення|ПБД)[ _]+(.+)_(\d{2}\.\d{2}\.\d{4})\.docx$/iu.exec(fileName);
+  const stamp = /(\d{2}\.\d{2}\.\d{4})\.docx$/iu.exec(fileName)?.[1];
+  if (stamp && stamp.split(".").reverse().join("-") !== date) {
+    warnings.push("Дата в назві файла відрізняється. Використано дату із заголовка.");
+  }
+  const matchesTitle = (name: string) => Boolean(name) && (folded(longName) + " ").startsWith(folded(name) + " ");
+  // The title contains both the short name and the parent unit. The same
+  // short name appears alone in the standard template, even in archived files.
+  let shortName = "";
+  for (const paragraph of paragraphs) {
+    const candidate = /^КСП (.+?) [–—-] /iu.exec(compact(paragraph))?.[1];
+    if (candidate && matchesTitle(candidate)) {
+      shortName = candidate;
+      break;
+    }
+  }
+  const fromName = compact(nameInFile?.[1] ?? "");
+  const unit = shortName || (matchesTitle(fromName) ? longName.slice(0, fromName.length) : longName);
+  if (fromName && folded(unit) !== folded(fromName)) {
+    warnings.push("Назва підрозділу у файлі й заголовку різниться. Перевірте підрозділ.");
+  }
+  return { unit, date };
+}
+
+// In the editor the signer's role is one Word paragraph, then a two-cell
+// signature table and a date. Keep the role's embedded line breaks together.
+function bodyEnd(paragraphs: string[]) {
+  // A paragraph may quote the imprint. Only strip the final block of copy
+  // details, never everything after the first occurrence in the report.
+  let imprint = -1;
+  for (let i = paragraphs.length - 1; i >= 0; i--) {
+    const line = compact(paragraphs[i]);
+    if (!line) continue;
+    if (/^Надруковано один примірник/iu.test(line)) {
+      imprint = i;
+      break;
+    }
+    if (/^(?:Прим\.\s*№ .*до справи|Виконав і надрукував)/iu.test(line)) imprint = i;
+    if (heading(line)) break;
+  }
+  const end = imprint === -1 ? paragraphs.length : imprint;
+  const before = (index: number) => {
+    let i = index - 1;
+    while (i >= 0 && !paragraphs[i].trim()) i--;
+    return i;
+  };
+  const last = before(end);
+  const dated = /^\d{2}\.\d{2}\.\d{4}\.?$/u.test(compact(paragraphs[last] ?? ""));
+  const signature = dated ? before(last) : last;
+  const row = paragraphs[signature] ?? "";
+  const role = before(signature);
+  const plainSignature = !row.includes("\t") && /\s\p{Lu}[\p{Lu}’ʼ'.-]+$/u.test(row.trim());
+  if (role >= 0 && ((row.split("\t").length === 2 && (dated || imprint !== -1))
+    || (dated && imprint !== -1 && plainSignature))) {
+    return heading(paragraphs[role]) ? signature : role;
+  }
+  return end;
+}
+
+function content(lines: string[]) {
+  let first = 0;
+  let last = lines.length;
+  while (first < last && !lines[first].trim()) first++;
+  while (last > first && !lines[last - 1].trim()) last--;
+  return lines.slice(first, last).join("\n");
+}
+
+export function parsePbdSource(input: ImportedPbdText): PbdSummarySource {
+  const { fileName, fingerprint, paragraphs } = input;
+  if (!fileName?.trim() || !/\.docx$/iu.test(fileName) || !fingerprint?.trim()
+    || !Array.isArray(paragraphs) || !paragraphs.length || paragraphs.some((p) => typeof p !== "string")) {
+    throw new Error("Оберіть заповнений ротний ПБД у форматі DOCX.");
+  }
+  if (paragraphs.some((p) => /\{\{(?:report_date|report_number|unit_short_name|recipient)\}\}/u.test(p))) {
+    throw new Error("Це незаповнений шаблон. Додайте оформлений ПБД роти.");
+  }
+  const warnings: string[] = [];
+  const header: string[] = [];
+  const groups = new Map<string, string[]>();
+  let current = header;
+  const end = bodyEnd(paragraphs);
+  for (const paragraph of paragraphs.slice(0, end)) {
+    for (const line of paragraph.split(/\r\n?|\n/u)) {
+      const marker = heading(line, groups.has("9"));
+      if (!marker) {
+        current.push(line);
+        continue;
+      }
+      const { id, tail } = marker;
+      if (id === "10") throw new Error("Зведений ПБД із розділом 10 не можна додавати як ротний.");
+      if (groups.has(id)) throw new Error(`Розділ ${id} повторюється. Перевірте, що у файлі лише один ротний ПБД.`);
+      current = tail ? [tail] : [];
+      groups.set(id, current);
+    }
+  }
+  const { unit, date } = metadata(header.join(" "), fileName, paragraphs, warnings);
+  const sections: Record<string, string> = {};
+  for (const [key, lines] of groups) {
+    const body = content(lines);
+    if (subProblems.has(key)) {
+      if (body && !/^не заповнено\.?$/iu.test(body.trim())) {
+        const caption = template.paragraphs.find((p) => p.startsWith(key + "."));
+        sections["8"] = [sections["8"], caption, body].filter(Boolean).join("\n");
+      }
+    } else sections[key] = body;
+  }
+  if (!Object.keys(sections).length) throw new Error("Не знайдено розділів ротного ПБД.");
+  const missing = [...headings.keys()].filter((id) => !subProblems.has(id) && !(id in sections));
+  if (missing.length) warnings.push(`Не розпізнано розділи: ${missing.join(", ")}. Перевірте текст перед експортом.`);
+  return { fileName, fingerprint, unit, date, sections, warnings };
+}

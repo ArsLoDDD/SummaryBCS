@@ -16,6 +16,8 @@ mod manual_text_cells;
 mod native_work;
 mod payments;
 mod pbd;
+mod pbd_summary_docx;
+mod pbd_summary_import;
 mod report_history;
 mod strips;
 mod xlsx;
@@ -110,6 +112,29 @@ async fn editor_archive_write(
 async fn journal_save_as(sheet: journal::JournalSheet, output_path: String) -> Result<(), String> {
     ARCHIVE
         .run(move || editor_archive::save_journal_as(std::path::Path::new(&output_path), &sheet))
+        .await
+}
+
+#[tauri::command]
+async fn pbd_summary_import(path: String) -> Result<pbd_summary_import::ImportedDocx, String> {
+    FILES.run(move || pbd_summary_import::read(path)).await
+}
+
+#[tauri::command]
+async fn pbd_summary_render(document: pbd_summary_docx::SummaryDoc) -> Result<Vec<u8>, String> {
+    PREVIEW
+        .run(move || pbd_summary_docx::render(document))
+        .await
+}
+
+#[tauri::command]
+async fn pbd_summary_export(
+    document: pbd_summary_docx::SummaryDoc,
+    output_path: String,
+    source_paths: Vec<String>,
+) -> Result<String, String> {
+    FILES
+        .run(move || pbd_summary_docx::export(document, output_path, source_paths))
         .await
 }
 
@@ -423,6 +448,9 @@ pub fn run() {
             editor_archive_latest_bcs,
             editor_archive_write,
             journal_save_as,
+            pbd_summary_import,
+            pbd_summary_render,
+            pbd_summary_export,
             pbd_render_document,
             pbd_export_document,
             manual_document_import,

@@ -140,6 +140,34 @@ fn automatic_archive_reopens_real_files_of_every_kind_and_rolls_to_new_month() {
 }
 
 #[test]
+fn plan_for_tomorrow_uses_its_own_month_and_keeps_the_previous_file() {
+    let tmp = tempdir().unwrap();
+    let root = choose(&tmp.path().join("Editor.exe"), None).unwrap().path;
+    initialize(&root, "2026-12-31").unwrap();
+    let plans = [
+        ("2026-12-31", "Грудень 2026/План польотів 31.12.2026.xlsx"),
+        ("2027-01-01", "Січень 2027/План польотів 01.01.2027.xlsx"),
+    ];
+    for (date, _) in plans {
+        let mut request = excel::sample_plan();
+        request["reportDate"] = json!(date);
+        archive(
+            &root,
+            Document::Plan {
+                date: date.into(),
+                request,
+            },
+        )
+        .unwrap();
+    }
+    for (date, name) in plans {
+        let path = root.join("План польотів").join(name);
+        let plan = crate::flight_plan::import_document(path.to_str().unwrap().into()).unwrap();
+        assert_eq!(plan.report_date, date);
+    }
+}
+
+#[test]
 fn side_by_side_bundle_paths_and_restricted_install() {
     let tmp = tempdir().unwrap();
     let app = tmp.path().join("Editor.app/Contents/MacOS/Editor");

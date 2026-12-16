@@ -37,6 +37,7 @@ fn safe_variant(variant: &str) -> Result<&str, String> {
         | "payments-editor"
         | "br-editor"
         | "br-text-catalog"
+        | "pbd-summary"
         | "summary-settings"
         | "history-bcs"
         | "history-crew-register" => Ok(variant),
@@ -546,6 +547,7 @@ mod tests {
             "pbd-editor",
             "payments-editor",
             "br-editor",
+            "pbd-summary",
             "summary-settings",
             "history-bcs",
             "history-crew-register",

@@ -1,0 +1,258 @@
+import { displayCrewDate, validCrewDate } from "./crewRegister";
+import { mergeSummaryFilePaths } from "./summaryFiles";
+import { parsePbdSource, type ImportedPbdText, type PbdSummarySource } from "./pbdSummaryParse";
+import { totalFormLines } from "./pbdSummaryTotals";
+
+export const SUMMARY_PARTS = [
+  ["1", "Висновки", "ВИСНОВКИ З ОЦІНКИ ПРОТИВНИКА"],
+  ["2", "Склад підрозділів", "ПОЛОЖЕННЯ ТА СТАН ПІДРОЗДІЛІВ НАШИХ ВІЙСЬК"],
+  ["2.1", "Зміни в складі", "Зміни в складі та положенні:"],
+  ["2.2", "Положення підрозділів", "Положення військових частин (підрозділів):"],
+  ["3", "Виконання завдань", "ХІД ВЕДЕННЯ БОЙОВИХ ДІЙ ТА ВИКОНАННЯ СПЛАНОВАНИХ ЗАВДАНЬ"],
+  ["3.1", "За противника", "За противника"],
+  ["3.2", "За свої війська", "За свої війська"],
+  ["3.3", "Хід виконання", "Хід виконання спланованих завдань."],
+  ["3.4", "Робота комісій", "Робота комісій, робочих та інспекційних груп."],
+  ["3.5", "Додатковий пункт", "Хід фортифікаційного обладнання оборонного рубежу (за добу)."],
+  ["4", "АС «Дзвін»", "СИСТЕМА АС ЦОК ЗС УКРАЇНИ (АС “ДЗВІН”)"],
+  ["5", "Наступна доба", "ОСНОВНІ ЗАВДАННЯ, ЯКІ ПЛАНУЮТЬСЯ НА НАСТУПНУ ДОБУ."],
+  ["6", "Втрати", "ВТРАТИ"],
+  ["6.1", "Особовий склад", "ВІДОМОСТІ ПРО БЕЗПОВОРОТНІ ТА САНІТАРНІ ВТРАТИ ОСОБОВОГО СКЛАДУ"],
+  ["6.2", "ОВТ", "ВТРАТИ ОВТ"],
+  ["7", "Витрати", "ВІДОМОСТІ ЩОДО ВИТРАТ АВІАЦІЙНИХ ЗАСОБІВ УРАЖЕННЯ ПС, АА, ША, ППО, РВіА"],
+  ["8", "Проблемні питання", "ПРОБЛЕМНІ ПИТАННЯ"],
+  ["9", "Інші питання", "ІНШІ ПИТАННЯ."],
+  ["10", "Співвідношення", "ЗАГАЛЬНЕ КІЛЬКІСНО–ЯКІСНЕ СПІВВІДНОШЕННЯ СИЛ І ЗАСОБІВ СТОРІН"],
+] as const;
+
+export const SUMMARY_FIELDS = {
+  recipient: "Адресат у давальному відмінку, з номером АК",
+  number: "Номер донесення",
+  shortName: "Коротка назва батальйону",
+  battalion: "Назва батальйону в родовому відмінку",
+  regiment: "Коротка назва полку",
+  locality: "Населений пункт КСП",
+  commanderRole: "Посада командира",
+  commanderRank: "Звання командира",
+  commanderName: "Ім’я та прізвище командира",
+  chiefRole: "Посада начальника штабу",
+  chiefRank: "Звання начальника штабу",
+  chiefName: "Ім’я та прізвище начальника штабу",
+  fileNumber: "Номер справи",
+  reference: "Підстава для обліку примірника",
+  workstation: "Номер АРМ",
+  author: "Виконав і надрукував",
+};
+export type SummaryHeader = Record<keyof typeof SUMMARY_FIELDS, string>;
+export interface SummarySource extends PbdSummarySource { path: string }
+export interface PbdSummaryState {
+  version: 1;
+  header: SummaryHeader;
+  sources: SummarySource[];
+  heldDate?: string;
+  introductions: Record<"7" | "8", string>;
+  additions: Record<string, string>;
+  overrides: Record<string, string>;
+  review: string[];
+}
+
+export function newPbdSummary(previous?: SummaryHeader): PbdSummaryState {
+  const fields = Object.fromEntries(Object.keys(SUMMARY_FIELDS).map((key) => [key, ""])) as SummaryHeader;
+  fields.reference = "Пункт 1.1 Переліку відомостей ЗСУ, що становлять службову інформацію (ПСІ-2025)";
+  return {
+    version: 1, header: { ...fields, ...previous, number: "" }, sources: [], additions: {}, overrides: {}, review: [],
+    introductions: {
+      "7": "Відомості щодо витрат боєприпасів, інженерних та авіаційних засобів ураження:",
+      "8": "Доукомплектування особовим складом:",
+    },
+  };
+}
+
+export const unitKey = (value: string) => value.replaceAll("№", "").normalize("NFKC").toLocaleLowerCase("uk-UA").replace(/[\s.№]+/gu, "");
+const sectionKeys = new Set<string>(SUMMARY_PARTS.map(([id]) => id));
+const maxDraftBytes = 19 * 1024 * 1024;
+const maxSources = 64;
+const validText = (v: unknown, length = 2_000_000): v is string => typeof v === "string" && v.length <= length
+  && !/[^\P{Cc}\t\n\r]/u.test(v);
+const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isParts = (v: unknown) => isMap(v) && Object.entries(v).every(([k, t]) => sectionKeys.has(k) && validText(t));
+function sourceValid(source: unknown): source is SummarySource {
+  return isMap(source) && validText(source.fileName, 1000) && validText(source.path, 32768) && source.path.length > 0
+    && validText(source.unit, 500) && !!unitKey(source.unit) && validText(source.date, 10) && validCrewDate(source.date)
+    && validText(source.fingerprint, 128) && !!source.fingerprint && isParts(source.sections)
+    && Array.isArray(source.warnings) && source.warnings.every((warning) => validText(warning, 4000));
+}
+
+export function encodePbdSummary(state: PbdSummaryState): string {
+  validateState(state);
+  const payload = JSON.stringify(state);
+  if (new TextEncoder().encode(payload).length > maxDraftBytes) throw new Error("Чернетка перевищує 19 МБ. Зменште кількість файлів або обсяг тексту.");
+  return payload;
+}
+function validateState(v: unknown): asserts v is PbdSummaryState {
+  if (!isMap(v) || v.version !== 1 || !isMap(v.header)
+    || !Object.keys(SUMMARY_FIELDS).every((k) => validText((v.header as Record<string, unknown>)[k], 1000))
+    || !isMap(v.introductions) || !validText(v.introductions["7"], 500) || !validText(v.introductions["8"], 500)
+    || !isParts(v.additions) || !isParts(v.overrides) || !Array.isArray(v.review)
+    || !v.review.every((key) => sectionKeys.has(key) && Object.hasOwn(v.overrides as object, key))
+    || !Array.isArray(v.sources) || v.sources.length > maxSources || !v.sources.every(sourceValid)
+    || (v.heldDate !== undefined && (v.sources.length > 0 || !validText(v.heldDate, 10) || !validCrewDate(v.heldDate)))
+    || new Set(v.sources.map((s) => s.date)).size > 1
+    || new Set(v.sources.map((s) => s.fingerprint)).size !== v.sources.length
+    || new Set(v.sources.map((s) => unitKey(s.unit))).size !== v.sources.length) {
+    throw new Error("Не вдалося відновити зведений ПБД. Початкову чернетку збережено без змін.");
+  }
+}
+export function restorePbdSummary(payload: string): PbdSummaryState {
+  const state: unknown = JSON.parse(payload);
+  validateState(state);
+  return state;
+}
+
+export function changeSources(state: PbdSummaryState, sources: SummarySource[]): PbdSummaryState {
+  const changed = Object.keys(state.overrides).filter((id) => {
+    const from = (all: SummarySource[]) => all.map((s) => [s.unit, s.date, s.sections[id]]);
+    return id !== "10" && JSON.stringify(from(state.sources)) !== JSON.stringify(from(sources));
+  });
+  // Keep edits tied to their day even if the last source was removed before a replacement.
+  const heldDate = sources.length ? undefined : state.sources[0]?.date ?? state.heldDate;
+  return { ...state, heldDate, sources, review: [...new Set([...state.review, ...changed])] };
+}
+export function editSection(state: PbdSummaryState, id: string, text: string | undefined): PbdSummaryState {
+  const overrides = { ...state.overrides };
+  if (text === undefined) delete overrides[id];
+  else overrides[id] = text;
+  return { ...state, overrides, review: text === undefined ? state.review.filter((key) => key !== id) : state.review };
+}
+export function renameSource(state: PbdSummaryState, index: number, unit: string): PbdSummaryState {
+  const name = unit.trim();
+  if (!unitKey(name) || !validText(name, 500)) throw new Error("Вкажіть назву роти.");
+  if (state.sources.some((s, i) => i !== index && unitKey(s.unit) === unitKey(name))) throw new Error("Цю роту вже враховано.");
+  return changeSources(state, state.sources.map((s, i) => i === index ? { ...s, unit: name } : s));
+}
+
+export async function importPbdBatch(
+  state: PbdSummaryState, paths: string[], read: (path: string) => Promise<ImportedPbdText>, replaceIndex?: number,
+) {
+  const incoming = mergeSummaryFilePaths([], paths);
+  if (!incoming.length) return state;
+  if (replaceIndex !== undefined && (incoming.length !== 1 || !state.sources[replaceIndex])) throw new Error("Для заміни виберіть один файл.");
+  const next = [...state.sources];
+  if (next.length + incoming.length - Number(replaceIndex !== undefined) > maxSources) throw new Error("В одному зведенні може бути до 64 донесень.");
+  for (const path of incoming) {
+    const name = path.split(/[\\/]/u).pop() ?? "";
+    if (!/\.docx$/iu.test(name) || name.startsWith("~$")) throw new Error("Оберіть збережений документ Word (.docx).");
+    let source: SummarySource;
+    try { source = { ...parsePbdSource(await read(path)), path }; }
+    catch (error) { throw new Error(name + " — " + (error instanceof Error ? error.message : String(error))); }
+    if (!sourceValid(source)) throw new Error(name + " — перевірте реквізити та розмір ПБД.");
+    const expected = next[0]?.date ?? state.heldDate;
+    if (expected && source.date !== expected) throw new Error(
+      `${name} за ${displayCrewDate(source.date)}. Додавайте донесення за ${displayCrewDate(expected)} або почніть нове зведення.`);
+    if (next.some((s, i) => i !== replaceIndex && (s.fingerprint === source.fingerprint || mergeSummaryFilePaths([s.path], [path]).length === 1)))
+      throw new Error(name + " — цей файл уже додано. Для оновлення скористайтеся заміною.");
+    if (next.some((s, i) => i !== replaceIndex && unitKey(s.unit) === unitKey(source.unit)))
+      throw new Error(`Роту «${source.unit}» уже враховано. Замініть її ПБД або уточніть назву.`);
+    if (replaceIndex === undefined) next.push(source);
+    else next[replaceIndex] = source;
+    // Limit the whole batch before reading any more files. A failed batch changes nothing.
+    encodePbdSummary({ ...state, heldDate: undefined, sources: next });
+  }
+  if (!state.sources.length) next.sort((a, b) => a.unit.localeCompare(b.unit, "uk", { numeric: true }));
+  return changeSources(state, next);
+}
+
+export interface PartResult {
+  id: string; label: string; title: string; auto: string; text: string; warning: string; summed: boolean;
+}
+const genericDefault = /^(?:[-–—]\s*)?(?:без змін|змін не відбулося|зміни не відбувалися|відсутн[іяє]|немає|згідно (?:з )?розвідувальни(?:х даних|ми даними))[.;\s]*$/iu;
+const clean = (t: string) => t.split("\n").filter((s) => !/^\s*[-–—]?\s*(?:не заповнено|події ще не внесено)[.;\s]*$/iu.test(s)).join("\n").replace(/^\n+|\n+$/gu, "");
+function grouped(sources: SummarySource[], values: string[]) {
+  const parts = values.map(clean);
+  if (parts.length && genericDefault.test(parts[0]) && parts.every((s) => s === parts[0])) return parts[0];
+  return parts.map((text, i) => text ? sources[i].unit + ":\n" + text : "").filter(Boolean).join("\n\n");
+}
+export function generateParts(state: PbdSummaryState): PartResult[] {
+  const { sources, header } = state;
+  return SUMMARY_PARTS.map(([id, label, title]) => {
+    const raw = sources.map((s) => s.sections[id] ?? "");
+    const counts = ["1", "6.1", "6.2"].includes(id) && sources.length > 0;
+    const total = counts ? totalFormLines(id, raw, sources[0].date) : null;
+    let auto = total ? [total.text, grouped(sources, total.extra)].filter(Boolean).join("\n") : grouped(sources, raw);
+    let warning = "";
+    if (id === "2" && sources.length) {
+      const units = sources.map((s) => s.unit).join(", ");
+      auto = [`У складі ${header.battalion.trim() || header.shortName.trim() || "батальйону"}: ${units}.`, auto].filter(Boolean).join("\n");
+    }
+    if (id === "10") auto = "Згідно розвідувальних даних.";
+    if (counts && !total) warning = "Форми різняться або бракує даних. Залишено окремі записи рот без підсумовування.";
+    else if (total?.incomplete) warning = "Є незаповнені числа. Для цих полів залишено прочерк.";
+    else if (raw.some((s) => /не заповнено/iu.test(s))) warning = "У вихідних ПБД є незаповнені поля. Перевірте текст.";
+    const text = [state.overrides[id] ?? auto, state.additions[id]].filter((t) => t?.trim()).join("\n");
+    return { id, label, title, auto, text, warning, summed: !!total };
+  });
+}
+
+export const roleTitle = (h: SummaryHeader, who: "commander" | "chief") =>
+  h[who + "Role" as "commanderRole" | "chiefRole"].trim() ||
+    [who === "commander" ? "Командир" : "Начальник штабу", h.battalion.trim(), h.regiment.trim()].filter(Boolean).join(" ");
+
+export type SummaryLine = { kind: "mark" | "recipient" | "title" | "heading" | "subheading" | "body" | "lead" | "unit" | "row" | "position" | "signature" | "date" | "imprint" | "note"; text: string };
+// These are labels in the form. User-entered prose keeps the body style.
+const formCaptions = new Set([
+  "Орієнтовні втрати противника протягом доби", "Склад та бойовий порядок:",
+  "Укомплектованість", "Управління підрозділами здійснюється:", "Положення підрозділів:",
+  "Противником нанесено:",
+]);
+export interface SummaryDoc { lines: SummaryLine[] }
+export function summaryDocument(state: PbdSummaryState, parts = generateParts(state)): SummaryDoc {
+  const { header: h, sources } = state;
+  const date = displayCrewDate(sources[0]?.date ?? state.heldDate ?? "");
+  const lines: SummaryLine[] = [];
+  const add = (kind: SummaryLine["kind"], text: string) => { lines.push({ kind, text }); };
+  add("mark", "Для службового користування\nПрим. № 1\nФорма №5.18/КЦ");
+  add("recipient", h.recipient.trim().toLocaleUpperCase("uk-UA") || "КОМАНДИРУ ________________");
+  const number = h.number.trim().replace(/^№\s*/u, "");
+  const sender = [h.battalion.trim() || "________", h.regiment.trim() || "________"].join(" ");
+  add("title", `ПІДСУМКОВЕ БОЙОВЕ ДОНЕСЕННЯ №${number || "____"} КОМАНДИРА ${sender}, КСП – ${h.locality.trim() || "________"}, 18:00 ${date}. Карта 1:100 000.`);
+  const labels = new Set(sources.map((s) => s.unit + ":"));
+  for (const part of parts) {
+    if (part.id === "3.5" && !part.text.trim()) continue;
+    const suffix = part.id === "2.1" ? " " : ". ";
+    add(part.id.includes(".") ? "subheading" : "heading", part.id + suffix + part.title);
+    if (part.id === "7" || part.id === "8") {
+      const intro = state.introductions[part.id].trim();
+      if (intro && !part.text.trimStart().startsWith(intro)) add(part.id === "8" ? "lead" : "body", intro);
+    }
+    const paragraphs = part.text.split("\n");
+    for (const [index, line] of paragraphs.entries()) {
+      if (!line.trim()) {
+        // Keep intentional gaps within a section without adding a blank
+        // paragraph for an entirely empty section.
+        if (index > 0 && index < paragraphs.length - 1 && paragraphs[index - 1].trim()) add("body", "");
+        continue;
+      }
+      const caption = formCaptions.has(line.trim())
+        || (index === 0 && part.id === "1" && line === "Згідно розвідувальних даних.")
+        || (index === 0 && part.id === "2" && line.startsWith("У складі ") && line.includes(":"));
+      const kind = labels.has(line) || line.trim() === "ВИСНОВКИ" ? "unit"
+        : line.split("\t").length === 6 ? "row" : caption ? "lead" : "body";
+      add(kind, line);
+    }
+  }
+  for (const who of ["commander", "chief"] as const) {
+    add("position", roleTitle(h, who));
+    add("signature", h[`${who}Rank`].trim() + "\t" + h[`${who}Name`].trim());
+    add("date", date + (who === "chief" ? "." : ""));
+  }
+  add("imprint", ["Надруковано один примірник.", `Прим. № 1 – до справи №${h.fileNumber.trim() || "________"}`,
+    h.reference.trim(), h.workstation.trim() && "АРМ № " + h.workstation.trim(), h.author.trim() && "Виконав і надрукував: " + h.author.trim(), date].filter(Boolean).join("\n"));
+  return { lines };
+}
+
+export function summaryFileName(state: PbdSummaryState): string {
+  if (!state.sources.length) return "Підсумкове_донесення_командира_батальйону.docx";
+  const [year, month, day] = state.sources[0].date.split("-");
+  const unit = state.header.shortName.trim().replace(/[<>:"/\\|?*]|\p{Cc}/gu, "_").replace(/[ .]+$/u, "").slice(0, 96);
+  return `${day}_${month}_${year.slice(-2)}_Підсумкове_донесення_командира_${unit || "батальйону"}.docx`;
+}

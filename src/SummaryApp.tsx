@@ -6,10 +6,11 @@ import { TransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
 import WorkspaceCloseGuard from "./WorkspaceCloseGuard";
 import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
-import { type DragDropEvent, getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { useNativeFileDrop } from "./useNativeFileDrop";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import CrewRegisterWorkspace from "./CrewRegisterWorkspace";
 import FlightPlanSummary from "./FlightPlanSummary";
+import PbdSummary from "./PbdSummary";
 import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
 import { emptySummaryBcsSettings, parseSummaryStrength, restoreSummaryBcsSettings, type SummaryBcsSettings } from "./bcsSettings";
 import {
@@ -45,31 +46,6 @@ import {
 
 type AppTab = "summary" | "comparison";
 type BaselineInfo = { date: string; label: string };
-
-function useNativeFileDrop(active: boolean, onEvent: (event: DragDropEvent) => void) {
-  const handler = useRef(onEvent);
-  useEffect(() => { handler.current = onEvent; }, [onEvent]);
-
-  useEffect(() => {
-    if (!active) return;
-    let disposed = false;
-    let stopListening: (() => void) | undefined;
-    try {
-      void getCurrentWebviewWindow().onDragDropEvent((event) => handler.current(event.payload))
-        .then((unlisten) => {
-          if (disposed) unlisten();
-          else stopListening = unlisten;
-        })
-        .catch(() => undefined);
-    } catch {
-      // У браузерному перегляді API вікна Tauri недоступне.
-    }
-    return () => {
-      disposed = true;
-      stopListening?.();
-    };
-  }, [active]);
-}
 
 function messageFrom(error: unknown): string {
   if (typeof error === "string") return error;
@@ -676,15 +652,17 @@ function ComparisonWorkflow({ active }: { active: boolean }) {
 
 export default function SummaryApp() {
   const [tab, setTab] = useState<AppTab>("summary");
-  const [documentType, setDocumentType] = useState<"bcs" | "flight-plan">("bcs");
+  const [documentType, setDocumentType] = useState<"bcs" | "flight-plan" | "pbd">("bcs");
   const [planView, setPlanView] = useState<"full" | "previous">("full");
   return (
-    <main className={`app-shell summary-shell${documentType === "flight-plan" ? " summary-flight-active" : ""}`}>
+    <main className={`app-shell summary-shell${documentType !== "bcs" ? " summary-flight-active" : ""}`}>
       <WorkspaceCloseGuard />
-      <nav className="document-tabs" role="tablist" aria-label="Тип таблиці">
+      <nav className="document-tabs" role="tablist" aria-label="Тип документа">
         <button role="tab" aria-selected={documentType === "bcs"} onClick={() => setDocumentType("bcs")}>БЧС</button>
         <button role="tab" aria-selected={documentType === "flight-plan"} onClick={() => setDocumentType("flight-plan")}>План польотів</button>
+        <button role="tab" aria-selected={documentType === "pbd"} onClick={() => setDocumentType("pbd")}>ПБД</button>
       </nav>
+      <PbdSummary active={documentType === "pbd"} />
       <div hidden={documentType !== "bcs"}>
       <nav className="summary-tabs" role="tablist" aria-label="Режим роботи">
         <button

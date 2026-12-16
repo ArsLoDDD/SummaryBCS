@@ -14,7 +14,7 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 #[path = "../form_style.rs"]
 mod form_style;
 
-const MAX_TEMPLATE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_TEMPLATE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PART_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: usize = 40 * 1024 * 1024;
 const MAX_PARAGRAPHS: usize = 5000;
@@ -362,7 +362,7 @@ fn read_package(template: &[u8]) -> Result<Vec<PackagePart>, String> {
     Ok(parts)
 }
 
-fn word_namespace(namespace: &ResolveResult<'_>) -> bool {
+pub(crate) fn word_namespace(namespace: &ResolveResult<'_>) -> bool {
     matches!(namespace, ResolveResult::Bound(value) if WORD_NS.contains(&value.as_ref()))
 }
 
@@ -554,13 +554,17 @@ pub fn import_document(path: String) -> Result<ImportedManualDocument, String> {
     )
 }
 
-fn imported_bytes(bytes: Vec<u8>, file_name: String) -> Result<ImportedManualDocument, String> {
-    let parts = read_package(&bytes)?;
-    let body = parts
-        .iter()
+/// Share the package checks with read-only imports without exposing attachments.
+pub(crate) fn read_document_xml(bytes: &[u8]) -> Result<String, String> {
+    let body = read_package(bytes)?
+        .into_iter()
         .find(|part| part.name == "word/document.xml")
         .ok_or_else(problem)?;
-    let paragraphs = parse_paragraphs(std::str::from_utf8(&body.bytes).map_err(|_| problem())?)?
+    String::from_utf8(body.bytes).map_err(|_| problem())
+}
+
+fn imported_bytes(bytes: Vec<u8>, file_name: String) -> Result<ImportedManualDocument, String> {
+    let paragraphs = parse_paragraphs(&read_document_xml(&bytes)?)?
         .iter()
         .enumerate()
         .map(|(index, paragraph)| ManualParagraph {
