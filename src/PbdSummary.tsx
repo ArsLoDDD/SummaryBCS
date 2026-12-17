@@ -63,7 +63,7 @@ function PartEditor({ state, update, parts, index, select, revert }: Props & {
     <div className="ps-row ps-navigation">
       <button className="crew-button icon" disabled={!index} aria-label="Попередній розділ" onClick={() => select(index - 1)}><ChevronLeft size={16}/></button>
       <CustomSelect ariaLabel="Розділ зведеного ПБД" value={id} portal
-        options={parts.map((p) => ({ value: p.id, label: p.id + ". " + p.label + (state.review.includes(p.id) ? " · перевірити" : state.overrides[p.id] !== undefined || state.additions[p.id] ? " · змінено" : "") }))}
+        options={parts.map((p) => ({ value: p.id, label: p.id + ". " + p.label + (state.review.includes(p.id) || (p.warning && state.overrides[p.id] === undefined) ? " · перевірити" : state.overrides[p.id] !== undefined || state.additions[p.id] ? " · змінено" : "") }))}
         onChange={(key) => select(parts.findIndex((p) => p.id === key))} />
       <button className="crew-button icon" disabled={index === parts.length - 1} aria-label="Наступний розділ" onClick={() => select(index + 1)}><ChevronRight size={16}/></button>
     </div>
@@ -223,6 +223,10 @@ export default function PbdSummary({ active }: { active: boolean }) {
                   <button className="crew-button" onClick={() => setTab("details")}>Реквізити</button>
                   <button className="crew-button primary" onClick={() => jump("8")}><Pencil size={15}/>Доповнити пункт 8</button>
                 </div>
+                {issues.filter((p) => ["2.2", "3.2", "3.3"].includes(p.id)).map((p) =>
+                  <button key={p.id} className="ps-warning ps-review" onClick={() => jump(p.id)}>
+                    Перевірити {p.id}. {p.label}
+                  </button>)}
                 <h3>Числові поля</h3>
                 {parts.filter((p) => ["1", "6.1", "6.2"].includes(p.id)).map((p) => <button key={p.id} className="ps-result" onClick={() => jump(p.id)}>
                   <span>{p.id}. {p.label}</span><small>{Object.hasOwn(state.overrides, p.id) ? "Вручну" : p.warning ? "Перевірити" : "Підсумовано"}</small><ChevronRight size={15}/></button>)}

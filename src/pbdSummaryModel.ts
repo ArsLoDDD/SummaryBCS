@@ -2,6 +2,8 @@ import { displayCrewDate, validCrewDate } from "./crewRegister";
 import { mergeSummaryFilePaths } from "./summaryFiles";
 import { parsePbdSource, type ImportedPbdText, type PbdSummarySource } from "./pbdSummaryParse";
 import { totalFormLines } from "./pbdSummaryTotals";
+import { clean, equipmentNotes, isSharedCaption, mergeByCaption, mergeComposition, noChange, sharedText, type MergedSection } from "./pbdSummarySections";
+import { mergeSummaryTable } from "./pbdSummaryTable";
 
 export const SUMMARY_PARTS = [
   ["1", "Висновки", "ВИСНОВКИ З ОЦІНКИ ПРОТИВНИКА"],
@@ -165,12 +167,22 @@ export async function importPbdBatch(
 export interface PartResult {
   id: string; label: string; title: string; auto: string; text: string; warning: string; summed: boolean;
 }
-const genericDefault = /^(?:[-–—]\s*)?(?:без змін|змін не відбулося|зміни не відбувалися|відсутн[іяє]|немає|згідно (?:з )?розвідувальни(?:х даних|ми даними))[.;\s]*$/iu;
-const clean = (t: string) => t.split("\n").filter((s) => !/^\s*[-–—]?\s*(?:не заповнено|події ще не внесено)[.;\s]*$/iu.test(s)).join("\n").replace(/^\n+|\n+$/gu, "");
-function grouped(sources: SummarySource[], values: string[]) {
+function mergeSection(id: string, sources: SummarySource[], values: string[], summed: boolean): MergedSection {
   const parts = values.map(clean);
-  if (parts.length && genericDefault.test(parts[0]) && parts.every((s) => s === parts[0])) return parts[0];
-  return parts.map((text, i) => text ? sources[i].unit + ":\n" + text : "").filter(Boolean).join("\n\n");
+  switch (id) {
+    case "2.2": return mergeComposition(parts, sources.map((s) => s.unit));
+    case "3.2": return mergeSummaryTable(parts);
+    case "3.3": return mergeByCaption(parts, sources[0]?.date ?? "");
+    case "3.4":
+    case "3.5":
+    case "5": return { text: sharedText(parts) };
+    case "6.2":
+      if (summed) return { text: equipmentNotes(parts) };
+      // Never collapse two unmatched numeric records just because their contents coincide.
+      return { text: parts.some((p) => /\d/u.test(p)) ? parts.filter(Boolean).join("\n\n") : sharedText(parts) };
+  }
+  if (parts.length && noChange.test(parts[0]) && parts.every((s) => s === parts[0])) return { text: parts[0] };
+  return { text: parts.map((text, i) => text ? sources[i].unit + ":\n" + text : "").filter(Boolean).join("\n\n") };
 }
 export function generateParts(state: PbdSummaryState): PartResult[] {
   const { sources, header } = state;
@@ -178,16 +190,18 @@ export function generateParts(state: PbdSummaryState): PartResult[] {
     const raw = sources.map((s) => s.sections[id] ?? "");
     const counts = ["1", "6.1", "6.2"].includes(id) && sources.length > 0;
     const total = counts ? totalFormLines(id, raw, sources[0].date) : null;
-    let auto = total ? [total.text, grouped(sources, total.extra)].filter(Boolean).join("\n") : grouped(sources, raw);
+    const merged = mergeSection(id, sources, total?.extra ?? raw, !!total);
+    let auto = [total?.text, merged.text].filter(Boolean).join("\n");
     let warning = "";
     if (id === "2" && sources.length) {
       const units = sources.map((s) => s.unit).join(", ");
       auto = [`У складі ${header.battalion.trim() || header.shortName.trim() || "батальйону"}: ${units}.`, auto].filter(Boolean).join("\n");
     }
     if (id === "10") auto = "Згідно розвідувальних даних.";
-    if (counts && !total) warning = "Форми різняться або бракує даних. Залишено окремі записи рот без підсумовування.";
+    if (counts && !total) warning = "Форми різняться або бракує даних. Збережено вихідний текст без підсумовування.";
     else if (total?.incomplete) warning = "Є незаповнені числа. Для цих полів залишено прочерк.";
     else if (raw.some((s) => /не заповнено/iu.test(s))) warning = "У вихідних ПБД є незаповнені поля. Перевірте текст.";
+    warning = [merged.warning, warning].filter(Boolean).join(" ");
     const text = [state.overrides[id] ?? auto, state.additions[id]].filter((t) => t?.trim()).join("\n");
     return { id, label, title, auto, text, warning, summed: !!total };
   });
@@ -235,7 +249,7 @@ export function summaryDocument(state: PbdSummaryState, parts = generateParts(st
       const caption = formCaptions.has(line.trim())
         || (index === 0 && part.id === "1" && line === "Згідно розвідувальних даних.")
         || (index === 0 && part.id === "2" && line.startsWith("У складі ") && line.includes(":"));
-      const kind = labels.has(line) || line.trim() === "ВИСНОВКИ" ? "unit"
+      const kind = labels.has(line) || line.trim() === "ВИСНОВКИ" || (part.id === "3.3" && isSharedCaption(line)) ? "unit"
         : line.split("\t").length === 6 ? "row" : caption ? "lead" : "body";
       add(kind, line);
     }

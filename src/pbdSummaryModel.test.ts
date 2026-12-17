@@ -143,10 +143,10 @@ describe("Editable consolidated document", () => {
     expect(custom.sources[1].sections["8"]).toBe("не заповнено");
   });
 
-  it("keeps the six columns of each imported Word table including a final empty cell", async () => {
+  it("keeps six columns and trailing tabs while consolidating table headers and ordinals", async () => {
     const { lines } = summaryDocument(await batch());
     const rows = lines.filter((line) => line.kind === "row").map((line) => line.text);
-    expect(rows).toEqual([a.paragraphs[5], a.paragraphs[6], b.paragraphs[5], b.paragraphs[6]]);
+    expect(rows).toEqual([a.paragraphs[5], a.paragraphs[6], b.paragraphs[6].replace(/^1/u, "2")]);
   });
 
   it("retains interior paragraph breaks, section numbering and editable captions from the form", async () => {
