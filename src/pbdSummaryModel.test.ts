@@ -42,6 +42,12 @@ describe("PBD source batch", () => {
     expect(section(next, "9").text.match(/Перевірка бланків/gu)).toHaveLength(3);
   });
 
+  it("keeps the default numerical order when the files are added one at a time", async () => {
+    const first = await importPbdBatch(newPbdSummary(), ["b.docx"], async () => b);
+    const second = await importPbdBatch(first, ["a.docx"], async () => a);
+    expect(second.sources.map((s) => s.unit)).toEqual(["Рота 2", "Рота 10"]);
+  });
+
   it("rejects repeated bytes, paths, and variations of an existing unit name", async () => {
     const state = await batch();
     await expect(importPbdBatch(state, ["copy.docx"], async () => a)).rejects.toThrow(/уже додано/u);
@@ -160,6 +166,17 @@ describe("Editable consolidated document", () => {
       { kind: "body", text: "" },
       { kind: "body", text: "Абзац Б" },
     ]);
+  });
+
+  it("uses one number sign for each numeric field, with or without a pasted prefix", async () => {
+    const state = await batch();
+    Object.assign(state.header, { number: " № № 045/а", fileNumber: "№ 5-Б", workstation: "№001" });
+    const { lines } = summaryDocument(state);
+    expect(lines.find((l) => l.kind === "title")?.text).toContain("№045/а");
+    const imprint = lines.find((l) => l.kind === "imprint")!.text;
+    expect(imprint).toContain("справи №5-Б");
+    expect(imprint).toContain("АРМ № 001");
+    expect(imprint).not.toMatch(/№\s*№/u);
   });
 
   it("produces one dated header, ten main sections, two signers and one imprint without source metadata", async () => {

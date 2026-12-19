@@ -8,6 +8,7 @@ import headings from "./journalHeadings.json";
 import type { PbdWorkspaceState } from "./pbdModel";
 import { registerWorkspaceFlush } from "./workspaceClose";
 import ReportDateControl from "./ReportDateControl";
+import type { EditorScrollMemory, useEditorScroll } from "./useEditorScroll";
 import ManualDocumentPreview from "./ManualDocumentPreview";
 import "./pbd.css";
 import "./br.css";
@@ -24,6 +25,10 @@ export interface DailyJournal {
   status?: ReactNode;
 }
 interface DayProps extends DailyJournal {
+  scrollMemory?: EditorScrollMemory;
+  fieldsViewport?: ReturnType<typeof useEditorScroll>["bindings"];
+  initialView?: "editor" | "document";
+  onViewChange?: (view: "editor" | "document") => void;
   entries: readonly JournalEntry[];
   unitName?: string;
   disabled: boolean;
@@ -41,14 +46,18 @@ function plainText(sheet: JournalSheet) {
 
 /** The selected day is keyed by date so temporary input never travels to another day. */
 export default function JournalDayEditor({ date, sheets, entries, reports, settings, unitName, native, status,
-  disabled, onEdit, onSaveAs, onOpenFolder, onDate, onOpenPbd, onShowEntries }: DayProps) {
+  scrollMemory, fieldsViewport, initialView, onViewChange, disabled, onEdit, onSaveAs, onOpenFolder, onDate, onOpenPbd, onShowEntries }: DayProps) {
   const report = reports?.days[date];
   const source = useMemo(() => createJournalSheet(date, report, entries, unitName, settings),
     [date, report, entries, unitName, settings]);
   const stored = sheets?.[date] ?? source;
   const [failed, setFailed] = useState<JournalSheet | null>(null);
   const [partialTime, setPartialTime] = useState<string | null>(null);
-  const [narrowView, setNarrowView] = useState<"editor" | "document">("editor");
+  const [narrowView, setNarrowView] = useState<"editor" | "document">(initialView ?? "editor");
+  function chooseView(view: "editor" | "document") {
+    setNarrowView(view);
+    onViewChange?.(view);
+  }
   const sheet = failed ?? stored;
   const pending = !!failed || partialTime !== null;
   const printable = !!sheet.title.trim() && Object.values(sheet.fields).some((value) => value.trim());
@@ -101,11 +110,11 @@ export default function JournalDayEditor({ date, sheets, entries, reports, setti
       </div> : status}
     </div>
     <div className="pbd-narrow-tabs" role="tablist" aria-label="Відображення ЖБД">
-      <button type="button" role="tab" aria-selected={narrowView === "editor"} onClick={() => setNarrowView("editor")}><Settings2 size={15} />Заповнення</button>
-      <button type="button" role="tab" aria-selected={narrowView === "document"} onClick={() => setNarrowView("document")}><FileText size={15} />Документ</button>
+      <button type="button" role="tab" aria-selected={narrowView === "editor"} onClick={() => chooseView("editor")}><Settings2 size={15} />Заповнення</button>
+      <button type="button" role="tab" aria-selected={narrowView === "document"} onClick={() => chooseView("document")}><FileText size={15} />Документ</button>
     </div>
     <div className={"pbd-layout journal-day-layout pbd-show-" + narrowView}>
-      <aside className="pbd-controls" aria-label="Заповнення ЖБД">
+      <aside className="pbd-controls" {...fieldsViewport} aria-label="Заповнення ЖБД">
         <section className="pbd-section">
           <header><h3>Реквізити ЖБД</h3></header>
           <div className="pbd-section-content journal-day-heading">
@@ -147,7 +156,7 @@ export default function JournalDayEditor({ date, sheets, entries, reports, setti
           </div>
         </section>
       </aside>
-      {printable ? <ManualDocumentPreview documentId={date} active native={native} journalSheet={sheet} plainText={native ? "" : plainText(sheet)} />
+      {printable ? <ManualDocumentPreview scrollMemory={scrollMemory} documentId={date} active native={native} journalSheet={sheet} plainText={native ? "" : plainText(sheet)} />
         : <section className="pbd-preview-panel journal-empty" aria-label="Перегляд Word">
           <FileText size={28} aria-hidden="true" />
           <strong>ЖБД за {displayCrewDate(date)}</strong>

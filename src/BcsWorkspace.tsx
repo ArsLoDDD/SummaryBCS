@@ -11,7 +11,8 @@ import {
   BATTALION_UNITS, battalionNames, battalionOverview, changeBattalionSettings,
   enterBattalion, hasExistingStructure, leaveBattalion, restoredStrength,
 } from "./battalion";
-import BcsDataPanel, { type BcsDataTab } from "./BcsDataPanel";
+import BcsDataPanel, { type BcsDataNavigation, type BcsDataTab } from "./BcsDataPanel";
+import { useEditorScroll, type EditorScrollMemory } from "./useEditorScroll";
 import ReportDateControl from "./ReportDateControl";
 import { DEFAULT_BATTALION_HEADING, validBattalionHeading } from "./bcsSettings";
 import { isConfiguredBattalionHeading, restoreDocumentRequisites, type DocumentRequisites } from "./documentRequisites";
@@ -65,6 +66,7 @@ import {
   isRequiredManagementBlock,
   missingRequiredPersonFields,
   normalizedSlots,
+  orderedPersonSlots,
   peopleForExport,
   personHasAnyData,
   personKey,
@@ -316,7 +318,18 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     });
   }, []);
   const { blocks, peopleBySlot, positions, positionByBlock } = editorData;
-  const [selectedUnit, setSelectedUnit] = useState("management");
+  const [editorTab, setEditorTab] = useState<"bcs" | "data">("bcs");
+  const currentView = view ?? editorTab;
+  const dataNavigation = useRef<BcsDataNavigation | null>(null);
+  const [scrollMemory] = useState<EditorScrollMemory>(() => new Map());
+  const [sheetUnit, setSheetUnit] = useState("management");
+  const [dataUnit, setDataUnit] = useState<string>();
+  const selectedUnit = currentView === "data" ? dataUnit ?? sheetUnit : sheetUnit;
+  useEffect(() => {
+    if (active && currentView === "data" && structureType === "battalion" && dataUnit === undefined) {
+      setDataUnit(sheetUnit);
+    }
+  }, [active, currentView, structureType, sheetUnit, dataUnit]);
   const [showAll, setShowAll] = useState(false);
   const [childKind, setChildKind] = useState<BlockKind>("independent");
   const [conversion, setConversion] = useState<{ type: StructureType; parent: string } | null>(null);
@@ -327,8 +340,6 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   const activeBlocks = battalion?.blocks ?? blocks;
   const tableBlocks = battalion && !showAll ? (group?.enabled ? group.children : EMPTY_BLOCKS) : activeBlocks;
   const [openBlocks, setOpenBlocks] = useState<Set<string>>(() => new Set());
-  const [editorTab, setEditorTab] = useState<"bcs" | "data">("bcs");
-  const currentView = view ?? editorTab;
   const [rosterAction, setRosterAction] = useState<{ kind: "move" | "clear"; row: EditorPersonnelRow } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -353,6 +364,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   const tablePages = useMemo(() => bcsTablePages(tableBlocks), [tableBlocks]);
   const page = Math.min(pageIndex, Math.max(0, tablePages.length - 1));
   const visiblePage = tablePages[page];
+  const sheetKey = `sheet-${structureType}-${showAll ? "all" : sheetUnit}-${page}`;
+  const sheetScroll = useEditorScroll(scrollMemory, sheetKey);
   const saveQueue = useMemo(() => new WorkspaceSaveQueue((payload) =>
     invoke<void>("save_workspace_draft", { variant, payload }),
   ), [variant]);
@@ -495,7 +508,10 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     setFollowToday(follows);
     setReportDate(follows ? today : draft.reportDate);
     setStructureType(draft.structureType);
-    setSelectedUnit(data.blocks.find((block) => block.battalionUnit && !block.battalionDisabled)?.battalionUnit ?? "management");
+    dataNavigation.current = null;
+    scrollMemory.clear();
+    setDataUnit(undefined);
+    setSheetUnit(data.blocks.find((block) => block.battalionUnit && !block.battalionDisabled)?.battalionUnit ?? "management");
     setShowAll(false);
     setChildKind("independent");
     setConversion(null);
@@ -511,7 +527,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     setCore({ data: restored.data, commanderByBlock: reconcileCrewCommanders(data, restored.data, draft.commanderByBlock ?? {}), ...restored.binding, ...(!restored.binding.paymentMetadataPending ? { paymentRosterData: restored.data } : {}) });
     setImportWarnings(draft.importWarnings ?? []);
     setFlightPlanByBlock(draft.flightPlanByBlock ?? {});
-  }, [applySettings, isEditor]);
+  }, [applySettings, isEditor, scrollMemory]);
 
   function changeTableZoom(direction: -1 | 1) {
     const currentIndex = TABLE_ZOOM_STEPS.findIndex((value) => value === tableZoom);
@@ -697,7 +713,11 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   }
 
   function selectUnit(id: string) {
-    setSelectedUnit(id);
+    if (currentView === "data") {
+      setDataUnit(id);
+      return;
+    }
+    setSheetUnit(id);
     setChildKind("independent");
     setPageIndex(0);
     setShowAll(false);
@@ -711,6 +731,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       setAuthorizedStrength(type === "battalion" ? 0 : Math.max(1, authorizedStrength));
       setEditorData(next);
       setStructureType(type);
+      setDataUnit(undefined);
       selectUnit(parent || "management");
       setConversion(null);
       setError("");
@@ -755,6 +776,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       sortBlocksByBcsOrder([...blocks, added]), peopleBySlot, positions, positionByBlock,
     );
     setEditorData(next);
+    if (currentView === "data") return;
     if (group) {
       setShowAll(false);
       setChildKind("independent");
@@ -977,8 +999,12 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     value={group.id} overview={battalion} select={selectUnit} data={editorData}
     onReorder={(next, unitId) => {
       setEditorData(next);
+      if (currentView === "data") {
+        setDataUnit(unitId);
+        return;
+      }
       setPageIndex(0);
-      setSelectedUnit(unitId);
+      setSheetUnit(unitId);
       setChildKind("independent");
     }}
     change={(id, patch) => setEditorData((current) => changeBattalionSettings(current, id, patch))}
@@ -1074,6 +1100,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
 
           {currentView === "data" ? (
             <BcsDataPanel
+              navigation={dataNavigation}
+              scrollMemory={scrollMemory}
               battalionUnit={group?.id}
               onBattalionUnitChange={selectUnit}
               battalionControls={battalionControls}
@@ -1170,7 +1198,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
           </div>
 
           <BcsRankPanel total={sheetSummary.ranks} />
-          <div className="bcs-table-scroll" key={battalion ? `${selectedUnit}-${showAll}-${page}` : page}>
+          <div className="bcs-table-scroll" key={sheetKey} {...sheetScroll.bindings}>
             <div
               className="bcs-table-scale"
               style={{ "--bcs-table-zoom": tableZoom / 100 } as CSSProperties}
@@ -1224,6 +1252,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                   label: item.label,
                   disabled: isSingletonBlockKind(item.value) && blockExists(item.value, block.id),
                 }));
+                const orderedSlots = orderedPersonSlots(block, peopleBySlot);
                 const blockClass = block.kind === "crew" ? statusClass(block.status) : blockTableClass(block.kind);
 
                 return (
@@ -1231,7 +1260,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                     {block.battalionUnit && block.battalionUnit !== visiblePage.segments[segmentIndex - 1]?.block.battalionUnit &&
                       <tr className="bcs-sheet-unit-row battalion-band"><th colSpan={16} scope="rowgroup">{battalionNames.get(block.battalionUnit)}</th></tr>}
                     {Array.from({ length: rowCount }, (_, localIndex) => {
-                      const personIndex = start + localIndex;
+                      const rowIndex = start + localIndex;
+                      const personIndex = orderedSlots[rowIndex];
                       const key = personKey(block.id, personIndex);
                       const person = peopleBySlot[key] ?? emptyPerson(block.id);
                       const occupied = personHasAnyData(person);
@@ -1352,10 +1382,10 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                               </td>
                             </>
                           )}
-                          <td><input aria-label={`Посада по штату, рядок ${personIndex + 1}`} value={person.position} onChange={(event) => updatePerson(block.id, personIndex, "position", event.target.value)} /></td>
+                          <td><input aria-label={`Посада по штату, рядок ${rowIndex + 1}`} value={person.position} onChange={(event) => updatePerson(block.id, personIndex, "position", event.target.value)} /></td>
                           <td className={occupied && !person.rank.trim() ? "bcs-warning-cell" : ""}>
                             <CustomSelect
-                              ariaLabel={`Військове звання, рядок ${personIndex + 1}`}
+                              ariaLabel={`Військове звання, рядок ${rowIndex + 1}`}
                               value={person.rank}
                               options={rankOptions}
                               placeholder="Не вказано"
@@ -1364,27 +1394,27 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                           </td>
                           <td className={identities.duplicates.has(key) || (occupied && !person.fullName.trim()) ? "bcs-warning-cell" : ""}>
                             <div className="bcs-roster-cell">
-                              <RosterNameField label={`П.І.Б., рядок ${personIndex + 1}`} value={person.fullName}
+                              <RosterNameField label={`П.І.Б., рядок ${rowIndex + 1}`} value={person.fullName}
                                 validate={(value) => nameConflict(editorData, key, formatFullName(value), identities)}
                                 onChange={(value) => updatePerson(block.id, personIndex, "fullName", value)} onError={setError} />
                               {occupied && <div>
-                                <button type="button" title="Перемістити" aria-label={`Перемістити ${person.fullName || "з місця " + (personIndex + 1)}`}
+                                <button type="button" title="Перемістити" aria-label={`Перемістити ${person.fullName || "з місця " + (rowIndex + 1)}`}
                                   onClick={() => setRosterAction({ kind: "move", row: { key, block, index: personIndex, person } })}><ArrowRightLeft size={15} /></button>
-                                <button type="button" title="Виключити з БЧС" aria-label={`Виключити з БЧС ${person.fullName || "з місця " + (personIndex + 1)}`}
+                                <button type="button" title="Виключити з БЧС" aria-label={`Виключити з БЧС ${person.fullName || "з місця " + (rowIndex + 1)}`}
                                   onClick={() => setRosterAction({ kind: "clear", row: { key, block, index: personIndex, person } })}><Trash2 size={15} /></button>
                               </div>}
                             </div>
                           </td>
-                          <td><input aria-label={`Функціональні обов'язки, рядок ${personIndex + 1}`} value={person.duties} onChange={(event) => updatePerson(block.id, personIndex, "duties", event.target.value)} /></td>
+                          <td><input aria-label={`Функціональні обов'язки, рядок ${rowIndex + 1}`} value={person.duties} onChange={(event) => updatePerson(block.id, personIndex, "duties", event.target.value)} /></td>
                           <td className={occupied && !LOCATIONS.includes(person.location) ? "bcs-warning-cell" : ""}>
                             <CustomSelect
-                              ariaLabel={`Де знаходиться, рядок ${personIndex + 1}`}
+                              ariaLabel={`Де знаходиться, рядок ${rowIndex + 1}`}
                               value={person.location}
                               options={locationOptions}
                               onChange={(value) => updatePerson(block.id, personIndex, "location", value)}
                             />
                           </td>
-                          <td><input aria-label={`Примітка, рядок ${personIndex + 1}`} value={person.note} onChange={(event) => updatePerson(block.id, personIndex, "note", event.target.value)} /></td>
+                          <td><input aria-label={`Примітка, рядок ${rowIndex + 1}`} value={person.note} onChange={(event) => updatePerson(block.id, personIndex, "note", event.target.value)} /></td>
                         </tr>
                       );
                     })}
@@ -1708,13 +1738,13 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                   </summary>
                   {openBlocks.has(block.id) && (
                     <div className="person-list">
-                      {Array.from({ length: normalizedSlots(block.slots) }, (_, personIndex) => {
+                      {orderedPersonSlots(block, peopleBySlot).map((personIndex, rowIndex) => {
                         const key = personKey(block.id, personIndex);
                         const person = peopleBySlot[key] ?? emptyPerson(block.id);
                         return (
                           <section className="person-card" key={key}>
                             <div className="person-card-header">
-                              <strong>Людина {personIndex + 1}</strong>
+                              <strong>Людина {rowIndex + 1}</strong>
                             </div>
                             <div className="person-fields">
                               <label className="field person-name-field">

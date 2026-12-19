@@ -1,9 +1,14 @@
-import type { CSSProperties } from "react";
+import type { ComponentPropsWithRef, CSSProperties } from "react";
 import { FLIGHT_PLAN_HEADERS, FLIGHT_PLAN_WIDTHS, type FlightPlanDocument } from "./flightPlan";
 import { Pencil } from "lucide-react";
 
-export function SharedFlightPlanTable({ document, zoom, onEditWeather }: { document: FlightPlanDocument; zoom: number; onEditWeather?: (crewId: string) => void }) {
-  return <div className="crew-register-sheet-viewport flight-plan-viewport" tabIndex={0} aria-label="Прокручування плану польотів">
+export function SharedFlightPlanTable({ document, zoom, onEditWeather, viewportProps }: {
+  document: FlightPlanDocument;
+  zoom: number;
+  onEditWeather?: (crewId: string) => void;
+  viewportProps?: Pick<ComponentPropsWithRef<"div">, "ref" | "onScroll">;
+}) {
+  return <div className="crew-register-sheet-viewport flight-plan-viewport" {...viewportProps} tabIndex={0} aria-label="Прокручування плану польотів">
     <table className="crew-register-sheet flight-plan-sheet" style={{ zoom: zoom / 100, width: FLIGHT_PLAN_WIDTHS.reduce((sum, width) => sum + width * 7 + 5, 0) } as CSSProperties} aria-label="План польотів">
       <colgroup>{FLIGHT_PLAN_WIDTHS.map((width, index) => <col key={index} style={{ width: width * 7 + 5 }} />)}</colgroup>
       <thead><tr>{FLIGHT_PLAN_HEADERS.map((header) => <th key={header} scope="col">{header}</th>)}</tr>

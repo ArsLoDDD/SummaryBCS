@@ -25,26 +25,31 @@ const subProblems = new Set(["8.1", "8.2"]);
 // Use the editor's actual Word heading captions. Word may store numbering in
 // numbering.xml, e.g. the 7 in section 7 never appears in document.xml.
 const headings = new Map<string, string>();
+const inlineHeadings = new Set<string>();
 for (const paragraph of template.paragraphs) {
   const line = compact(paragraph);
   const prefix = number.exec(line);
-  if (prefix) headings.set(prefix[1], normalTitle(line.slice(prefix[0].length)));
-  else if (line.startsWith("ВИТРАТИ ")) headings.set("7", normalTitle(line));
+  const id = prefix?.[1] ?? (line.startsWith("ВИТРАТИ ") ? "7" : undefined);
+  if (!id) continue;
+  headings.set(id, normalTitle(line.slice(prefix?.[0].length ?? 0)));
+  if (line.endsWith(":")) inlineHeadings.add(id);
 }
 
-function heading(value: string, afterNine = false) {
+function heading(value: string, rejectUnknownTen = false) {
   const line = compact(value);
   if (!line) return;
   const prefix = number.exec(line);
   const rest = line.slice(prefix?.[0].length ?? 0);
   const title = normalTitle(rest);
-  if ((afterNine && prefix?.[1] === "10") || /^ЗАГАЛЬНЕ КІЛЬКІСНО[-–—]ЯКІСНЕ СПІВВІДНОШЕННЯ/u.test(title)) {
+  if ((rejectUnknownTen && prefix?.[1] === "10") || /^ЗАГАЛЬНЕ КІЛЬКІСНО[-–—]ЯКІСНЕ СПІВВІДНОШЕННЯ/u.test(title)) {
     return { id: "10", tail: "" };
   }
   for (const [id, caption] of headings) {
     if (prefix && prefix[1] !== id) continue;
     if (title === caption) return { id, tail: "" };
-    if (prefix && title.startsWith(caption) && /^[.:]/u.test(rest.slice(caption.length))) {
+    const punctuation = rest[caption.length];
+    if (title.startsWith(caption) && (prefix && (punctuation === "." || punctuation === ":")
+      || inlineHeadings.has(id) && punctuation === ":")) {
       return { id, tail: rest.slice(caption.length + 1).trim() };
     }
   }
@@ -109,7 +114,7 @@ function bodyEnd(paragraphs: string[]) {
     return i;
   };
   const last = before(end);
-  const dated = /^\d{2}\.\d{2}\.\d{4}\.?$/u.test(compact(paragraphs[last] ?? ""));
+  const dated = /^(?:\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})(?:\s*р(?:оку)?)?\.?$/iu.test(compact(paragraphs[last] ?? ""));
   const signature = dated ? before(last) : last;
   const row = paragraphs[signature] ?? "";
   const role = before(signature);
@@ -142,11 +147,24 @@ export function parsePbdSource(input: ImportedPbdText): PbdSummarySource {
   const header: string[] = [];
   const groups = new Map<string, string[]>();
   let current = header;
+  let ninthListItem = false;
   const end = bodyEnd(paragraphs);
   for (const paragraph of paragraphs.slice(0, end)) {
-    for (const line of paragraph.split(/\r\n?|\n/u)) {
-      const marker = heading(line, groups.has("9"));
+    const lines = paragraph.split(/\r\n?|\n/u);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const rejectUnknownTen = groups.has("9") && !ninthListItem;
+      let marker = heading(line, rejectUnknownTen);
+      // Word's manual line break can split a caption into two runs. Join
+      // only when they form a known caption within the same paragraph.
+      if (!marker && line.trim() && i + 1 < lines.length) {
+        marker = heading(line + " " + lines[i + 1]);
+        if (marker) i++;
+      }
       if (!marker) {
+        // Item 10 in a numbered list under section 9 is not a new section.
+        // The actual summary heading is always rejected, even after a list.
+        if (current === groups.get("9") && /^\s*9[.)]\s*\p{L}/u.test(line)) ninthListItem = true;
         current.push(line);
         continue;
       }

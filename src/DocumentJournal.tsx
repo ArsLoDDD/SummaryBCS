@@ -2,7 +2,7 @@ import JournalDayEditor, { type DailyJournal } from "./JournalDayEditor";
 import { editReportFragments } from "./reportFragments";
 import type { BcsEditorData } from "./bcsEditorData";
 import ReportTextPicker from "./ReportTextPicker";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type MutableRefObject, type ReactNode } from "react";
 import { ArrowLeft, ArrowUpRight, BookOpen, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import CustomSelect, { type CustomSelectOption } from "./CustomSelect";
 import { registerWorkspaceFlush } from "./workspaceClose";
@@ -12,11 +12,22 @@ import {
   filterJournal, journalDate, JOURNAL_LIMIT, JOURNAL_TEXT_LIMIT,
   sameEntry, updateJournal, validJournalText, validJournalPlace, type JournalEntry,
 } from "./documentJournalModel";
+import { useEditorScroll, type EditorScrollMemory } from "./useEditorScroll";
 import "./DocumentJournal.css";
 
 type References = Pick<JournalEntry, "brId" | "pbdDate">;
 type Options = readonly CustomSelectOption[];
+export interface JournalNavigation {
+  dayDate: string;
+  showEntries: boolean;
+  date: string;
+  query: string;
+  page: number;
+  scroll: EditorScrollMemory;
+  narrowView: "editor" | "document";
+}
 export interface DocumentJournalProps {
+  navigation?: MutableRefObject<JournalNavigation | null>;
   entries: readonly JournalEntry[];
   brOptions: Options;
   pbdOptions: Options;
@@ -46,18 +57,23 @@ function optionsWithClear(options: Options, value: string | undefined, empty: st
 }
 
 /** Only the user creates entries. Document links open the explicitly selected source. */
-export default function DocumentJournal({ entries, brOptions, pbdOptions, positions = [], directory, unitName, office, disabled, onChange, onOpenCatalogSettings, onOpenBr, onOpenPbd, initialReference, status, daily }: DocumentJournalProps) {
+export default function DocumentJournal({ navigation, entries, brOptions, pbdOptions, positions = [], directory, unitName, office, disabled, onChange, onOpenCatalogSettings, onOpenBr, onOpenPbd, initialReference, status, daily }: DocumentJournalProps) {
+  // Following a specific BR/PBD link takes priority over the last journal visit.
+  const [previous] = useState(() => initialReference ? null : navigation?.current);
+  const [scroll] = useState<EditorScrollMemory>(() => previous?.scroll ?? new Map());
+  const [narrowView, setNarrowView] = useState(previous?.narrowView ?? "editor");
   const [dayDate, setDayDate] = useState(() => {
+    if (previous) return previous.dayDate;
     const linked = initialReference?.pbdDate;
     const selected = daily?.reports?.selectedDate;
     if (linked && validCrewDate(linked)) return linked;
     return selected && validCrewDate(selected) ? selected : journalDate();
   });
-  const [showEntries, setShowEntries] = useState(Boolean(initialReference?.brId));
-  const [date, setDate] = useState("");
+  const [showEntries, setShowEntries] = useState(previous?.showEntries ?? Boolean(initialReference?.brId));
+  const [date, setDate] = useState(previous?.date ?? "");
   const entryDate = date || (daily ? dayDate : "");
-  const [query, setQuery] = useState("");
-  const [page, setPage] = useState(0);
+  const [query, setQuery] = useState(previous?.query ?? "");
+  const [page, setPage] = useState(previous?.page ?? 0);
   const full = entries.length >= JOURNAL_LIMIT;
   const [draft, setDraft] = useState<Draft | null>(() => initialReference && !(daily && initialReference.pbdDate) && !full ? newDraft(daily ? dayDate : "", initialReference) : null);
   const [deleting, setDeleting] = useState<JournalEntry | null>(null);
@@ -68,6 +84,11 @@ export default function DocumentJournal({ entries, brOptions, pbdOptions, positi
   const results = useMemo(() => filterJournal(entries, date, query, brNames, pbdNames), [entries, date, query, brNames, pbdNames]);
   const lastPage = Math.max(0, Math.ceil(results.length / pageSize) - 1);
   const currentPage = Math.min(page, lastPage);
+  const entryScroll = useEditorScroll(scroll, "entries-" + currentPage);
+  const dayScroll = useEditorScroll(scroll, "fields-" + dayDate);
+  useEffect(() => {
+    if (navigation) navigation.current = { dayDate, showEntries, date, query, page: currentPage, scroll, narrowView };
+  }, [navigation, dayDate, showEntries, date, query, currentPage, scroll, narrowView]);
   const locked = disabled || Boolean(draft || deleting);
   const dirty = draft && !sameEntry(draft.initial, draft.entry);
   useEffect(() => {
@@ -104,6 +125,7 @@ export default function DocumentJournal({ entries, brOptions, pbdOptions, positi
   }
   if (daily && !showEntries) {
     return <JournalDayEditor key={dayDate} {...daily} entries={entries} unitName={unitName} disabled={locked}
+      scrollMemory={scroll} fieldsViewport={dayScroll.bindings} initialView={narrowView} onViewChange={setNarrowView}
       date={dayDate} onDate={setDayDate} onOpenPbd={onOpenPbd} status={daily.status ?? status}
       onShowEntries={() => { setDate(dayDate); setQuery(""); setPage(0); setShowEntries(true); }} />;
   }
@@ -130,7 +152,7 @@ export default function DocumentJournal({ entries, brOptions, pbdOptions, positi
         onClick={() => setDraft(newDraft(entryDate))}><Plus size={16} aria-hidden="true" />Додати запис</button>
     </header>
     {full && <div className="bcs-storage-warning" role="status">Досягнуто ліміту записів ЖБД ({JOURNAL_LIMIT}).</div>}
-    <div className="journal-scroll" key={currentPage}>
+    <div className="journal-scroll" key={currentPage} {...entryScroll.bindings}>
       {results.length === 0 ? <div className="journal-empty"><BookOpen size={28} aria-hidden="true" />
         <strong>{entries.length ? "Записів за цим запитом немає" : daily ? "Окремих записів ще немає" : "У журналі ще немає записів"}</strong>
         {!entries.length && <span>{daily ? "Записи за вибрану дату можна переглянути в пункті 6.2 ЖБД." : "Додайте текст і за потреби виберіть БР або ПБД."}</span>}

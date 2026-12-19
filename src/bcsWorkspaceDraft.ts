@@ -114,7 +114,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   for (const [key, value] of Object.entries(people)) {
     const person = record(value);
     if (!person) return null;
-    if (["callsign", "phone"].some((field) => person[field] !== undefined && typeof person[field] !== "string")) return null;
+    if (["callsign", "phone", "positionIndex"].some((field) => person[field] !== undefined && typeof person[field] !== "string")) return null;
     if (person.attachedFrom !== undefined && !isValidAttachedFrom(person.attachedFrom)) return null;
     if (person.trainingLocation !== undefined && person.trainingLocation !== "unit" && person.trainingLocation !== "external") return null;
     if (person.attendanceHistoryFrom !== undefined && (typeof person.attendanceHistoryFrom !== "string" || !validCrewDate(person.attendanceHistoryFrom) || person.attendancePeriods === undefined)) return null;
@@ -126,6 +126,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     peopleBySlot[key] = {
       ...(typeof person.callsign === "string" ? { callsign: person.callsign } : {}),
       ...(typeof person.phone === "string" ? { phone: person.phone } : {}),
+      ...(typeof person.positionIndex === "string" && person.positionIndex.trim() ? { positionIndex: person.positionIndex.trim() } : {}),
       ...(person.attachedFrom ? { attachedFrom: person.attachedFrom } : {}),
       ...(person.trainingLocation === "unit" || person.trainingLocation === "external" ? { trainingLocation: person.trainingLocation } : {}),
       ...(attendancePeriods !== undefined ? { attendancePeriods } : {}),

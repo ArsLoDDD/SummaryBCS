@@ -80,6 +80,37 @@ describe("section 3.2 document layout", () => {
     expect(mergeSummaryTable(["Без змін.", "без змін"])).toEqual({ text: "Без змін." });
   });
 
+  it("combines equivalent Word ordinal headers and smart dashes without losing conflicts or notes", () => {
+    const first = edited(["1", "2", "1", "0", "1"], "Перший абзац.");
+    const second = edited(["1", "2", "0", "1", "1"], "Другий абзац.").replaceAll(" - ", "\u00a0–  ").replace(";\n", "; \n");
+    const other = form(second, a).replace("п/п\t", "№ з/п\t");
+    const result = mergeSummaryTable([form(first, a), other]);
+    const expected = edited(["1", "2", "—", "—", "1"], "Перший абзац.\nДругий абзац.");
+    expect(result.text).toBe(form(expected, a, "2" + a.slice(1)));
+    expect(result.warning).toContain("ВА (1 / 0), ША (0 / 1)");
+  });
+
+  it("warns when a source omitted its table even if another file has the same caption with a table", () => {
+    const result = mergeSummaryTable([intro + "\nЗапис А\n" + caption, form("Запис Б", a)]);
+    expect(result.text).toBe(form("Запис А\nЗапис Б", a));
+    expect(result.warning).toMatch(/без самої таблиці/u);
+  });
+
+  it("distinguishes blanks from zero when all reports leave the same field empty", () => {
+    const counters = edited(["1", "0", "", "0", "0"]);
+    const result = mergeSummaryTable([form(counters, blank), form(counters, blank)]);
+    expect(result.text).toBe(form(counters, blank));
+    expect(result.warning).toMatch(/незаповнен/iu);
+  });
+
+  it("flags partial manual counter rows conflicting with a standard form", () => {
+    const first = edited(["1", "2", "1", "0", "1"]);
+    const second = edited(["3", "2", "1", "0", "1"]).split("\n")[0];
+    const result = mergeSummaryTable([form(first, blank), form(second, a)]);
+    expect(result.text).toBe(form(first + "\n" + second, a));
+    expect(result.warning).toMatch(/Звірте/u);
+  });
+
   it("recognizes captions on the first line and keeps text after the table", () => {
     const file = form("А", a).replace(intro + "\n", intro.toLowerCase() + " ");
     const text = mergeSummaryTable([file + "\nПід таблицею.", form("Б", blank)]);

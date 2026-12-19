@@ -112,6 +112,22 @@ it("indexes a historical place name independently from the text and rejects mixe
 describe("daily journal screen", () => {
   const daily = () => ({ native: true, reports: null, onEdit: vi.fn(() => true), onSaveAs: vi.fn(), onOpenFolder: vi.fn() });
 
+  it("resumes the journal day and view unless a document opens an explicit link", () => {
+    const saved = { dayDate: "2026-01-02", showEntries: false, date: "", query: "", page: 0,
+      scroll: new Map(), narrowView: "document" as const };
+    const navigation = { current: saved };
+    const value = { ...props(), daily: daily(), navigation };
+    const day = renderToStaticMarkup(<DocumentJournal {...value} />);
+    expect(day).toContain('value="2026-01-02"');
+    expect(day).toContain("pbd-show-document");
+    navigation.current = { ...saved, showEntries: true, query: "Примітка" };
+    expect(renderToStaticMarkup(<DocumentJournal {...value} />)).toContain('value="Примітка"');
+    const linked = renderToStaticMarkup(<DocumentJournal {...value} initialReference={{ pbdDate: entry.date }} />);
+    expect(linked).toContain('value="' + entry.date + '"');
+    expect(linked).not.toContain('value="Примітка"');
+    expect(value.daily.onEdit).not.toHaveBeenCalled();
+  });
+
   it("opens a linked day directly, next to its preview, without changing a document or opening a dialog", () => {
     const value = props();
     const actions = daily();

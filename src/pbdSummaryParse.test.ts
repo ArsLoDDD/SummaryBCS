@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildPbdDocument, createPbdWorkspace, pbdFileName } from "./pbdModel";
 import { parsePbdSource, type ImportedPbdText } from "./pbdSummaryParse";
 import template from "./pbdTemplate.json";
 
@@ -27,6 +28,43 @@ function editorFile() {
 }
 
 describe("Word report structure", () => {
+  it("round-trips editor fields with an eleven-item list in section 9 and both export and archive names", () => {
+    const date = "2026-12-17";
+    const day = createPbdWorkspace(date, "Відділ А").days[date];
+    const notes = Array.from({ length: 11 }, (_, i) => (i + 1) + ". Аркуш " + (i + 1)).join("\n");
+    Object.assign(day.values, { military_unit_short_name: "Архів", problems: "Опис бланків.", other_issues: notes });
+    const { values } = buildPbdDocument(day);
+    const paragraphs = template.paragraphs.map((line) => line.replace(/\{\{(\w+)\}\}/gu, (_, key: string) => values[key] ?? "0"));
+    for (const fileName of [pbdFileName(day), "ПБД 17.12.2026.docx"]) {
+      const result = parsePbdSource(source(paragraphs, fileName));
+      expect(result).toMatchObject({ date, unit: "Відділ А", warnings: [], sections: { "8": "Опис бланків.", "9": notes } });
+      const combined = [...paragraphs.slice(0, paragraphs.indexOf(notes) + 1), "10. ЗАГАЛЬНЕ КІЛЬКІСНО–ЯКІСНЕ СПІВВІДНОШЕННЯ СИЛ І ЗАСОБІВ СТОРІН"];
+      expect(() => parsePbdSource(source(combined, fileName))).toThrow(/Зведений ПБД/u);
+    }
+  });
+
+  it("handles inline text with automatic numbering and Word soft breaks inside captions", () => {
+    const file = editorFile();
+    file.paragraphs = file.paragraphs.map((p) => p
+      .replace("8. ПРОБЛЕМНІ ПИТАННЯ:", "ПРОБЛЕМНІ ПИТАННЯ: Опис на тому ж рядку.")
+      .replace("3.2.\u00a0За свої війська", "3.2.\u00a0За свої\nвійська")
+      .replace("9.\u00a0ІНШІ ПИТАННЯ:", "9.\u00a0ІНШІ\r\nПИТАННЯ:"));
+    const result = parsePbdSource(file);
+    expect(result.warnings).toEqual([]);
+    expect(result.sections["7"]).toBe("Рядок 7.");
+    expect(result.sections["8"]).toBe("Опис на тому ж рядку.\nПапір\nКартридж");
+    expect(result.sections["9"]).toBe("Перевірити бланки.");
+    expect(result.sections["3.2"]).toContain("№\tA\tB\tC\tD\tE");
+  });
+
+  it.each(["2026-12-11", "11.12.2026 р.", "11.12.2026 року"])("strips the signature with a %s date", (date) => {
+    const file = editorFile();
+    file.paragraphs = file.paragraphs.map((p) => p.replaceAll("11.12.2026", date));
+    const result = parsePbdSource(file);
+    expect(result.date).toBe("2026-12-11");
+    expect(result.sections["9"]).toBe("Перевірити бланки.");
+  });
+
   it("uses the editor headings, keeps all rows and omits the role, signature, imprint and unused subheadings", () => {
     const file = editorFile();
     const result = parsePbdSource(file);

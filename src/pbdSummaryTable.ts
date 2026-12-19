@@ -5,13 +5,15 @@ const introduction = template.paragraphs[field - 1];
 const tableCaption = template.paragraphs[field + 1];
 const normalize = (value: string) => value.trim().replace(/\s+/gu, " ").toLocaleLowerCase("uk-UA");
 const cells = (value: string) => value.split("\t");
-const headerKey = (line: string) => cells(line).map(normalize).join("\t");
+// The ordinal has already been validated. Only compare the five named columns.
+const headerKey = (line: string) => cells(line).slice(1).map(normalize).join("\t");
 const placeholder = (line: string) => cells(line).every((cell) => /^[-–—]?$/u.test(cell.trim()));
 const paragraphs = (lines: string[]) => lines.join("\n").replace(/^\n+|\n+$/gu, "");
 const noChange = /^[-–—]?\s*без змін[.;]?$/iu;
 
 // Only the two contiguous rows emitted by buildPbdSectionFacts are a form.
 // Keep an edited label, extra annotation or a partial form as verbatim prose.
+const normalizeCounter = (line: string) => line.trim().replace(/\s+/gu, " ").replace(/ [–—] (?=\d|—)/gu, " - ");
 const counts = /^ракетних ударів - (\d+|—);\nавіаційних ударів - (\d+|—) \(ВА - (\d+|—); ША - (\d+|—); АА - (\d+|—)\);(?=\n|$)/iu;
 
 // Only strip the form's caption, including when Word kept the first
@@ -44,11 +46,13 @@ export function mergeSummaryTable(values: readonly string[]): { text: string; wa
   let emptyRow = "";
   let hasIntro = false;
   let hasCaption = false;
+  let missingTable = false;
   let numbered = true;
   for (const input of inputs) {
     const before: string[] = [];
     const after: string[] = [];
     let inTable = false;
+    let sourceCaption = false;
     let localIndex = 0;
     for (const line of input.split("\n")) {
       if (line.includes("\t") && !/^\t[^\t]+$/u.test(line)) {
@@ -81,27 +85,30 @@ export function mergeSummaryTable(values: readonly string[]): { text: string; wa
         hasIntro = true;
         if (intro) before.push(intro);
       } else if (caption === "") {
-        hasCaption = true;
+        sourceCaption = true;
       } else before.push(line);
     }
-    let body = paragraphs(before);
-    const matched = counts.exec(body.replace(/[\u00a0\u202f]/gu, " "));
+    hasCaption ||= sourceCaption;
+    missingTable ||= sourceCaption && !inTable;
+    const lines = paragraphs(before).split("\n");
+    const matched = counts.exec(lines.slice(0, 2).map(normalizeCounter).join("\n"));
     if (matched) {
       firstForm ||= matched[0];
       fields.forEach((field, i) => field.add(matched[i + 1]));
-      body = body.slice(matched[0].length).replace(/^\n+/u, "");
     }
+    const body = paragraphs(matched ? lines.slice(2) : lines);
     if (body.trim()) {
       const key = body.split("\n").map(normalize).join("\n");
       if (noChange.test(key)) defaultNote ||= body;
       else if (!notes.has(key)) notes.set(key, body);
-      // Non-standard numeric statements stay intact for manual review.
-      for (const line of key.split("\n")) {
-        const label = /^([^\d;:]+?)\s*[-–—]\s*(?:\d+|—)(?=[\s;.,]|$)/u.exec(line)?.[1];
-        if (!label) continue;
-        if (metrics.has(label) && metrics.get(label) !== line) differingMetrics = true;
-        metrics.set(label, line);
-      }
+    }
+    // Compare manual rows against structured rows too, without rewriting prose.
+    for (const original of lines) {
+      const line = normalize(normalizeCounter(original));
+      const label = /^([^\d;:]+?)\s*[-–—]\s*(?:\d+|—)(?=[\s;.,]|$)/u.exec(line)?.[1];
+      if (!label) continue;
+      if (metrics.has(label) && metrics.get(label) !== line) differingMetrics = true;
+      metrics.set(label, line);
     }
     const tail = paragraphs(after);
     if (tail.trim()) tails.push(tail);
@@ -127,7 +134,10 @@ export function mergeSummaryTable(values: readonly string[]): { text: string; wa
   ].filter(Boolean).join("\n");
   if (conflicts.length) warnings.push("Звірте розбіжності в полях " + conflicts.join(", ") + ". У тексті на їхньому місці залишено прочерк.");
   else if (differingMetrics) warnings.push("У пункті 3.2 різняться записи показників. Звірте їх з оригіналами.");
+  if (fields.some((values) => values.size === 1 && values.has("—"))) {
+    warnings.push("У пункті 3.2 є незаповнені числові поля. Для них залишено прочерк.");
+  }
   if (!numbered) warnings.push("У таблиці 3.2 є нестандартні номери. Збережено вихідну нумерацію.");
-  if (hasCaption && !header) warnings.push("У пункті 3.2 є підпис таблиці без самої таблиці. Перевірте текст.");
+  if (missingTable) warnings.push("У пункті 3.2 є підпис таблиці без самої таблиці. Перевірте текст.");
   return warnings.length ? { text, warning: warnings.join(" ") } : { text };
 }

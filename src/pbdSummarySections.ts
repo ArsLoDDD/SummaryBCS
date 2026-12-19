@@ -73,15 +73,20 @@ function positionParagraphs(values: string[]) {
     }
     common.push(body(intro));
   }
-  return together([sharedText(common), ...Array.from(groups.values(), (g) => together([g.title, body(g.paragraphs)]))]);
+  const intro = sharedText(common);
+  return together([groups.size && noChange.test(intro.trim()) ? "" : intro,
+    ...Array.from(groups.values(), (g) => together([g.title, body(g.paragraphs)]))]);
 }
 
 // Percentages do not include denominators. Preserve the common fields of the
 // editor's form and leave each disputed field open for a verified value.
 function completeness(values: string[]): MergedSection {
   const original = sharedText(values);
-  if (!values.some((v) => v.includes("%")) || distinct(values).length === 1 && values.every((v) => v.trim())) {
-    return { text: original };
+  if (!values.some((v) => v.includes("%"))) return { text: original };
+  if (distinct(values).length === 1 && values.every((v) => v.trim())) {
+    return /[–—-]\s*%/u.test(original)
+      ? { text: original, warning: "Укомплектованість заповнено частково. Звірте поля з прочерками." }
+      : { text: original };
   }
   const warning = "Звірте укомплектованість з оригіналами. Відсотки без чисельності не усереднено.";
   const form = /^о\/с\s*[–-]\s*([\d.,]+|—)%; ОВТ: АТ\s*[–-]\s*([\d.,]+|—)%, БпАК \((.+)\) [–-] ([\d.,]+|—)%, ЗББР [–-] ([\d.,]+|—)%, ПММ [–-] ([\d.,]+|—)%\.?$/iu;
@@ -167,10 +172,11 @@ function stripCaption(line: string): Caption | undefined {
 }
 
 const dutyCaption = /^(?:На КСП .+ залучені|Позмінне управління боєм здійснюють|Управління боєм здійснюють|Позмінна охорона та оборона КСП у складі)\s*[:.]$/iu;
-const eventsCaption = /^[ВУ] період з .+ було проведено\s*:$/iu;
+const eventsCaption = /^([ВУ]\s+період\s+з\s+.+?\s+було\s+проведено\s*:)\s*(.*)$/iu;
+const childCaption = /^БРО .+:$/iu;
 export function isSharedCaption(text: string) {
   const line = compact(text);
-  return !!stripCaption(line) || /^БРО .+:$/iu.test(line) || dutyCaption.test(line) || eventsCaption.test(line);
+  return !!stripCaption(line) || childCaption.test(line) || dutyCaption.test(line) || eventsCaption.exec(line)?.[2] === "";
 }
 
 const periodLine = /^(Розвідка противника та виконання спланованих завдань) .+? (за період з 18:01 год \d{2}\.\d{2}\.\d{4} по 18:00 год \d{2}\.\d{2}\.\d{4})\s*(.*)$/iu;
@@ -238,6 +244,7 @@ export function mergeByCaption(values: string[], date: string): MergedSection {
     const before: string[] = [];
     const afterPeriod: string[] = [];
     let dutyTitle = "";
+    let stripTitle = "";
     let current = before;
     let periodCount = 0;
     let hadNegative = false;
@@ -245,15 +252,23 @@ export function mergeByCaption(values: string[], date: string): MergedSection {
       const text = compact(line);
       const period = periodLine.exec(text);
       const caption = stripCaption(text);
+      const event = eventsCaption.exec(line.trim());
       if (period) {
+        stripTitle = "";
         periods.push(period);
         periodCount++;
         current = afterPeriod;
       } else if (caption) {
-        current = subgroup(strips, caption.title, caption.child);
-      } else if (eventsCaption.test(text)) {
-        current = group(events, text);
+        stripTitle = caption.title;
+        current = subgroup(strips, stripTitle, caption.child);
+      } else if (stripTitle && childCaption.test(text)) {
+        current = subgroup(strips, stripTitle, text);
+      } else if (event) {
+        stripTitle = "";
+        current = group(events, compact(event[1]));
+        if (event[2]) current.push(event[2]);
       } else if (dutyCaption.test(text)) {
+        stripTitle = "";
         const parent = /^На КСП /iu.test(text);
         if (parent) dutyTitle = text;
         current = subgroup(duties, dutyTitle, parent ? "" : text);

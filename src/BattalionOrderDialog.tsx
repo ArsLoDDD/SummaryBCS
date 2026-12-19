@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from "lucide-react";
 import type { BcsEditorData } from "./bcsEditorData";
 import { BATTALION_UNITS } from "./battalion";
 import { canMoveBattalionBlock, canMoveBattalionPerson, moveBattalionBlock, moveBattalionPerson } from "./battalionOrder";
-import { defaultBlockName, personHasAnyData, personKey } from "./structure";
+import { defaultBlockName, orderedPersonSlots, personHasAnyData, personKey } from "./structure";
 import { EditorDialog } from "./EditorDialog";
 import CustomSelect from "./CustomSelect";
 
@@ -48,7 +48,7 @@ export default function BattalionOrderDialog({ data, initialUnit, onSave, onCanc
         <CustomSelect portal ariaLabel="Підрозділ для впорядкування" value={unit} options={options}
           onChange={(next) => { setUnit(next); setExpanded(null); setHighlight(null); setNotice(""); }} />
       </div>
-      <p>Стрілки змінюють порядок блоків. Розгорніть блок, щоб упорядкувати людей у ньому.</p>
+      <p>Стрілки змінюють порядок блоків. У розгорнутому блоці можна міняти місцями людей з однаковим індексом посади або без індексу.</p>
       {stale && <p role="alert">Дані вже змінилися. Закрийте це вікно й відкрийте його знову.</p>}
       <span className="battalion-order-announcement" aria-live="polite">{notice}</span>
     </div>
@@ -71,20 +71,20 @@ export default function BattalionOrderDialog({ data, initialUnit, onSave, onCanc
                 setNotice(`${name}. Місце ${ordinal + 1 + delta} з ${blocks.length}.`);
               }} />
           </div>
-          {open && Array.from({ length: block.slots }, (_, index) => {
+          {open && orderedPersonSlots(block, pending.peopleBySlot).map((index, row, order) => {
             const key = personKey(block.id, index);
             const person = pending.peopleBySlot[key];
             const used = person && personHasAnyData(person);
-            const label = used ? person.fullName.trim() || `картка на місці ${index + 1}` : "Вільне місце";
+            const label = used ? person.fullName.trim() || `картка на місці ${row + 1}` : "Вільне місце";
             return <div key={key} className="battalion-order-row battalion-order-person" data-moved={highlight === key}
               ref={highlight === key ? moved : undefined}>
-              <span className="battalion-order-index">{index + 1}</span>
+              <span className="battalion-order-index">{row + 1}</span>
               <span>{used ? [person.rank, label].filter(Boolean).join(" ") : <em>{label}</em>}</span>
-              {used && <OrderArrows label={label} canMove={(delta) => canMoveBattalionPerson(pending, block.id, index, delta)}
+              {used && <OrderArrows label={label} canMove={(delta) => canMoveBattalionPerson(pending, block.id, index, delta, order)}
                 move={(delta) => {
                   setPending(moveBattalionPerson(pending, block.id, index, delta));
-                  setHighlight(personKey(block.id, index + delta));
-                  setNotice(`${label}. Місце ${index + 1 + delta} з ${block.slots}.`);
+                  setHighlight(personKey(block.id, order[row + delta]));
+                  setNotice(`${label}. Місце ${row + 1 + delta} з ${block.slots}.`);
                 }} />}
             </div>;
           })}

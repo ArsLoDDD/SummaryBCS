@@ -3,10 +3,6 @@
   "productName": "Редактор",
   "mainBinaryName": "BCSEditor",
   "identifier": "ua.summarybcs.editor",
-  "bundle": {
-    "icon": ["icons/editor/icon.png", "icons/editor/32x32.png", "icons/editor/64x64.png", "icons/editor/128x128.png", "icons/editor/128x128@2x.png", "icons/editor/icon.icns", "icons/editor/icon.ico"],
-    "windows": { "nsis": { "installerIcon": "icons/editor/icon.ico" } }
-  },
   "build": {
     "beforeDevCommand": "npm run dev:editor",
     "beforeBuildCommand": "npm run build:editor"

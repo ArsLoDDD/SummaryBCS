@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import BcsDataPanel, { BcsExportTextField, BcsPositionFields, filterPersonnel, personnelPage, type BcsDataTab } from "./BcsDataPanel";
+import BcsDataPanel, { BcsExportTextField, BcsPositionFields, filterPersonnel, personnelPage, type BcsDataNavigation, type BcsDataTab } from "./BcsDataPanel";
 import { editorPersonnelRows, normalizeEditorData, removeEditorBlock, updateEditorBlock, type BcsEditorData, type BcsPosition } from "./bcsEditorData";
 import { createBattalionChild, createBlock, emptyPerson, LOCATIONS } from "./structure";
 import { assignmentChoices } from "./BlockRoster";
@@ -109,11 +109,35 @@ describe("battalion directory", () => {
 });
 
 describe("large data tables", () => {
-  function panel(data: BcsEditorData, activeTab: BcsDataTab) {
-    return renderToStaticMarkup(<BcsDataPanel data={data} activeTab={activeTab} structureType="custom" commanderByBlock={{}}
+  function panel(data: BcsEditorData, activeTab: BcsDataTab, saved?: BcsDataNavigation) {
+    return renderToStaticMarkup(<BcsDataPanel data={data} activeTab={activeTab} navigation={{ current: saved ?? null }} structureType="custom" commanderByBlock={{}}
       summary={{ main: [], functional: [], locations: [] }} onCommanderChange={() => undefined}
       onChange={() => undefined} onError={() => undefined} onAddBlock={() => undefined} />);
   }
+
+  it("reopens the filtered page with fresh data and a separate search per tab", () => {
+    const block = { ...createBlock("independent"), id: "first", name: "Відділ", slots: 151 };
+    const people = Object.fromEntries(Array.from({ length: block.slots }, (_, index) => [
+      "first:" + index, { ...emptyPerson("first"), position: "Посада", fullName: "ЗАПИС " + index, location: LOCATIONS[0] },
+    ]));
+    const data = normalizeEditorData([block], people);
+    const saved: BcsDataNavigation = {
+      tab: "people", requestedPage: 2, chosenBlock: "first", locationFilter: LOCATIONS[0],
+      queries: { people: "Посада", blocks: "Відділ" }, unitFilter: "", kindFilter: "",
+    };
+    const before = panel(data, "people", saved);
+    expect(before).toContain("Сторінка 2 з 2");
+    expect(before).toContain("ЗАПИС 150");
+    expect(before).not.toContain("ЗАПИС 149");
+    expect(panel(data, "blocks", saved)).toContain('value="Відділ"');
+    const updated = { ...people["first:150"], note: "Зміна у БЧС", positionIndex: "Індекс-001" };
+    const current = normalizeEditorData([block], { ...people, "first:150": updated });
+    expect(panel(current, "people", saved)).toContain("ЗАПИС 149");
+    const firstPage = panel(current, "people", { ...saved, requestedPage: 1 });
+    expect(firstPage).toContain("Зміна у БЧС");
+    expect(firstPage).not.toContain("Індекс-001");
+    expect(firstPage).not.toContain("Індекс посади");
+  });
 
   it("renders only the first 150 rows, keeps totals and searches the entire directory", () => {
     const blocks = Array.from({ length: 10 }, (_, n) => ({ ...createBlock("crew"), id: "b" + n, name: "Тест " + n, slots: 2000 }));

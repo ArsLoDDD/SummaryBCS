@@ -10,7 +10,7 @@ import { notifyTransient } from "./notifications";
 import { PbdSummaryPreview } from "./PbdSummaryPreview";
 import {
   changeSources, editSection, generateParts, importPbdBatch, newPbdSummary, renameSource, roleTitle,
-  SUMMARY_FIELDS, summaryDocument, summaryFileName, type PartResult, type PbdSummaryState, type SummaryHeader,
+  SUMMARY_FIELDS, summaryDocument, summaryFileName, summaryNumber, type PartResult, type PbdSummaryState, type SummaryHeader,
 } from "./pbdSummaryModel";
 import { nativeFileDropAction } from "./summaryFiles";
 import { useNativeFileDrop } from "./useNativeFileDrop";
@@ -23,6 +23,13 @@ type FormKey = keyof SummaryHeader;
 type Tab = "files" | "details" | "content" | "sign";
 type Dialog = "reset" | "check" | "revert" | { action: "rename" | "remove"; index: number };
 type Props = { state: PbdSummaryState; update: (state: PbdSummaryState) => void };
+
+const exportFields = ["recipient", "number", "shortName", "battalion", "regiment", "locality",
+  "commanderRank", "commanderName", "chiefRank", "chiefName", "author", "fileNumber", "workstation"] as const;
+export function missingSummaryFields(header: SummaryHeader) {
+  return exportFields.filter((key) => key === "number" || key === "fileNumber" || key === "workstation"
+    ? !summaryNumber(header[key]) : !header[key].trim()).map((key) => SUMMARY_FIELDS[key]);
+}
 
 function HeaderFields({ state, update, sign }: Props & { sign: boolean }) {
   const h = state.header;
@@ -114,8 +121,7 @@ export default function PbdSummary({ active }: { active: boolean }) {
   const ready = native && loaded && !busy;
   const date = sources[0]?.date;
   const labels: Record<Tab, string> = { files: `Роти (${sources.length})`, details: "Реквізити", content: "Розділи", sign: "Підписи" };
-  const missing = (["recipient", "number", "shortName", "battalion", "regiment", "locality", "commanderRank", "commanderName", "chiefRank", "chiefName", "author", "workstation"] as const)
-    .filter((key) => !header[key].trim()).map((key) => SUMMARY_FIELDS[key]);
+  const missing = missingSummaryFields(header);
   const issues = parts.filter((p) => p.warning && !Object.hasOwn(state.overrides, p.id));
   const hasContent = !!date || !!state.heldDate || !!header.number || !!Object.keys(state.overrides).length || Object.values(state.additions).some(Boolean);
   useEffect(() => registerWorkspaceFlush(async () => { await pending.current; await flush(); }), [flush]);

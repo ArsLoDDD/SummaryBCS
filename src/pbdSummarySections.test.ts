@@ -68,6 +68,19 @@ describe("consolidated report with two imported editor documents", () => {
     ]);
   });
 
+  it("flags a missing structured field even when the forms agree on a dash", () => {
+    const text = "Укомплектованість\nо/с–—%; ОВТ: АТ–100%, БпАК (А) – 80%, ЗББР – 100%, ПММ – 100%.";
+    const result = mergeComposition([text, text], ["А", "Б"]);
+    expect(result.text).toBe(text);
+    expect(result.warning).toContain("Укомплектованість");
+  });
+
+  it("keeps manual statements but suppresses a default answer next to detailed entries", () => {
+    const prefix = "Положення підрозділів:\n";
+    const result = mergeComposition([prefix + "Без змін.", prefix + label + "\nОпис А"], ["А", "Б"]);
+    expect(result.text).toBe(prefix + label + "\nОпис А");
+  });
+
   it("does not average percentages and retains one structured row with the common fields", () => {
     const form = (personnel: string) => {
       const facts = createPbdSectionFacts();
@@ -117,6 +130,22 @@ describe("consolidated report with two imported editor documents", () => {
     expect(result.text.split(range)).toHaveLength(2);
     expect(result.text).not.toContain("не здійснювалися");
     expect(result.warning).toBeTruthy();
+  });
+
+  it("groups the same child caption from a separate paragraph or a parenthetical label", () => {
+    const result = mergeByCaption([
+      stripA + "\nБРО Х:\nА1\n" + stripB + "\nБРО Х:\nБ1",
+      "У межах смуги оборони А (БРО Х):\nА2\nУ межах БРО Х смуги оборони Б:\nБ2",
+    ], date);
+    expect(result.text.split("\n")).toEqual([stripA, "БРО Х:", "А1", "А2", stripB, "БРО Х:", "Б1", "Б2"]);
+  });
+
+  it("recognizes inline notes on the event heading without moving them into the preceding strip", () => {
+    const result = mergeByCaption([
+      stripA + "\nА1\n" + event + " Запис 1",
+      stripA + "\nА2\n" + event + " Запис 2",
+    ], date);
+    expect(result.text.split("\n")).toEqual([stripA, "А1", "А2", event, "Запис 1", "Запис 2"]);
   });
 
   it("does not drop coinciding entries or attach a later date block to the last strip", () => {

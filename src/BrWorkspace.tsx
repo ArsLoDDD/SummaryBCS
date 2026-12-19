@@ -10,7 +10,7 @@ import BrTextPicker, { BrTextCatalogBrowser } from "./BrTextPicker";
 import BrFormFields from "./BrFormFields";
 import BrTitleBar from "./BrTitleBar";
 import BrAcknowledgementPicker from "./BrAcknowledgementPicker";
-import DocumentJournal from "./DocumentJournal";
+import DocumentJournal, { type JournalNavigation } from "./DocumentJournal";
 import { brReview } from "./brReview";
 import { displayCrewDate } from "./crewRegister";
 import type { PbdWorkspaceState } from "./pbdModel";
@@ -96,6 +96,7 @@ export default function BrWorkspace({ source, archiveReports, active = true, onO
   const native = nativeAvailable();
   const texts = useBrTextCatalogState();
   const [workspace, setWorkspace] = useState(createBrWorkspace);
+  const journalNavigation = useRef<JournalNavigation | null>(null);
   const [ready, setReady] = useState(!native);
   const [blocked, setBlocked] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -425,7 +426,7 @@ export default function BrWorkspace({ source, archiveReports, active = true, onO
       const number = values.report_number?.trim().replace(/^№\s*/u, "");
       return { value: date, label: ["ПБД", number && "№" + number, displayCrewDate(date)].filter(Boolean).join(" ") };
     });
-    return <DocumentJournal onOpenCatalogSettings={onOpenCatalogSettings} directory={shared?.data} unitName={shared?.unitName} office={shared?.documentRequisites?.brKspName} entries={workspace.journal ?? []}
+    return <DocumentJournal navigation={journalNavigation} onOpenCatalogSettings={onOpenCatalogSettings} directory={shared?.data} unitName={shared?.unitName} office={shared?.documentRequisites?.brKspName} entries={workspace.journal ?? []}
       daily={{ native, sheets: workspace.journalSheets, reports: journal.reports,
         settings: shared?.documentRequisites, onEdit: changeJournalDay, onSaveAs: saveJournalAs, onOpenFolder: openArchiveFolder }}
       positions={shared?.data.positions.map(({ id, name }) => ({ id, name }))} initialReference={journal.initialReference}

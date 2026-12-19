@@ -1,3 +1,4 @@
+import { useEditorScroll, type EditorScrollMemory } from "./useEditorScroll";
 import { wordPreviews } from "./wordPreviewQueue";
 import { archiveDocument } from "./editorArchive";
 import { hasReportContent } from "./documentArchive";
@@ -107,7 +108,8 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   const [exporting, setExporting] = useState(false);
   const previewRef = useRef<HTMLDivElement>(null);
   const crewsRef = useRef<HTMLDetailsElement>(null);
-  const previewViewportRef = useRef<HTMLDivElement>(null);
+  const [previewScroll] = useState<EditorScrollMemory>(() => new Map());
+  const { bindings: viewport, restore: restorePreview } = useEditorScroll(previewScroll, workspace.selectedDate);
   const readPromise = useRef<Promise<PbdWorkspaceState> | null>(null);
   const exportPromise = useRef<Promise<void> | null>(null);
   const previewGeneration = useRef(0);
@@ -266,17 +268,14 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
           renderAltChunks: false, useBase64URL: true,
         });
         if (cancelled || generation !== previewGeneration.current || !previewRef.current) return;
-        const viewport = previewViewportRef.current;
-        const top = viewport?.scrollTop ?? 0;
-        const left = viewport?.scrollLeft ?? 0;
         previewRef.current.replaceChildren(...staging.childNodes);
-        if (viewport) { viewport.scrollTop = top; viewport.scrollLeft = left; }
+        restorePreview();
       }).catch((error: unknown) => {
         if (!cancelled && generation === previewGeneration.current) setPreviewError(`Перегляд не оновлено: ${errorMessage(error)}`);
       }).finally(() => { if (!cancelled && generation === previewGeneration.current) setPreviewBusy(false); });
     }, 300);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [native, ready, loadBlocked, active, builtDocument, previewAttempt]);
+  }, [native, ready, loadBlocked, active, builtDocument, previewAttempt, restorePreview]);
 
   function changeDay(update: (current: PbdDay) => PbdDay) {
     if (disabled) return;
@@ -408,7 +407,9 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
       <section className="pbd-preview-panel" aria-label="Перегляд документа ПБД"><header>
         <span><FileText size={16} />Документ за {pbdDisplayDate(day.date)}{previewBusy && <LoaderCircle className="spin" size={15} aria-label="Оновлення перегляду" />}{previewError && <small className="pbd-preview-stale" role="status">Перегляд не оновлено</small>}</span>
         <div className="pbd-preview-actions"><button type="button" className="crew-button icon" title="Скопіювати текст донесення" aria-label="Скопіювати текст донесення" disabled={disabled} onClick={() => void copyDocument()}><Copy size={15} /></button><button type="button" className="crew-button icon" aria-label="Оновити перегляд ПБД" disabled={!native || !ready || loadBlocked} onClick={() => setPreviewAttempt((value) => value + 1)}><RefreshCw size={15} /></button><button type="button" className="crew-button icon" aria-label="Зменшити масштаб ПБД" disabled={zoom <= ZOOM_STEPS[0]} onClick={() => setZoom(ZOOM_STEPS[Math.max(0, ZOOM_STEPS.indexOf(zoom) - 1)])}><Minus size={15} /></button><output aria-label="Масштаб ПБД">{zoom}%</output><button type="button" className="crew-button icon" aria-label="Збільшити масштаб ПБД" disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]} onClick={() => setZoom(ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, ZOOM_STEPS.indexOf(zoom) + 1)])}><Plus size={15} /></button></div></header>
-        <div className="pbd-preview-viewport" ref={previewViewportRef}>{native ? <div ref={previewRef} className="pbd-word-preview" style={{ zoom: zoom / 100 } as CSSProperties} /> : <div className="pbd-browser-preview"><p>Текстовий перегляд. Точний Word-перегляд та експорт доступні у встановленій програмі.</p><pre>{pbdDocumentText(day)}</pre></div>}</div>
+        <div className="pbd-preview-viewport" ref={viewport.ref} onScroll={(event) => {
+          if (active && (!native || previewRef.current?.hasChildNodes())) viewport.onScroll(event);
+        }}>{native ? <div ref={previewRef} className="pbd-word-preview" style={{ zoom: zoom / 100 } as CSSProperties} /> : <div className="pbd-browser-preview"><p>Текстовий перегляд. Точний Word-перегляд та експорт доступні у встановленій програмі.</p><pre>{pbdDocumentText(day)}</pre></div>}</div>
       </section>
     </div>
     {parametersOpen && <EditorDialog title="Параметри ПБД" className="pbd-parameters-modal" showCancel={false} submitLabel="Готово"

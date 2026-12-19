@@ -13,6 +13,7 @@ import {
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 import { filterRegistryHistoryValues } from "./registryHistory";
+import { useMenuScroll } from "./useMenuScroll";
 
 interface Props extends Omit<InputHTMLAttributes<HTMLInputElement>, "list" | "onChange" | "value"> {
   ariaLabel: string;
@@ -102,6 +103,7 @@ export default function RegistryHistoryInput({
     () => filterRegistryHistoryValues(options, value),
     [options, value],
   );
+  const { activeRef, hovered } = useMenuScroll(menuRef, open, activeIndex, matchingOptions.length, menuStyle);
   const activeOptionId = activeIndex >= 0 ? `${listId}-option-${activeIndex}` : undefined;
 
   const showMenu = useCallback(() => {
@@ -115,7 +117,7 @@ export default function RegistryHistoryInput({
     onChange(option);
     setOpen(false);
     setActiveIndex(-1);
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
   }, [onChange]);
 
   useEffect(() => {
@@ -133,13 +135,14 @@ export default function RegistryHistoryInput({
     return () => document.removeEventListener("mousedown", closeOutside);
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const selectedIndex = matchingOptions.findIndex((option) => option === value);
     setActiveIndex(selectedIndex >= 0 ? selectedIndex : matchingOptions.length > 0 ? 0 : -1);
   }, [matchingOptions, open, value]);
 
-  const updateMenuPosition = useCallback(() => {
+  const updateMenuPosition = useCallback((event?: Event) => {
+    if (event?.target === menuRef.current) return;
     if (!open || !inputRef.current) return;
     const rect = inputRef.current.getBoundingClientRect();
     const viewportWidth = document.documentElement.clientWidth;
@@ -186,16 +189,14 @@ export default function RegistryHistoryInput({
     };
   }, [open, updateMenuPosition]);
 
-  useEffect(() => {
-    if (!open || activeIndex < 0) return;
-    const activeOption = menuRef.current?.querySelector<HTMLElement>(`[data-option-index="${activeIndex}"]`);
-    activeOption?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, open]);
-
   function handleKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
     externalOnKeyDown?.(event);
     if (event.defaultPrevented || disabled) return;
 
+    if (event.key === "Tab") {
+      setOpen(false);
+      return;
+    }
     const action = getRegistryHistoryKeyAction(
       event.key,
       open,
@@ -229,12 +230,18 @@ export default function RegistryHistoryInput({
             type="button"
             id={`${listId}-option-${index}`}
             key={option}
+            ref={index === activeIndex ? activeRef : undefined}
+            tabIndex={-1}
             role="option"
             aria-selected={selected}
-            data-option-index={index}
             className={`registry-history-option${selected ? " selected" : ""}${activeIndex === index ? " active" : ""}`}
             onMouseDown={(event) => event.preventDefault()}
-            onMouseEnter={() => setActiveIndex(index)}
+            onMouseMove={() => {
+              if (index !== activeIndex) {
+                hovered.current = true;
+                setActiveIndex(index);
+              }
+            }}
             onClick={() => choose(option)}
           >
             <span>{option}</span>

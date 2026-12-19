@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Download, LoaderCircle, Minus, Plus } from "lucide-react";
 import { useTransientNotification } from "./notifications";
+import { useEditorScroll, type EditorScrollMemory } from "./useEditorScroll";
 import { SharedFlightPlanTable } from "./SharedFlightPlanTable";
 import { crewFlightData, flightPlanDate, flightPlanExportName, flightPlanIssues, projectFlightPlan, type FlightPlanDocument } from "./flightPlan";
 import { EditorDialog } from "./EditorDialog";
@@ -66,6 +67,12 @@ export default function SharedCrewRegister({ source, onOpenData, active = true }
   onOpenData: () => void;
 }) {
   const [zoom, setZoom] = useState(50);
+  const [scrollMemory] = useState<EditorScrollMemory>(() => new Map());
+  const selectionScroll = useEditorScroll(scrollMemory, "crews");
+  const tableScroll = useEditorScroll(scrollMemory, "plan");
+  const issuesScroll = useEditorScroll(scrollMemory, "issues");
+  const [issuesOpen, setIssuesOpen] = useState(false);
+  const [legacyOpen, setLegacyOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [notice, setNotice] = useState<{ kind: "error" | "success"; text: string } | null>(null);
   const [legacy, setLegacy] = useState<CrewDocument | null>(null);
@@ -177,7 +184,7 @@ export default function SharedCrewRegister({ source, onOpenData, active = true }
       </div>
     </div>
     <div className="shared-flight-workspace">
-      <aside className="shared-flight-selection" aria-label="Вибір екіпажів для плану польотів">
+      <aside className="shared-flight-selection" {...selectionScroll.bindings} aria-label="Вибір екіпажів для плану польотів">
         <h3>У плані · {flightDocument?.rows.length ?? 0}</h3>
         <div className="shared-flight-selection-actions">{[true, false].map((included) => <button key={String(included)} className="crew-button" disabled={unavailable || source?.busy || exporting || !source?.setCrewFlightData}
           onClick={() => source?.data.blocks.filter((block) => block.kind === "crew").forEach((block) => source.setCrewFlightData?.(block.id, { included }))}>{included ? "Усі" : "Жодного"}</button>)}</div>
@@ -190,12 +197,16 @@ export default function SharedCrewRegister({ source, onOpenData, active = true }
         {source?.ready && !source.data.blocks.some((block) => block.kind === "crew") && <p className="shared-crew-register-empty">Додайте екіпажі у вкладці «Дані».</p>}
       </aside>
       <div className="crew-register-table-area">
-        {flightDocument ? <SharedFlightPlanTable document={flightDocument} zoom={zoom} onEditWeather={source?.setCrewFlightData && !source.busy && !exporting ? setWeatherCrewId : undefined} />
+        {flightDocument ? <SharedFlightPlanTable document={flightDocument} zoom={zoom} viewportProps={tableScroll.bindings} onEditWeather={source?.setCrewFlightData && !source.busy && !exporting ? setWeatherCrewId : undefined} />
           : <div className="crew-register-empty">{source?.blocked ? "Спільні дані недоступні." : "Завантаження спільних даних…"}</div>}
       </div>
     </div>
-    {issues.length > 0 && <details className="shared-flight-issues"><summary>Для експорту потрібно уточнити · {issues.length}</summary><ul>{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul><button className="crew-button" onClick={onOpenData} disabled={source?.busy || exporting}>Відкрити Дані</button></details>}
-    {legacy && <details className="shared-crew-register-legacy">
+    {issues.length > 0 && <details className="shared-flight-issues" {...issuesScroll.bindings} open={issuesOpen} onToggle={(event) => setIssuesOpen(event.currentTarget.open)}>
+      <summary>Для експорту потрібно уточнити · {issues.length}</summary>
+      <ul>{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul>
+      <button className="crew-button" onClick={onOpenData} disabled={source?.busy || exporting}>Відкрити Дані</button>
+    </details>}
+    {legacy && <details className="shared-crew-register-legacy" open={legacyOpen} onToggle={(event) => setLegacyOpen(event.currentTarget.open)}>
       <summary>Попередній окремий облік <span>· {legacy.rows.length} екіпажів · {displayCrewDate(legacy.reportDate)}</span></summary>
       <div className="shared-crew-register-legacy-content">
         <p>Ці записи збережено окремо без змін. Вони не об’єднуються зі спільними даними автоматично.</p>

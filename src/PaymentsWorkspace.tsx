@@ -6,6 +6,7 @@ import { ArrowLeft, CalendarDays, Check, ChevronLeft, ChevronRight, CircleOff, D
 import CustomSelect from "./CustomSelect";
 import { EditorDialog } from "./EditorDialog";
 import { useTransientNotification } from "./notifications";
+import { useEditorScroll, type EditorScrollMemory } from "./useEditorScroll";
 import type { BcsEditorData } from "./bcsEditorData";
 import type { SharedEditorBridge } from "./editorShared";
 import type { PbdWorkspaceState } from "./pbdModel";
@@ -187,7 +188,7 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
   const [personDraft, setPersonDraft] = useState<PaymentPerson | null>(null); const [confirmPerson, setConfirmPerson] = useState<PaymentPerson | null>(null);
   const [parametersDraft, setParametersDraft] = useState<PaymentParameters | null>(null); const [reportsOpen, setReportsOpen] = useState(false); const [exporting, setExporting] = useState(false);
   const [warningsOpen, setWarningsOpen] = useState(false);
-  const drag = useRef<DragSelection | null>(null); const table = useRef<HTMLTableElement>(null); const viewport = useRef<HTMLDivElement>(null);
+  const drag = useRef<DragSelection | null>(null); const table = useRef<HTMLTableElement>(null);
   const hoveredColumn = useRef<{ column: HTMLTableColElement; header: HTMLTableCellElement | null } | null>(null);
   const readPromise = useRef<Promise<PaymentsWorkspaceState> | null>(null); const exportPromise = useRef<Promise<void> | null>(null);
   const readyRef = useRef(ready); const blockedRef = useRef(blocked); const saveGeneration = useRef(0); const browserInitialized = useRef(Boolean(initialData));
@@ -202,6 +203,8 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
   const resolvedWorkspace = calculation.state;
   const payload = useMemo(() => JSON.stringify(resolvedWorkspace), [resolvedWorkspace]); const latestPayload = useRef(payload); latestPayload.current = payload;
   const month = resolvedWorkspace.months[resolvedWorkspace.selectedMonth]; const days = useMemo(() => paymentDays(month.month), [month.month]);
+  const [scrollMemory] = useState<EditorScrollMemory>(() => new Map());
+  const { element: viewport, bindings: scroll } = useEditorScroll(scrollMemory, month.month);
   const monthRef = useRef(month); monthRef.current = month; const disabled = !ready || blocked || exporting;
   const disabledRef = useRef(disabled); disabledRef.current = disabled;
   const sourceAvailable = Boolean(source?.ready && !source.blocked && !source.busy);
@@ -251,7 +254,7 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
     if (!element || !active) return;
     const wheel = (event: WheelEvent) => { if (!event.ctrlKey && !event.metaKey) return; event.preventDefault(); setSelection(null); setZoom((current) => Math.max(50, Math.min(150, current + (event.deltaY < 0 ? 10 : -10)))); };
     element.addEventListener("wheel", wheel, { passive: false }); return () => element.removeEventListener("wheel", wheel);
-  }, [active]);
+  }, [active, viewport]);
   const openCell = useCallback((anchor: HTMLButtonElement, personId: string, date: string) => { if (!disabledRef.current) setSelection({ personId, dates: [date], anchor }); }, []);
   const beginSelection = useCallback((event: React.MouseEvent<HTMLButtonElement>, personId: string, date: string) => {
     if (event.button !== 0 || disabledRef.current) return; event.preventDefault(); setSelection(null);
@@ -347,7 +350,7 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
       <button type="button" className="crew-button" disabled={disabled || !sourceAvailable} onClick={refreshPeople}><RefreshCw size={16} />Оновити список із Даних</button>
       <div className="payments-zoom" role="group" aria-label="Масштаб таблиці виплат"><button className="crew-button icon" type="button" aria-label="Зменшити масштаб" disabled={zoom <= 50} onClick={() => changeZoom(zoom - 10)}><Minus size={16} /></button><button className="crew-button" type="button" aria-label="Відновити масштаб 100 відсотків" onClick={() => changeZoom(100)}>{zoom}%</button><button className="crew-button icon" type="button" aria-label="Збільшити масштаб" disabled={zoom >= 150} onClick={() => changeZoom(zoom + 10)}><Plus size={16} /></button></div>
     </div>
-    <div className="payments-table-viewport" ref={viewport} onScroll={closeSelection} aria-busy={!ready}>
+    <div className="payments-table-viewport" ref={scroll.ref} onScroll={(event) => { scroll.onScroll(event); if (selection) closeSelection(); }} aria-busy={!ready}>
       <table ref={table} className="payments-matrix" style={{ "--payment-zoom": zoom / 100, "--payment-day-count": days.length } as CSSProperties} onPointerOver={hoverColumn} onPointerLeave={clearHover}>
         <colgroup><col className="payment-person-column" />{days.map((date) => <col className="payment-day-column" key={date} />)}</colgroup>
         <thead><tr><th scope="col">Військовослужбовці <small>{month.people.length}</small></th>{days.map((date) => <th scope="col" key={date}>{Number(date.slice(-2))}</th>)}</tr></thead>

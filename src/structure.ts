@@ -52,6 +52,8 @@ export interface PersonInput {
   attendanceHistoryFrom?: string;
   blockId: string;
   position: string;
+  /** Editor-only sort key. Keep leading zeroes in the card and saved data. */
+  positionIndex?: string;
   rank: string;
   fullName: string;
   duties: string;
@@ -418,14 +420,36 @@ export function missingRequiredPersonFields(person: PersonInput): string[] {
   return missing;
 }
 
+const positionOrder = new Intl.Collator("uk-UA", { numeric: true, sensitivity: "base" });
+
+export function comparePositionIndices(a = "", b = ""): number {
+  if (!a || !b) return Number(!a) - Number(!b);
+  return positionOrder.compare(a, b);
+}
+
+/** Sort a view of the slots, never their keys. Equal indices retain manual order. */
+export function orderedPersonSlots(block: StructureBlock, peopleBySlot: Record<string, PersonInput>): number[] {
+  const indices: string[] = [];
+  const slots = Array.from({ length: normalizedSlots(block.slots) }, (_, index) => {
+    const person = peopleBySlot[personKey(block.id, index)];
+    if (person?.positionIndex && personHasAnyData(person)) indices[index] = person.positionIndex.trim();
+    return index;
+  });
+  return indices.length ? slots.sort((a, b) => comparePositionIndices(indices[a], indices[b])) : slots;
+}
+
 export function peopleForExport(
   blocks: StructureBlock[],
   peopleBySlot: Record<string, PersonInput>,
 ): PersonInput[] {
   return blocks.flatMap((block) =>
-    Array.from({ length: normalizedSlots(block.slots) }, (_, index) =>
-      peopleBySlot[personKey(block.id, index)] ?? emptyPerson(block.id),
-    ),
+    orderedPersonSlots(block, peopleBySlot).map((index) => {
+      const person = peopleBySlot[personKey(block.id, index)] ?? emptyPerson(block.id);
+      if (person.positionIndex === undefined) return person;
+      const exported = { ...person };
+      delete exported.positionIndex;
+      return exported;
+    }),
   );
 }
 

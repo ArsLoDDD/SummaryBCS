@@ -77,6 +77,26 @@ describe("Fixed Word form totals", () => {
     }
   });
 
+  it("does not silently total an altered detail caption covering a different period", () => {
+    const a = fill("6.2", 1, "А");
+    const b = fill("6.2", 2, "Б");
+    const wrongDay = b.replace("31.12.2026", "30.12.2026");
+    for (const altered of [
+      wrongDay.replace("Втрати ОВТ", "ВТРАТИ ОВТ"),
+      wrongDay.replace("за період ", "за період з "),
+      wrongDay.replace("Втрати", "Втра\u00adти"),
+    ]) expect(totalFormLines("6.2", [a, altered], date)).toBeNull();
+  });
+
+  it("does not fill a missing numeric row from a later free-text detail record", () => {
+    const a = fill("6.2", 1, "А");
+    const b = fill("6.2", 2, "Б");
+    const last = fill("6.2", 2).split("\n").at(-1)!;
+    const misplaced = b.replace(last + "\n", "") + "\n" + last;
+    expect(totalFormLines("6.2", [a, misplaced], date)).toBeNull();
+    expect(totalFormLines("6.2", [a, b.replace("Втрати ОВТ", "ВТРАТИ ОВТ")], date)?.text).toBe(fill("6.2", 3));
+  });
+
   it("falls back on unknown sections, malformed slots, missing or repeated rows and unsafe additions", () => {
     const a = fill("6.1", 1);
     const [first, ...rest] = a.split("\n");

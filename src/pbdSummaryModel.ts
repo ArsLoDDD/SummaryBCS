@@ -160,7 +160,11 @@ export async function importPbdBatch(
     // Limit the whole batch before reading any more files. A failed batch changes nothing.
     encodePbdSummary({ ...state, heldDate: undefined, sources: next });
   }
-  if (!state.sources.length) next.sort((a, b) => a.unit.localeCompare(b.unit, "uk", { numeric: true }));
+  const compare = (a: SummarySource, b: SummarySource) => a.unit.localeCompare(b.unit, "uk", { numeric: true });
+  // Separate imports should match a single batch. Preserve manual ordering and replacement slots.
+  if (replaceIndex === undefined && state.sources.every((s, i) => !i || compare(state.sources[i - 1], s) <= 0)) {
+    next.sort(compare);
+  }
   return changeSources(state, next);
 }
 
@@ -207,6 +211,10 @@ export function generateParts(state: PbdSummaryState): PartResult[] {
   });
 }
 
+export function summaryNumber(value: string): string {
+  return value.trim().replace(/^(?:№\s*)+/u, "");
+}
+
 export const roleTitle = (h: SummaryHeader, who: "commander" | "chief") =>
   h[who + "Role" as "commanderRole" | "chiefRole"].trim() ||
     [who === "commander" ? "Командир" : "Начальник штабу", h.battalion.trim(), h.regiment.trim()].filter(Boolean).join(" ");
@@ -226,7 +234,7 @@ export function summaryDocument(state: PbdSummaryState, parts = generateParts(st
   const add = (kind: SummaryLine["kind"], text: string) => { lines.push({ kind, text }); };
   add("mark", "Для службового користування\nПрим. № 1\nФорма №5.18/КЦ");
   add("recipient", h.recipient.trim().toLocaleUpperCase("uk-UA") || "КОМАНДИРУ ________________");
-  const number = h.number.trim().replace(/^№\s*/u, "");
+  const number = summaryNumber(h.number);
   const sender = [h.battalion.trim() || "________", h.regiment.trim() || "________"].join(" ");
   add("title", `ПІДСУМКОВЕ БОЙОВЕ ДОНЕСЕННЯ №${number || "____"} КОМАНДИРА ${sender}, КСП – ${h.locality.trim() || "________"}, 18:00 ${date}. Карта 1:100 000.`);
   const labels = new Set(sources.map((s) => s.unit + ":"));
@@ -259,8 +267,9 @@ export function summaryDocument(state: PbdSummaryState, parts = generateParts(st
     add("signature", h[`${who}Rank`].trim() + "\t" + h[`${who}Name`].trim());
     add("date", date + (who === "chief" ? "." : ""));
   }
-  add("imprint", ["Надруковано один примірник.", `Прим. № 1 – до справи №${h.fileNumber.trim() || "________"}`,
-    h.reference.trim(), h.workstation.trim() && "АРМ № " + h.workstation.trim(), h.author.trim() && "Виконав і надрукував: " + h.author.trim(), date].filter(Boolean).join("\n"));
+  const workstation = summaryNumber(h.workstation);
+  add("imprint", ["Надруковано один примірник.", `Прим. № 1 – до справи №${summaryNumber(h.fileNumber) || "________"}`,
+    h.reference.trim(), workstation && "АРМ № " + workstation, h.author.trim() && "Виконав і надрукував: " + h.author.trim(), date].filter(Boolean).join("\n"));
   return { lines };
 }
 

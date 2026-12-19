@@ -12,6 +12,7 @@ import {
   isSingletonBlockKind,
   normalizeLegacyBlockName,
   normalizedSlots,
+  orderedPersonSlots,
   personHasAnyData,
   personKey,
   sortBlocksByBcsOrder,
@@ -104,12 +105,14 @@ function normalizedPerson(person: Partial<PersonInput> | undefined, blockId: str
     throw new Error("Заповніть поле «Звідки прикомандировано» одним рядком без службових символів.");
   }
   const attachedFrom = origin?.trim();
+  const positionIndex = text(person?.positionIndex).trim();
   const attendancePeriods = person?.attendancePeriods !== undefined ? restoreAttendancePeriods(person.attendancePeriods) : undefined;
   const attendanceHistoryFrom = attendanceHistoryBoundary(person?.attendanceHistoryFrom, attendancePeriods ?? []);
   return {
     ...(typeof person?.callsign === "string" ? { callsign: person.callsign } : {}),
     ...(typeof person?.phone === "string" ? { phone: person.phone } : {}),
     ...(attachedFrom ? { attachedFrom } : {}),
+    ...(positionIndex ? { positionIndex } : {}),
     ...(person?.trainingLocation === "unit" || person?.trainingLocation === "external" ? { trainingLocation: person.trainingLocation } : {}),
     ...(attendancePeriods !== undefined ? { attendancePeriods } : {}),
     ...(attendanceHistoryFrom ? { attendanceHistoryFrom } : {}),
@@ -270,7 +273,7 @@ function peopleWithoutBlock(data: BcsEditorData, blockId: string): Record<string
 }
 
 export function editorPersonnelRows(data: BcsEditorData): EditorPersonnelRow[] {
-  return data.blocks.flatMap((block) => Array.from({ length: normalizedSlots(block.slots) }, (_, index) => {
+  return data.blocks.flatMap((block) => orderedPersonSlots(block, data.peopleBySlot).map((index) => {
     const key = personKey(block.id, index);
     return { key, block, index, person: data.peopleBySlot[key] ?? emptyPerson(block.id) };
   }));

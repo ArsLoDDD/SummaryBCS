@@ -1,3 +1,4 @@
+import { useEditorScroll, type EditorScrollMemory } from "./useEditorScroll";
 import { wordPreviews } from "./wordPreviewQueue";
 import { journalDocument, type JournalSheet } from "./journalSheet";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
@@ -39,7 +40,8 @@ const noTemplate: number[] = [];
 const noEdits: ManualParagraphEdit[] = [];
 
 /** Read-only Word canvas. Template/edits are inputs; this component never saves data. */
-export default function ManualDocumentPreview({ template = noTemplate, edits = noEdits, active, native, documentId, plainText = "", journalSheet }: {
+export default function ManualDocumentPreview({ template = noTemplate, edits = noEdits, active, native, documentId, plainText = "", journalSheet, scrollMemory }: {
+  scrollMemory?: EditorScrollMemory;
   template?: number[]; edits?: ManualParagraphEdit[]; journalSheet?: JournalSheet; active: boolean; native: boolean; documentId: string; plainText?: string;
 }) {
   const [zoom, setZoom] = useState(80);
@@ -47,7 +49,8 @@ export default function ManualDocumentPreview({ template = noTemplate, edits = n
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
-  const viewportRef = useRef<HTMLDivElement>(null);
+  const [localScroll] = useState<EditorScrollMemory>(() => new Map());
+  const { bindings, element: viewportRef, restore } = useEditorScroll(scrollMemory ?? localScroll, "preview-" + documentId);
   const generation = useRef(0);
   const shownId = useRef("");
   useEffect(() => {
@@ -61,13 +64,12 @@ export default function ManualDocumentPreview({ template = noTemplate, edits = n
     };
     viewport.addEventListener("wheel", onWheel, { passive: false });
     return () => viewport.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [viewportRef]);
   useEffect(() => {
     const current = ++generation.current;
     if (shownId.current !== documentId) {
       contentRef.current?.replaceChildren();
       shownId.current = documentId;
-      if (viewportRef.current) { viewportRef.current.scrollTop = 0; viewportRef.current.scrollLeft = 0; }
     }
     if (!active || !native || (!template.length && !journalSheet)) {
       if (!active) contentRef.current?.replaceChildren();
@@ -90,10 +92,8 @@ export default function ManualDocumentPreview({ template = noTemplate, edits = n
         });
         if (disposed || generation.current !== current || !contentRef.current) return;
         formatBrPreview(staging);
-        const viewport = viewportRef.current;
-        const top = viewport?.scrollTop ?? 0; const left = viewport?.scrollLeft ?? 0;
         contentRef.current.replaceChildren(...staging.childNodes);
-        if (viewport) { viewport.scrollTop = top; viewport.scrollLeft = left; }
+        restore();
         setStale(false);
       }).catch((failure: unknown) => {
         if (disposed || generation.current !== current) return;
@@ -102,7 +102,7 @@ export default function ManualDocumentPreview({ template = noTemplate, edits = n
       }).finally(() => { if (!disposed && generation.current === current) setBusy(false); });
     }, 300);
     return () => { disposed = true; window.clearTimeout(timer); };
-  }, [template, edits, active, native, documentId, attempt, journalSheet]);
+  }, [template, edits, active, native, documentId, attempt, journalSheet, restore]);
   const stepZoom = (direction: -1 | 1) => setZoom((value) => ZOOM[Math.max(0, Math.min(ZOOM.length - 1, ZOOM.indexOf(value) + direction))]);
   return <section className="manual-preview-panel" aria-label="Перегляд Word">
     <header><span><FileText size={16} />Word{busy && <LoaderCircle className="spin" size={15} aria-label="Оновлення перегляду" />}{stale && <small role="status">Перегляд не оновлено</small>}</span>
@@ -110,7 +110,9 @@ export default function ManualDocumentPreview({ template = noTemplate, edits = n
         <button type="button" className="crew-button icon" aria-label="Зменшити масштаб Word" disabled={zoom === ZOOM[0]} onClick={() => stepZoom(-1)}><Minus size={15} /></button><output aria-label="Масштаб Word">{zoom}%</output>
         <button type="button" className="crew-button icon" aria-label="Збільшити масштаб Word" disabled={zoom === ZOOM[ZOOM.length - 1]} onClick={() => stepZoom(1)}><Plus size={15} /></button></div>
     </header>
-    <div className="manual-preview-viewport" ref={viewportRef}>
+    <div className="manual-preview-viewport" ref={bindings.ref} onScroll={(event) => {
+      if (active && (!native || contentRef.current?.hasChildNodes())) bindings.onScroll(event);
+    }}>
       {native ? <div className="manual-word-preview" ref={contentRef} style={{ zoom: zoom / 100 } as CSSProperties} onClick={(event) => { if ((event.target as HTMLElement).closest("a")) event.preventDefault(); }} />
         : <div className="manual-text-preview"><p>Текстовий перегляд</p><pre>{plainText}</pre></div>}
     </div>

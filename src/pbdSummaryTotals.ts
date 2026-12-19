@@ -3,12 +3,12 @@ import { shiftReportDate } from "./documentDate";
 import template from "./pbdTemplate.json";
 
 const marker = /\{\{([a-z_]+)\}\}/gu;
-const normalize = (text: string) => text.trim().replace(/\s+/gu, " ");
+const normalize = (text: string) => text.replace(/[\u00ad\u200b\ufeff]/gu, "").trim().replace(/\s+/gu, " ");
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 const periodStart = "period_start_date";
 const periodEnd = "period_end_date";
 
-function compile(line: string) {
+function compile(line: string, flags = "u") {
   const keys: string[] = [];
   const parts = normalize(line).split(marker);
   const pattern = parts.map((part, i) => {
@@ -17,7 +17,7 @@ function compile(line: string) {
     if (part === periodStart || part === periodEnd) return "(\\d{2}\\.\\d{2}\\.\\d{4})";
     return part === "unit_short_name" ? "(.+)" : "(\\d+|—)";
   }).join("");
-  return { line, keys, match: new RegExp("^" + pattern + "$", "u") };
+  return { line, keys, match: new RegExp("^" + pattern + "$", flags) };
 }
 
 // Only the contiguous fixed form belongs to the accumulator. A following
@@ -29,8 +29,8 @@ function layout(id: string) {
   const lines = body.slice(0, end).filter(Boolean);
   const first = lines.findIndex((line) => line.includes("{{"));
   const last = lines.length - 1 - [...lines].reverse().findIndex((line) => line.includes("{{"));
-  const rows = lines.slice(first, last + 1).map(compile);
-  const details = body[end]?.includes("{{unit_short_name}}") ? compile(body[end]) : null;
+  const rows = lines.slice(first, last + 1).map((line) => compile(line));
+  const details = body[end]?.includes("{{unit_short_name}}") ? compile(body[end], "iu") : null;
   return { rows, before: lines.slice(0, first), after: lines.slice(last + 1), details };
 }
 
@@ -62,7 +62,13 @@ export function totalFormLines(id: string, inputs: string[], date: string): Form
         // positions. Only the next expected row is allowed to consume it.
         if (form.rows.some((other) => other.match.test(text))) return null;
         const detail = form.details?.match.exec(text);
-        if (detail && form.details?.keys.some((key, i) => dates.has(key) && detail[i + 1] !== dates.get(key))) return null;
+        // A modified period caption must not bypass date validation and then
+        // get collapsed under another report's date by equipmentNotes.
+        if (form.details && !detail && /^Втрати ОВТ (?:.* )?за період(?: |$)/iu.test(text)) return null;
+        if (detail) {
+          if (index !== form.rows.length) return null;
+          if (form.details?.keys.some((key, i) => dates.has(key) && detail[i + 1] !== dates.get(key))) return null;
+        }
         const label = index === 0 ? form.before[found.length]
           : index === form.rows.length && found.length >= form.before.length ? form.after[found.length - form.before.length] : undefined;
         if (label && text === normalize(label)) found.push(extra.length);

@@ -31,6 +31,40 @@ function assertGuiExecutable(bytes, label) {
   }
 }
 
+// Both apps and both NSIS installers use the same icon. Check .rsrc, not
+// embedded web assets, so a correct favicon cannot mask a stale Windows icon.
+const iconPath = "icons/editor/icon.ico";
+const iconBytes = await readFile(path.join(tauriDirectory, iconPath));
+const iconFrames = new Map();
+if (iconBytes.readUInt32LE(0) !== 0x10000) throw new Error("Некоректний ICO для Windows.");
+for (let i = 0; i < iconBytes.readUInt16LE(4); i++) {
+  const entry = 6 + 16 * i;
+  const width = iconBytes[entry] || 256;
+  const offset = iconBytes.readUInt32LE(entry + 12);
+  const length = iconBytes.readUInt32LE(entry + 8);
+  if (!length || offset + length > iconBytes.length) throw new Error("Пошкоджена іконка Windows.");
+  iconFrames.set(width, iconBytes.subarray(offset, offset + length));
+}
+for (const size of [16, 24, 32, 48, 64, 256]) {
+  if (!iconFrames.has(size)) fail("У файлі ICO відсутній розмір " + size + " px.");
+}
+
+function assertWindowsIcon(bytes, label) {
+  const pe = bytes.readUInt32LE(0x3c);
+  const sections = pe + 24 + bytes.readUInt16LE(pe + 20);
+  for (let i = 0; i < bytes.readUInt16LE(pe + 6); i++) {
+    const entry = sections + 40 * i;
+    if (bytes.toString("ascii", entry, entry + 5) !== ".rsrc") continue;
+    const start = bytes.readUInt32LE(entry + 20);
+    const resources = bytes.subarray(start, start + bytes.readUInt32LE(entry + 16));
+    for (const [size, image] of iconFrames) {
+      if (!resources.includes(image)) throw new Error(label + ": іконка " + size + " px відрізняється від " + iconPath);
+    }
+    return;
+  }
+  throw new Error(label + ": відсутні ресурси Windows.");
+}
+
 function testGuiExecutableCheck() {
   const sample = (magic, subsystem) => {
     const bytes = Buffer.alloc(512);
@@ -94,11 +128,20 @@ for (let index = 2; index < process.argv.length; index += 2) {
   }
   const file = process.argv[index + 1];
   try {
-    assertGuiExecutable(await readFile(file), path.basename(file));
+    const bytes = await readFile(file);
+    assertGuiExecutable(bytes, path.basename(file));
+    assertWindowsIcon(bytes, path.basename(file));
+    console.log("Windows icon: OK (" + iconFrames.size + " sizes).");
     console.log(`Windows GUI subsystem: OK (${path.basename(file)}).`);
   } catch (error) {
     fail(error.message);
   }
+}
+
+const nsis = baseConfig.bundle?.windows?.nsis;
+if (baseConfig.bundle?.icon?.find((file) => file.endsWith(".ico")) !== iconPath
+  || nsis?.installerIcon !== iconPath || nsis?.uninstallerIcon !== iconPath) {
+  fail("Програма, інсталятор і деінсталятор мають використовувати " + iconPath);
 }
 
 if (signCommand?.cmd !== "powershell.exe") {
@@ -183,6 +226,9 @@ const configNames = (await readdir(tauriDirectory))
 
 for (const configName of configNames) {
   const config = JSON.parse(await readFile(path.join(tauriDirectory, configName), "utf8"));
+  if (configName === "tauri.editor.conf.json" && (config.bundle?.icon || config.bundle?.windows?.nsis)) {
+    fail("Редактор має успадковувати спільні іконки Windows.");
+  }
   if (Object.hasOwn(config?.bundle?.windows ?? {}, "signCommand")) {
     fail(`${configName} не повинен перевизначати спільну команду підпису.`);
   }
