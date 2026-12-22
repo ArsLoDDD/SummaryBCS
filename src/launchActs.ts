@@ -20,23 +20,29 @@ export interface LaunchState {
 }
 export const emptyActs = (): LaunchState => ({ version: 1, signer: "", inventory: [], spent: [], reports: [], options: {}, saved: {} });
 export const serialKey = (s: string) => s.normalize("NFKC").replace(/[\s\u00ad\u200b\ufeff]/gu, "").replace(/[‐‑‒–—−]/gu, "-").toUpperCase();
-const idOf = (a: Asset) => a.serial ? "sn:" + serialKey(a.serial) : "bk:" + bkKey(a.name);
+export const assetKey = (a: Asset) => a.serial ? "sn:" + serialKey(a.serial) : "bk:" + bkKey(a.name);
 export const emptyAsset = (): Asset => ({ name: "", serial: "", price: "", code: "" });
 const pricePattern = /^(?:\d{1,14}(?:[.,]\d{1,2})?)?$/u;
-function assetOk(a: Asset) {
-  return !!bkKey(a.name) && a.name.length <= 500 && a.serial.length <= 200 && a.code.length <= 200
-    && (!a.serial || !!serialKey(a.serial) && !/[,;\n]/u.test(a.serial)) && pricePattern.test(a.price);
+export function assetIssue(a: Asset) {
+  if (!bkKey(a.name)) return "Вкажіть назву.";
+  if (a.name.length > 500) return "Назва довша за 500 символів.";
+  if (a.serial.length > 200 || a.serial && (!serialKey(a.serial) || /[,;\n]/u.test(a.serial)))
+    return "Вкажіть один серійний номер до 200 символів.";
+  if (a.code.length > 200) return "Код номенклатури довший за 200 символів.";
+  if (!pricePattern.test(a.price)) return "Перевірте ціну. Вкажіть суму у гривнях, наприклад 125,50.";
+  return "";
 }
 
 export function putAssets(state: LaunchState, values: Asset[], editing?: number): LaunchState {
   if (!values.length) throw new Error("Вкажіть хоча б одну позицію.");
   const kept = state.inventory.filter((_, i) => i !== editing);
-  const used = new Set(state.spent.map(idOf));
-  const active = new Set(kept.map(idOf));
+  const used = new Set(state.spent.map(assetKey));
+  const active = new Set(kept.map(assetKey));
   const additions = values.map((a) => {
     const item = { name: a.name.trim(), serial: a.serial.trim(), code: a.code.trim(), price: a.price.replace(/\s/gu, "") };
-    if (!assetOk(item)) throw new Error("Перевірте назву, серійний номер, код і вартість за одиницю (до двох знаків після коми).");
-    const key = idOf(item);
+    const issue = assetIssue(item);
+    if (issue) throw new Error(issue);
+    const key = assetKey(item);
     if (used.has(key)) throw new Error("Номер " + item.serial + " уже списано.");
     if (active.has(key)) throw new Error("Повтор у довіднику або списку — " + (item.serial || item.name) + ".");
     active.add(key);
@@ -49,11 +55,11 @@ export function putAssets(state: LaunchState, values: Asset[], editing?: number)
 // Previously retired serials are distinct from an export. Importing the list
 // must never silently remove current stock.
 export function addPrevious(state: LaunchState, serials: string[], name: string): LaunchState {
-  const seen = new Set([...state.inventory, ...state.spent].map(idOf));
+  const seen = new Set([...state.inventory, ...state.spent].map(assetKey));
   const additions = serials.map((serial) => {
     const a = { ...emptyAsset(), name: name.trim() || "Раніше списано", serial: serial.trim() };
-    if (!a.serial || !assetOk(a) || seen.has(idOf(a))) throw new Error("Перевірте номер або повтор у довіднику — " + serial + ".");
-    seen.add(idOf(a));
+    if (!a.serial || assetIssue(a) || seen.has(assetKey(a))) throw new Error("Перевірте номер або повтор у довіднику — " + serial + ".");
+    seen.add(assetKey(a));
     return { ...a, unit: "", date: "", actNumber: "", reportNumber: "", path: "" };
   });
   if (!additions.length) throw new Error("Додайте серійні номери.");
@@ -78,7 +84,7 @@ function ammunitionList(text: string) {
 }
 
 export function buildActs(state: LaunchState) {
-  const stocks = new Map(state.inventory.map((asset) => [idOf(asset), asset]));
+  const stocks = new Map(state.inventory.map((asset) => [assetKey(asset), asset]));
   const spent = new Map(state.spent.map((asset) => [serialKey(asset.serial), asset]));
   const uses = new Map<string, number>();
   const groups = new Map<string, ActGroup>();
@@ -152,9 +158,9 @@ export function retire(state: LaunchState, proposal: ActGroup): LaunchState {
     throw new Error("Дані змінилися або акт ще не збережено. Повторіть перевірку.");
   const { unit, date, actNumber, reportNumber, rows } = current.document;
   const used = rows.filter((row) => row.serial);
-  const serials = new Set(used.map(idOf));
+  const serials = new Set(used.map(assetKey));
   if (!serials.size || serials.size !== current.lines.length) throw new Error("Перевірте перелік серійних номерів.");
-  return { ...state, inventory: state.inventory.filter((asset) => !serials.has(idOf(asset))),
+  return { ...state, inventory: state.inventory.filter((asset) => !serials.has(assetKey(asset))),
     spent: [...state.spent, ...used.map(({ name, code, price, serial }) => ({ name, code, price, serial,
       unit, date, actNumber, reportNumber, path: current.path! }))] };
 }
@@ -176,13 +182,13 @@ export function removeReport(state: LaunchState, source: number) {
 
 function validState(s: LaunchState) {
   const str = (v: unknown, max = 500) => typeof v === "string" && v.length <= max && !/[^\P{Cc}\t\n\r]/u.test(v);
-  const isAsset = (a: Asset) => str(a.serial, 200) && str(a.name) && str(a.price, 30) && str(a.code, 200) && assetOk(a);
+  const isAsset = (a: Asset) => str(a.serial, 200) && str(a.name) && str(a.price, 30) && str(a.code, 200) && !assetIssue(a);
   const map = (m: unknown) => !!m && typeof m === "object" && !Array.isArray(m)
     && Object.keys(m).every((k) => { const pair = JSON.parse(k); return Array.isArray(pair) && pair.length === 3 && pair.every((s) => str(s, 1024)); });
   return s.version === 1 && str(s.signer, 1000) && Array.isArray(s.inventory) && s.inventory.every(isAsset)
     && Array.isArray(s.spent) && s.spent.every((a) => isAsset(a) && !!a.serial && str(a.date, 10) && (!a.date || validCrewDate(a.date))
       && str(a.actNumber, 150) && str(a.reportNumber, 150) && str(a.unit) && str(a.path, 32768))
-    && new Set([...s.inventory, ...s.spent].map(idOf)).size === s.inventory.length + s.spent.length
+    && new Set([...s.inventory, ...s.spent].map(assetKey)).size === s.inventory.length + s.spent.length
     && Array.isArray(s.reports) && s.reports.every((r) => str(r.fileName, 1000) && str(r.fingerprint, 128) && !!r.fingerprint
       && str(r.date, 10) && validCrewDate(r.date) && str(r.number, 150) && typeof r.reviewed === "boolean"
       && Array.isArray(r.warnings) && r.warnings.every((v) => str(v, 2048))
