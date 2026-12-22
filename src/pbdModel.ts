@@ -5,6 +5,7 @@ import type { DocumentRequisites } from "./documentRequisites";
 import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
 import { validCrewDate } from "./crewRegister";
 import template from "./pbdTemplate.json";
+import { isPbdStripCaption, normalizePbdOperations } from "./pbdStripCaptions";
 import { buildPbdStructured, pbdStructuredIssues, restorePbdStructured, type PbdStructured } from "./pbdStructured";
 import { buildPbdSectionFacts, pbdSectionFactsIssues, restorePbdSectionFacts, type PbdSectionFacts } from "./pbdSectionFacts";
 import type { PaymentCategory } from "./paymentsModel";
@@ -268,9 +269,13 @@ function includedEvents(day: PbdDay): PbdEvent[] {
     .sort((left, right) => (left.event.date + "T" + (left.event.time || "23:59")).localeCompare(right.event.date + "T" + (right.event.time || "23:59")) || left.index - right.index)
     .map(({ event }) => event);
 }
-function lines(value: string): PbdBlockLine[] {
+function lines(value: string, operations = false): PbdBlockLine[] {
   let inList = false;
   return value.split("\n").map((text) => {
+    if (operations && isPbdStripCaption(text)) {
+      inList = false;
+      return { text, kind: "paragraph", bold: true };
+    }
     if (/^\s*[-–]/u.test(text)) inList = true;
     return { text, kind: inList ? /^\s*[-–]/u.test(text) ? "item" : "continuation" : "paragraph" };
   });
@@ -294,7 +299,9 @@ export function buildPbdDocument(storedDay: PbdDay): PbdDocument {
     ...structured.events,
   ].map((event, index) => ({ ...event, index })).sort((left, right) => (left.date + "T" + (left.time || "23:59")).localeCompare(right.date + "T" + (right.time || "23:59")) || left.index - right.index);
   values.period_events = combinedEvents.map((event) => event.text).join("\n\n") || "Події ще не внесено.";
-  const blocks: Record<string, PbdBlockLine[]> = Object.fromEntries(blockKeys.map((key) => [key, lines(values[key])]));
+  values.flight_operations = normalizePbdOperations(values.flight_operations);
+  const blocks: Record<string, PbdBlockLine[]> = Object.fromEntries(blockKeys.map((key) =>
+    [key, lines(values[key], key === "flight_operations")]));
   for (const [key, rows] of Object.entries(structured.blocks)) {
     if (!rows) continue;
     blocks[key] = rows;

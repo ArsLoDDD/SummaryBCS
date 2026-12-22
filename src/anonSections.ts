@@ -1,4 +1,5 @@
-import { ExpenseIndex, type ExpenseRange } from "./anonExpenses";
+import { bkMarker } from "./pbdExpenseCheck";
+import { ExpenseIndex, type AmmunitionIndex, type ExpenseRange } from "./anonExpenses";
 import type { DocKind, Hit } from "./anonTypes";
 
 // Word may store section numbers in numbering.xml or split captions across
@@ -26,22 +27,27 @@ function issueCount(value: string) {
   return Math.max(1, last);
 }
 
-export function sectionMatcher(kind: DocKind) {
+export function sectionMatcher(kind: DocKind, ammunition: AmmunitionIndex) {
   let section: "body" | "expenses" | "issues" | "end" = "body";
-  let index = new ExpenseIndex();
+  let index = new ExpenseIndex(ammunition);
   let count = 0;
   let pending = "";
   return (text: string): ReportLine | undefined => {
-    if (kind === "br" || kind === "journal") return;
+    const labelsOnly = kind === "br" || kind === "journal" || kind === "act" ||
+      (kind === "table" && section === "body" && !pending && !/витрат|проблемні/iu.test(text));
     // A workbook may contain a pasted PBD. Ignore ordinary worksheets
     // until a report heading is actually present.
-    if (kind === "table" && section === "body" && !pending && !/витрат|проблемні/iu.test(text)) return;
+    if (labelsOnly && !bkMarker.test(text)) return;
     const regions: ExpenseRange[] = [];
     const issues: Issue[] = [];
     for (const part of text.matchAll(/[^\r\n]+/gu)) {
       const line = part[0].trimStart().replace(/[\u00a0\u202f]/gu, " ");
       if (!line) continue;
       const start = part.index + part[0].length - line.length;
+      if (labelsOnly) {
+        regions.push(index.collect(line, false, start));
+        continue;
+      }
       const prefix = pending;
       const heading = prefix + line;
       pending = "";
@@ -52,10 +58,11 @@ export function sectionMatcher(kind: DocKind) {
       }
       if (title.test(line)) {
         section = "body";
-        index = new ExpenseIndex();
+        index = new ExpenseIndex(ammunition);
         count = 0;
       }
-      if (end.test(heading) || section !== "issues" && /^(?:9|10)[.)]\s+/u.test(line)) {
+      // Numbered flights and expense entries can pass 9 and 10, too.
+      if (end.test(heading)) {
         section = "end";
         continue;
       }
@@ -65,7 +72,7 @@ export function sectionMatcher(kind: DocKind) {
         kind === "pbd" && section !== "issues" && /^8(?:[.)]\s*$|\.[12][.)]?\s)/u.test(line)) {
         section = "issues";
       } else if (section !== "issues" && (expenses.test(heading) ||
-        kind === "pbd" && /^7[.)](?!\d)/u.test(line))) {
+        kind === "pbd" && /^7[.)](?!\d)/u.test(line) && !bkMarker.test(line))) {
         section = "expenses";
       }
       if (section === "issues") {
@@ -80,9 +87,7 @@ export function sectionMatcher(kind: DocKind) {
         const issue = (caption && labels.length ? separator : "") + labels.join("\n");
         issues.push({ kind: "other", start: start + offset, end: start + line.length, issue });
       } else if (section !== "end") {
-        const section7 = section === "expenses";
-        index.collect(line, section7);
-        regions.push({ start, end: start + line.length, index, section7 });
+        regions.push(index.collect(line, section === "expenses", start));
       }
     }
     return { regions, issues };

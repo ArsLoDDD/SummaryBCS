@@ -1,5 +1,6 @@
 import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
 import { validCrewDate } from "./crewRegister";
+import { crewStripTitle } from "./pbdStripCaptions";
 import type { PbdBlockLine, PbdParticipant } from "./pbdModel";
 
 /** Report-owned snapshots only. No IDs here are resolved against operational data. */
@@ -217,13 +218,14 @@ export function derivePbdCataloguePositions(strip: PbdStrip, structured?: PbdStr
   return [...positions.values()];
 }
 
-/** Header context comes from captured units, never a guessed unit name from the sector. */
+/** Group the captured strip and BRO under the same heading used by Summary. */
 function crewBroGroups(strip: PbdStrip): { header: string; crews: PbdCrew[] }[] {
   const groups = new Map<string, { header: string; crews: PbdCrew[] }>();
   for (const crew of strip.crews) {
     const explicitBro = crew.inBro === true && crew.broScope !== undefined;
-    const key = explicitBro ? JSON.stringify([crew.broUnit?.trim() ?? "", crew.responsibilityUnit?.trim() ?? ""]) : "legacy";
-    const header = explicitBro ? `У межах БРО ${fallback(crew.broUnit ?? "", "підрозділ БРО")}${crew.responsibilityUnit?.trim() ? " смуги оборони " + crew.responsibilityUnit.trim() : ""}:` : `У межах смуги оборони ${fallback(strip.name, "смугу")}:`;
+    const header = crewStripTitle(fallback(strip.name, "смугу"),
+      explicitBro ? fallback(crew.broUnit ?? "", "підрозділ БРО") : undefined, crew.responsibilityUnit);
+    const key = header.toLocaleLowerCase("uk-UA");
     const group = groups.get(key) ?? { header, crews: [] };
     group.crews.push(crew); groups.set(key, group);
   }
@@ -266,7 +268,7 @@ export function buildPbdStructured(structured: PbdStructured | undefined, report
       const times = crew.flights.map((flight) => `${dateText(flight.date)} о ${flight.time || "час не вказано"} год`).join(", ");
       const result = crew.flightState === "none" ? "вильоти не здійснювалися." : crew.flightState === "recorded" ? `здійснено вильоти у кількості ${crew.flights.length}: ${times || "дати й час не вказано"}.` : "відомості про вильоти не внесено.";
       const task = crew.dutyTask === "propertyGuard" ? "виконується бойове чергування та здійснювалась охорона майна" : crew.dutyTask === "recon" ? `виконується бойове чергування з повітряної розвідки в районі ${fallback(crew.taskArea, "район завдання")}` : `виконується бойове чергування${crew.task.trim() ? " з " + crew.task.trim() : " — завдання не вказано"} в районі ${fallback(crew.taskArea, "район завдання")}`;
-      return [line(`Із стартової позиції «${fallback(crew.positionName, "позицію")}» (${fallback(crew.mgrs, "координати")}) в районі ${fallback(crew.locality, "населений пункт")} екіпажем ${crew.unitName} «${fallback(crew.crewName, "екіпаж")}» (БпЛА ${uavs}) ${task} у складі:`), ...memberLines(crew.members), ...(crew.dutyTask !== "propertyGuard" || crew.flightState === "recorded" ? [line(`В період ${formatPbdPeriod(period)} ${result}`)] : [])];
+      return [line(`Зі стартової позиції «${fallback(crew.positionName, "позицію")}» (${fallback(crew.mgrs, "координати")}) в районі ${fallback(crew.locality, "населений пункт")} екіпажем ${crew.unitName} «${fallback(crew.crewName, "екіпаж")}» (БпЛА ${uavs}) ${task} у складі:`), ...memberLines(crew.members), ...(crew.dutyTask !== "propertyGuard" || crew.flightState === "recorded" ? [line(`В період ${formatPbdPeriod(period)} ${result}`)] : [])];
     }),
   ])));
   for (const [kind, key] of [["command", "command_duties"], ["guard", "guard_duties"]] as const) {

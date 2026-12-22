@@ -16,6 +16,7 @@ pub(super) struct Review<'a> {
     tabs: &'a [(String, String)],
     sheets: &'a [Sheet],
     pub cleared_chart: bool,
+    pub masked_prices: bool,
 }
 
 const TAB_NAME:&str="Після заміни перевірте назви аркушів. Вони мають бути різними, до 31 символу, без знаків [ ] * / : ? \\.";
@@ -62,6 +63,7 @@ impl<'a> Review<'a> {
             tabs,
             sheets,
             cleared_chart: false,
+            masked_prices: false,
         };
         let mut unique = HashSet::new();
         for (_, name) in tabs {
@@ -394,8 +396,14 @@ impl<'a> Review<'a> {
         Ok(changes)
     }
 
-    pub(super) fn clean(&mut self, xml: &str, files: &[String]) -> Check<String> {
+    pub(super) fn clean(
+        &mut self,
+        xml: &str,
+        files: &[String],
+        sheet: Option<&Sheet>,
+    ) -> Check<String> {
         let mut patch = Patch::new(xml);
+        let mut prices = prices::Columns::default();
         let mut skip: Option<(usize, String)> = None;
         let mut field = None;
         let mut clean_field = false;
@@ -432,6 +440,7 @@ impl<'a> Review<'a> {
                         skip = Some((range.start, path.to_owned()));
                         return Ok(());
                     }
+                    prices.open(path, t, sheet)?;
                     let changes = self.changes(t, name, ns)?;
                     if !changes.is_empty() {
                         let start = opening(t, xml[range.clone()].ends_with("/>"), changes)?;
@@ -466,7 +475,12 @@ impl<'a> Review<'a> {
                 Tag::Text(value) if field.is_some() => text.push_str(value),
                 Tag::Close => {
                     if let Some((start, formula)) = field.take() {
-                        let value = if formula {
+                        let value = if formula && prices.mask(path, &text) {
+                            // Keep the enclosing formula (shared/array attributes
+                            // and all), but remove any embedded price constants.
+                            self.masked_prices = true;
+                            "0".to_owned()
+                        } else if formula {
                             if path.ends_with("strRef/f") || path.ends_with("numRef/f") {
                                 series = Series::parse(&text, self.tabs);
                             }

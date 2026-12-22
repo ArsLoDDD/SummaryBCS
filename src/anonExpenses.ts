@@ -1,3 +1,4 @@
+import { bkKey, bkMarker, readBkItems } from "./pbdExpenseCheck";
 import type { Hit } from "./anonTypes";
 import { safeWords } from "./anonVocabulary";
 
@@ -62,13 +63,22 @@ export const isAmount = new RegExp(raw`^\s*${units}(?!\p{L})`, "iu");
 
 type Item = { kind: "aircraft" | "aircraftType" | "supply"; key: string };
 type Branch = { next: Map<string, Branch>; item?: Item };
-export type ExpenseRange = { start: number; end: number; section7: boolean; index: ExpenseIndex };
+export type AmmunitionIndex = Map<string, "label" | "inferred">;
+export type ExpenseRange = {
+  start: number; end: number; section7: boolean; index: ExpenseIndex;
+  candidates?: { start: number; end: number; key: string }[];
+};
+const amountOnly = /^\d+(?:[.,]\d+)?\s*(?:шт|од|[кk]?[гg]|гр|грам(?:и|ів)?)?$/iu;
+const nonItem = /^(?:всього|усього|разом|загалом|витрачено|використано|залишок|найменування|кількість|відсутн\p{L}*|немає|без змін|не заповнено|бпла|бпак|дрон\p{L}*|екіпаж\p{L}*|позиц\p{L}*|підрозділ\p{L}*|виріб|комплект|засіб|шт|од)(?:\s|$|:)/iu;
 
 // Each report has its own index. Collect both directions before replacing
 // anything, since the only labelled occurrence can appear at the end.
 export class ExpenseIndex {
   private root: Branch = { next: new Map() };
   private hasSection7 = false;
+  private hasAmmunition = false;
+
+  constructor(private ammunition: AmmunitionIndex) {}
 
   private add(value: string, kind: Item["kind"]) {
     const key = keyOf(value);
@@ -87,18 +97,47 @@ export class ExpenseIndex {
       node.item = { kind, key };
   }
 
-  collect(line: string, section7: boolean) {
+  collect(line: string, section7: boolean, start: number): ExpenseRange {
     if (section7) this.hasSection7 = true;
     if (section7 || explicit.test(line)) itemNames(line, (value) => this.add(value, "supply"));
+    const range: ExpenseRange = { start, end: start + line.length, section7, index: this };
+    if (!section7 && !bkMarker.test(line)) return range;
+    if (section7 && /^(?:7[.)]\s*)?витрати\s+(?:бк|боєприпасів)\s*[:.]?$/iu.test(line.trim())) this.hasAmmunition = true;
+    // Retain only name boundaries. Quantities, weight, tabs and punctuation
+    // must stay in their original Word runs or spreadsheet cells.
+    for (const item of readBkItems(line, section7)) {
+      const name = line.slice(item.start, item.end);
+      const key = bkKey(name);
+      if (!key || name.includes("\t") || amountOnly.test(key) || name.includes("{{")) continue;
+      if (item.labelled) this.hasAmmunition = true;
+      const codedItem = item.count !== undefined && !nonItem.test(key) && !skip.test(key) && !safeWords.has(key)
+        && !/[:;]|\d{1,2}\.\d{1,2}\.\d{4}|екіпаж|позиці|витратив|застосув|використав/iu.test(name)
+        && /[\d‐‑–—-]|^\p{Lu}{3,}$/u.test(name);
+      if (item.labelled || /^БК-ТЕСТ-\d+$/u.test(key)) this.ammunition.set(key, "label");
+      else if (this.hasAmmunition && codedItem && !this.ammunition.has(key)) this.ammunition.set(key, "inferred");
+      (range.candidates ??= []).push({ key, start: start + item.start, end: start + item.end });
+    }
+    return range;
   }
 
   aircraft(value: string, hit: Hit) {
     if (hit.kind === "aircraft" || hit.kind === "aircraftType") this.add(value, hit.kind);
   }
 
+  private ammoHit(key: string, start: number, end: number): Hit | undefined {
+    const source = this.ammunition.get(key);
+    if (source) return { key, start, end, kind: "ammunition", priority: source === "label" ? 160 : 86 };
+  }
+
   lookup(text: string, range: ExpenseRange): Hit[] {
-    if (!this.hasSection7 || !this.root.next.size) return [];
     const hits: Hit[] = [];
+    // A confirmed label takes precedence over generic code matches in
+    // both sections. An inferred ledger item must yield to a known aircraft.
+    for (const candidate of range.candidates ?? []) {
+      const hit = this.ammoHit(candidate.key, candidate.start, candidate.end);
+      if (hit) hits.push(hit);
+    }
+    if (!this.hasSection7 || !this.root.next.size) return hits;
     const line = text.slice(range.start, range.end);
     const words = Array.from(line.matchAll(word));
     for (let i = 0; i < words.length; i++) {
@@ -118,7 +157,9 @@ export class ExpenseIndex {
         const item = node.item;
         if (!item || item.key !== keyOf(line.slice(start, end))) continue;
         if (item.kind !== "supply" && !range.section7) continue;
-        best = { ...item, start: range.start + start, end: range.start + end, priority: item.kind === "supply" ? 57 : 87 };
+        const a = range.start + start, b = range.start + end;
+        const ammo = item.kind === "supply" && this.ammunition.size ? this.ammoHit(bkKey(item.key), a, b) : undefined;
+        best = ammo ?? { ...item, start: a, end: b, priority: item.kind === "supply" ? 57 : 87 };
       }
       if (best) {
         hits.push(best);

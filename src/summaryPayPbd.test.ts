@@ -98,6 +98,13 @@ describe("зведені донесення у виплатах", () => {
     expect(JSON.stringify(result)).not.toMatch(/УМОВНІ-ДАНІ|ПІДПИСАНТ|СТАРТОВОЇ|КООРДИНАТИ/iu);
   });
 
+  it("does not assign a company total to a named person or flag it as a personal entry", () => {
+    const result = parse("Вогневе ураження противника та виконання спланованих завдань ТЕСТ за період " + span
+      + " здійснено 4 ударних вильоти.", crew, member, absence);
+    expect(result.warnings).toEqual([]);
+    expect(result.facts.map((f) => [f.fullName, f.date, f.status])).toEqual([[anna, date, "БР30"]]);
+  });
+
   it("requires a single correctly dated report with a bounded section and checks the filename separately", () => {
     const rows = [start, crew, member, absence, end];
     expect(() => parsePayPbd(doc(...rows))).toThrow();
@@ -169,6 +176,9 @@ describe("зведені донесення у виплатах", () => {
     const guard = crew.replace("з тестування в районі Приклад", "та здійснювалась охорона майна");
     expect(rates("БРО Макет:", guard, member, "У межах смуги оборони Приклад:", guard, member.replace(anna, petro),
       "Поза БРО Макет:", guard, member.replace(anna, olena))).toEqual([[anna, date, "БР"], [petro, date, null], [olena, date, "БР30"]]);
+    for (const title of ["У межах смуги оборони Приклад (БРО Макет):", "У межах БРО Макет смуги оборони Приклад:"]) {
+      expect(rates(title, guard.replace("Із", "Зі"), member)).toEqual(rates("БРО Макет:", guard, member));
+    }
     expect(rates("БРО Макет:", "Довільний заголовок:", guard, member)).toEqual([[anna, date, null]]);
     expect(rates("БРО Макет:", guard.replace("тест", "поза БРО"), member)).toEqual([[anna, date, null]]);
     expect(rates("На КСП Макет (у БРО) залучені:", "Позмінне управління боєм здійснюють:",

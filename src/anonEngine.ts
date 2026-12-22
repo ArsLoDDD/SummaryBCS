@@ -1,12 +1,14 @@
-import { findCodes, maskCoordinates } from "./anonCodes";
+import { findCodes, maskCoordinates, orderSpan } from "./anonCodes";
 import { flightMatcher, individualSerials } from "./anonFlights";
-import { isAmount } from "./anonExpenses";
-import { sectionMatcher, type Issue, type ReportLine } from "./anonSections";
+import { bkKey } from "./pbdExpenseCheck";
+import { isAmount, type AmmunitionIndex } from "./anonExpenses";
+import { sectionMatcher, type ReportLine } from "./anonSections";
+import { assetMatcher, zeroMoney } from "./anonAssets";
 import { columnMatcher } from "./anonColumns";
 import { findPeople, personKey, personParts } from "./anonPeople";
 import { findTerms } from "./anonTerms";
 import { safeWords, standardHeading } from "./anonVocabulary";
-import type { AnonKind, AnonResult, Change, Hit, MaskedFile, Rule, SourceFile } from "./anonTypes";
+import { explicitFieldPriority, type AnonKind, type AnonResult, type Change, type Hit, type MaskedFile, type Rule, type SourceFile } from "./anonTypes";
 
 type Mark = Hit & { rule?: number; issue?: string };
 type Line = { text: string; direct: Mark[]; report?: ReportLine };
@@ -87,7 +89,7 @@ function manualMatches(rules: Rule[]) {
 
 // Issue text is replaced in full. Never learn names from it or let another
 // match expand its replacement into an adjacent heading or paragraph.
-function outsideIssues(hits: Mark[], issues?: Issue[]) {
+function outsideRanges(hits: Mark[], issues?: Pick<Hit, "start" | "end">[]) {
   if (!issues?.length) return hits;
   return hits.filter((hit) => {
     let lo = 0, hi = issues.length;
@@ -100,8 +102,16 @@ function outsideIssues(hits: Mark[], issues?: Issue[]) {
   });
 }
 
+const isExplicitField = (hit: Hit) => hit.priority === explicitFieldPriority;
 function joinHits(hits: Mark[]): Mark[] {
   const result: Mark[] = [];
+  // Two adjacent numeric cells in an asset register may look like a single
+  // coordinate pair. Never let a generic match join different typed fields.
+  if (hits.some(isExplicitField)) {
+    const fields = hits.filter(isExplicitField).sort((a, b) => a.start - b.start);
+    hits = [...fields, ...hits.filter((h) => h.rule !== undefined),
+      ...outsideRanges(hits.filter((h) => !isExplicitField(h) && h.rule === undefined), fields)];
+  }
   for (const item of hits.sort((a, b) => a.start - b.start || b.end - a.end || priority(b) - priority(a))) {
     if (item.start >= item.end) continue;
     const last = result.at(-1);
@@ -116,11 +126,11 @@ function joinHits(hits: Mark[]): Mark[] {
   return result;
 }
 
-const labels: Record<Exclude<AnonKind, "person" | "coordinates">, string> = {
+const labels: Record<Exclude<AnonKind, "person" | "coordinates" | "money">, string> = {
   unit: "ПІДР-ТЕСТ", place: "Тестоград", crew: "ЕКІПАЖ-ТЕСТ", position: "ПОЗИЦІЯ-ТЕСТ",
-  aircraftType: "ТИП-БПЛА-ТЕСТ", supply: "ЗАСІБ-ТЕСТ",
+  aircraftType: "ТИП-БПЛА-ТЕСТ", ammunition: "БК-ТЕСТ", supply: "ЗАСІБ-ТЕСТ",
   call: "НАЗВА-ТЕСТ", aircraft: "БПЛА-ТЕСТ", order: "ТЕСТ", serial: "SN-TEST", arm: "АРМ-ТЕСТ",
-  contact: "КОНТАКТ-ТЕСТ", other: "ТЕКСТ",
+  contact: "КОНТАКТ-ТЕСТ", other: "ТЕКСТ", nomenclature: "КОД-ТЕСТ",
 };
 
 function personName(id: string, form: Hit["form"]) {
@@ -168,12 +178,15 @@ class Pseudonyms {
     return key + "|" + (selected || keyOf(value));
   }
   replace(value: string, hit: Hit) {
+    if (hit.kind === "money") return zeroMoney(value);
     if (hit.kind === "coordinates") return maskCoordinates(value);
     if (hit.kind === "person") {
       if (hit.form === "given" || hit.form === "patronymic") return personName("", hit.form);
       return personName(this.number("person", this.identity(value, hit)), hit.form);
     }
-    const id = this.number(hit.kind, hit.key ?? keyOf(value));
+    const key = hit.kind === "ammunition" ? bkKey(value)
+      : hit.kind === "serial" ? keyOf(value.normalize("NFKC")).replace(/\s/gu, "").replace(/[‒−]/gu, "-") : keyOf(value);
+    const id = this.number(hit.kind, hit.key ?? key);
     if (hit.kind === "unit" && value.length > 22) return "Навчальний підрозділ ТЕСТ-" + id;
     return labels[hit.kind] + "-" + id;
   }
@@ -215,6 +228,7 @@ const important = ["crew", "person", "place", "position", "unit", "aircraft", "c
 export function anonymize(files: SourceFile[], rules: Rule[], progress?: (done: number) => void): AnonResult {
   const dictionary = new Dictionary();
   const aliases = new Pseudonyms();
+  const ammunition: AmmunitionIndex = new Map();
   const rulesMatched = rules.map(() => 0);
   const manual = manualMatches(rules);
   const cache = new Map<string, Mark[]>();
@@ -222,7 +236,8 @@ export function anonymize(files: SourceFile[], rules: Rule[], progress?: (done: 
     const sheets = file.sheets.map((sheet, sheetIndex) => {
       const meta = file.source?.format === "xlsx" && sheetIndex === file.sheets.length - 1;
       let columns = columnMatcher();
-      const sections = sectionMatcher(file.kind);
+      const assets = assetMatcher(ammunition);
+      const sections = sectionMatcher(file.kind, ammunition);
       const flights = flightMatcher();
       return sheet.map((row): Line => {
         const cells = row.map(natural);
@@ -235,11 +250,11 @@ export function anonymize(files: SourceFile[], rules: Rule[], progress?: (done: 
         if (paragraph) columns = columnMatcher();
         const labels = paragraph || meta ? [] : columns(cells, offsets);
         const report = meta ? undefined : sections(text);
-        if (!meta) labels.push(...flights(text));
+        if (!meta) labels.push(...flights(text), ...assets(cells, paragraph));
         const cacheable = !labels.length && !report?.issues.length;
         let direct = cacheable ? cache.get(text) : undefined;
         if (!direct) {
-          direct = outsideIssues(analyse(text, labels), report?.issues);
+          direct = outsideRanges(analyse(text, labels), report?.issues);
           if (cacheable && cache.size < 40_000) cache.set(text, direct);
           for (const hit of direct) {
             const value = text.slice(hit.start, hit.end);
@@ -279,13 +294,14 @@ export function anonymize(files: SourceFile[], rules: Rule[], progress?: (done: 
     const clean = sheets.map((sheet, s) => sheet.map(({ text, direct, report }, r) => {
       const expenses = report?.regions.flatMap((area) => area.index.lookup(text, area)) ?? [];
       const found = standardHeading(text) ? manual(text) : [...direct, ...expenses, ...dictionary.lookup(text), ...manual(text)];
-      const hits = joinHits([...outsideIssues(found, report?.issues), ...(report?.issues ?? [])]);
+      const hits = joinHits([...outsideRanges(found, report?.issues), ...(report?.issues ?? [])]);
       const row = original.sheets[s][r];
       if (!hits.length) return row;
       const result = row.slice();
       const firstInRow = edits.length;
       let col = 0, base = 0, normalized = natural(row[0] ?? "");
-      for (const hit of hits) {
+      for (const mark of hits) {
+        const hit: Mark = mark.kind === "order" && mark.rule === undefined ? orderSpan(text, mark) : mark;
         const first = edits.length;
         let firstPiece = true;
         for (const part of text.slice(hit.start, hit.end).matchAll(/[^\n\t]+/gu)) {

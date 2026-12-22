@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { findCodes, maskCoordinates } from "./anonCodes";
+import { anonymize } from "./anonEngine";
+import type { SourceFile } from "./anonTypes";
 import { BR_FORM_DEFAULTS } from "./brFormModel";
 import journalHeadings from "./journalHeadings.json";
 import pbdTemplate from "./pbdTemplate.json";
@@ -48,6 +50,53 @@ describe("coordinate redaction", () => {
 });
 
 describe("identifier redaction", () => {
+  it("recognizes standalone registration stamps, preserving copy numbers, dates and labels", () => {
+    expect(hits("Прим. № 1 ДСК №77 від 18.12.2026. АКТ ПУСКІВ № 36. До акта пуску №37.")).toEqual([
+      ["order", "77"], ["order", "36"], ["order", "37"],
+    ]);
+    expect(hits("Вих. № 01 – 173/ ДСК від 19.12.2026 на № 07/2дск. Підстава — 011-дск.")).toEqual([
+      ["order", "01 – 173/ ДСК"], ["order", "07/2дск"], ["order", "011-дск"],
+    ]);
+    expect(hits("ДСК 01.01.2026 № 37. ДСК/94. № НБ 314 / ДСК. № 932 (дск).")).toEqual([
+      ["order", "37"], ["order", "94"], ["order", "НБ 314 / ДСК"], ["order", "932 (дск)"],
+    ]);
+    expect(hits("Примірник № 1 ДСК. Дата – 11.11.2026 ДСК. ДСК 2 РУБАК. Форма №5.18/КЦ.")).toEqual([]);
+  });
+
+  it.each([false, true])("links the act's reference to the actual report across a batch, reversed=%s", (reverse) => {
+    const file = (kind: "word" | "pbd", ...lines: string[]): SourceFile =>
+      ({ kind, name: "Тест.docx", warnings: [], sheets: [lines.map((line) => [line])] });
+    const act = file("word", "АКТ ПУСКІВ № 701/ДСК",
+      "Підстава — підсумкове бойове донесення № 952/ДСК від 22.12.2026",
+      "Вих. № 70\u200b1‑дск, на № 952 д.с.к. від 22.12.2026", "ДСК № 953");
+    const first = file("pbd", "ПІДСУМКОВЕ БОЙОВЕ ДОНЕСЕННЯ №953");
+    const second = file("pbd", "ПІДСУМКОВЕ БОЙОВЕ ДОНЕСЕННЯ №952");
+    const files = reverse ? [second, first, act] : [act, first, second];
+    const masked = anonymize(files, []).files;
+    const result = masked[files.indexOf(act)];
+    const [own, report, repeated, other] = result.sheets[0].flat();
+    const alias = (s: string) => s.match(/ТЕСТ-\d+/u)?.[0];
+    const reference = alias(masked[files.indexOf(second)].sheets[0][0][0]);
+    expect(alias(own)).toBeDefined();
+    expect(reference).toBeDefined();
+    expect(new Set([alias(own), reference, alias(other)]).size).toBe(3);
+    expect(alias(other)).toBe(alias(masked[files.indexOf(first)].sheets[0][0][0]));
+    expect(own).toBe("АКТ ПУСКІВ № " + alias(own) + "/ДСК");
+    expect(report).toBe("Підстава — підсумкове бойове донесення № " + reference + "/ДСК від 22.12.2026");
+    expect(repeated).toBe("Вих. № " + alias(own) + "‑дск, на № " + reference + " д.с.к. від 22.12.2026");
+    expect(result.edits.map(({ r, start, end }) => act.sheets[0][r][0].slice(start, end)))
+      .toEqual(["701", "952", "70\u200b1", "952", "953"]);
+  });
+
+  it("keeps neighbouring five-digit entries in separate ДСК and ПБД fields", () => {
+    const rows = [["№ ДСК", "№ ПБД", "Дата"], ["12345", "67890", "12.12.2026"],
+      ["№ 12345/ДСК", "№67890-дск", "13.12.2026"]];
+    const [header, first, second] = anonymize([{ kind: "table", name: "test.xlsx", sheets: [rows], warnings: [] }], []).files[0].sheets[0];
+    expect(header).toEqual(rows[0]);
+    expect(first).toEqual(["ТЕСТ-001", "ТЕСТ-002", "12.12.2026"]);
+    expect(second).toEqual(["№ ТЕСТ-001/ДСК", "№ТЕСТ-002-дск", "13.12.2026"]);
+  });
+
   it("keeps official labels outside each hit, including alphanumeric IDs and imprint fields", () => {
     expect(hits("ПБД №112/24-ДСК від 08.12.2026 р., БР №АБ-245/2.1, № 244 / 12 - дск")).toEqual([
       ["order", "112/24-ДСК"], ["order", "АБ-245/2.1"], ["order", "244 / 12 - дск"],

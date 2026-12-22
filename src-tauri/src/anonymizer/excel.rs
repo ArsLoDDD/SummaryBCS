@@ -5,6 +5,7 @@ use std::ops::Range;
 mod cells;
 mod copy;
 mod metadata;
+mod prices;
 pub(super) fn read(bytes: &[u8]) -> Result<Content, String> {
     copy::read(bytes)
 }
@@ -526,6 +527,36 @@ mod tests {
     }
 
     #[test]
+    fn zeroed_prices_remain_numeric_and_keep_format_and_formula() {
+        let xml = r#"<worksheet><sheetData><row>
+            <c r="A1" s="5" t="n"><v>746.39</v></c>
+            <c r="B1" s="6"><v>255</v></c>
+            <c r="C1" s="7"><f>A1+B1</f><v>1001.39</v></c>
+            </row></sheetData></worksheet>"#;
+        let original = [vec![vec!["746.39".into(), "255".into()]]];
+        let reviewed = [vec![vec!["0.00".into(), "0".into()]]];
+        let mut edits = Edits::new();
+        for (i, end, text) in [(0, 6, "0.00"), (1, 3, "0")] {
+            edits.insert(
+                (0, 0, i),
+                vec![Span {
+                    start: 0,
+                    end,
+                    text: text.into(),
+                }],
+            );
+        }
+        let mut cells = cells::Apply::new(&original, &reviewed, &edits, 0);
+        let output = cells.sheet(0, xml).unwrap();
+        assert_eq!(
+            output,
+            xml.replace("746.39", "0.00")
+                .replace("255", "0")
+                .replace("<v>1001.39</v>", "")
+        );
+    }
+
+    #[test]
     fn copy_reviews_hidden_values_preserves_styles_and_splits_shared_strings() {
         let source = fixture();
         let original = read(&source).unwrap().sheets;
@@ -739,7 +770,7 @@ mod tests {
             <c><f>SUM(A1:A4)</f></c></row></sheetData></worksheet>"#;
         let tabs = vec![];
         let mut review = metadata::Review::new(&tabs, None, &[]).unwrap();
-        let xml = review.clean(xml, &[]).unwrap();
+        let xml = review.clean(xml, &[], None).unwrap();
         assert!(!xml.contains("PRIVATE"));
         assert!(xml.contains("SUM(A1:A4)"));
         assert!(review.removed);

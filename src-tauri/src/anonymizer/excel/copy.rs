@@ -122,7 +122,12 @@ pub(super) fn read(bytes: &[u8]) -> Result<Content, String> {
             continue;
         }
         let xml = part(&mut archive.zip, name)?;
-        meta.clean(&xml, &archive.files)?;
+        let sheet = archive
+            .tabs
+            .iter()
+            .position(|(p, _)| p == name)
+            .map(|i| &sheets[i]);
+        meta.clean(&xml, &archive.files, sheet)?;
     }
     let mut warnings = vec![
         "Перевірте також приховані рядки, стовпці й аркуші та останню вкладку з назвами й додатковим текстом. Історія правок, коментарі та властивості книги не копіюються.".to_owned(),
@@ -132,6 +137,9 @@ pub(super) fn read(bytes: &[u8]) -> Result<Content, String> {
     }
     if formulas {
         warnings.push("Збережені результати формул вилучено. Після відкриття копії в Excel перевірте перераховані значення.".into());
+    }
+    if meta.masked_prices {
+        warnings.push("У стовпцях вартості й суми формули з явно вписаними числами замінено на нуль. Перевірте підсумки після відкриття копії в Excel.".into());
     }
     if archive.removed || meta.removed {
         warnings.push("Зовнішні посилання, небезпечні формули, примітки й вкладення не переносяться. Звірте відповідні місця в копії.".into());
@@ -178,8 +186,13 @@ pub(super) fn render_copy(
             writer.write_all(&bytes).map_err(|_| WRITE)?;
             continue;
         }
-        let xml = meta.clean(&part(&mut archive.zip, name)?, &archive.files)?;
-        let xml = if let Some(index) = archive.tabs.iter().position(|(p, _)| p == name) {
+        let sheet = archive.tabs.iter().position(|(p, _)| p == name);
+        let xml = meta.clean(
+            &part(&mut archive.zip, name)?,
+            &archive.files,
+            sheet.map(|i| &original[i]),
+        )?;
+        let xml = if let Some(index) = sheet {
             cells.sheet(index, &xml)?
         } else if name == SHARED {
             cells.shared(&xml)?

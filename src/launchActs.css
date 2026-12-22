@@ -1,0 +1,40 @@
+.la-shell > fieldset { min-width: 0; min-height: 0; border: 0; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; }
+.la-content { flex: 1; min-height: 0; overflow: auto; padding: 14px 8px 24px; }
+.la-content > .ps-empty { margin-top: 0; min-height: min(500px,100%); }
+.la-drag .la-content { background: #ecf4ff; outline: 2px dashed var(--ps-blue); outline-offset: -4px; }
+.la-shell .ps-tabs { padding: 0; border: 0; min-height: 32px; }
+.la-shell .ps-tabs button { padding-inline: 12px; }
+.la-shell .ps-toolbar { gap: 8px; }
+.la-stack { display: grid; gap: 12px; align-content: start; grid-template-columns: minmax(0,1fr); min-width: 0; overflow-wrap: anywhere; }
+.la-card { padding: 16px; border-radius: 8px; border: 1px solid var(--ps-line); background: #fff; }
+.la-flex { flex-wrap: wrap; gap: 12px; }
+.la-flex select { color: #224f9f; border: 1px solid #c8d2e0; border-radius: 6px; background: #fff; padding: 6px 10px; font: inherit; }
+.la-inventory { display: grid; gap: 14px; grid-template-columns: minmax(300px, 31%) minmax(0,1fr); align-items: start; }
+.la-fields label { display: grid; gap: 5px; color: #344762; font-weight: 600; min-width: 0; font-size: 13px; }
+.la-fields input:not([type=checkbox]), .la-fields textarea {
+  font: inherit; font-size: 14px; font-weight: 400; line-height: 1.5; color: #16263c; min-width: 0;
+  padding: 8px 10px; background: #fff; border: 1px solid #c8d2e0; border-radius: 6px; width: 100%; box-sizing: border-box;
+}
+.la-fields textarea { resize: vertical; }
+.la-fields input.la-search { max-width: min(240px, 48%); }
+.la-fields label.la-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.la-fields .la-check strong { font-size: 15px; }
+.la-fields input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--ps-blue); }
+.la-fields summary { font-weight: 600; cursor: pointer; font-size: 13px; }
+.la-fields details[open] summary { margin-bottom: 6px; }
+.la-fields .ps-link:disabled { opacity: .5; cursor: default; }
+.la-fields .ps-warning .la-check { color: inherit; }
+.la-shell h3 { font-size: 15px; }
+.la-shell .ps-empty h3 { font-size: 20px; }
+.la-alert, .la-note { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-radius: 6px; padding: 9px 12px; font-size: 13px; }
+.la-alert { background: #fff1f0; color: #a03129; }
+.la-note { background: #edf8f2; color: #216244; }
+.la-table { min-width: 0; overflow-x: auto; }
+.la-table table { width: 100%; border-collapse: collapse; font-size: 13px; color: #182944; }
+.la-table th, .la-table td { padding: 9px 10px; text-align: left; vertical-align: middle; line-height: 1.45; border: 0; border-bottom: 1px solid #e4eaf1; }
+.la-table th { background: #f4f7fb; font-size: 12px; color: #576981; }
+.la-table td:not(:last-child) { min-width: 75px; max-width: 300px; }
+.la-table td:last-child .ps-row { justify-content: end; }
+.la-table td.la-red { color: #af352b; }
+.la-table td.la-ok { color: #216244; }
+@media (max-width: 820px) { .la-inventory { grid-template-columns: minmax(0,1fr); } .la-shell .ps-toolbar { padding: 8px; } }

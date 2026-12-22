@@ -13,6 +13,7 @@ mod flight_plan;
 mod generator;
 mod journal;
 mod journal_archive;
+mod launch_act;
 mod manual_document;
 mod manual_text_cells;
 mod native_work;
@@ -120,6 +121,16 @@ async fn journal_save_as(sheet: journal::JournalSheet, output_path: String) -> R
 #[tauri::command]
 async fn pbd_summary_import(path: String) -> Result<pbd_summary_import::ImportedDocx, String> {
     FILES.run(move || pbd_summary_import::read(path)).await
+}
+
+#[tauri::command]
+async fn export_launch_act(
+    path: String,
+    document: launch_act::LaunchActDocument,
+) -> Result<(), String> {
+    FILES
+        .run(move || launch_act::export_launch_act(path, document))
+        .await
 }
 
 #[tauri::command]
@@ -454,6 +465,7 @@ pub fn run() {
             editor_archive_write,
             journal_save_as,
             pbd_summary_import,
+            export_launch_act,
             pbd_summary_render,
             pbd_summary_export,
             pbd_render_document,

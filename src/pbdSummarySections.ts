@@ -1,5 +1,8 @@
 import { displayCrewDate, validCrewDate } from "./crewRegister";
 import { shiftReportDate } from "./documentDate";
+import { isPbdStripCaption, normalizePbdPosition, stripCaption, stripTitle, type StripCaption } from "./pbdStripCaptions";
+import { activityCaption, companyActivity, dailyRange, type BattalionActivity } from "./pbdCompanyActivity";
+export { activityResultStart } from "./pbdCompanyActivity";
 
 /** Presentation rules for the report. Only headings written in the sources
  * partition the text. Never assign an unlabelled paragraph to a guessed group. */
@@ -34,7 +37,8 @@ export function sharedText(blocks: string[], section = "") {
   return detailed.length ? together(detailed) : values[0] ?? "";
 }
 
-export interface MergedSection { text: string; warning?: string }
+export interface DateMismatch { unit: string; line: string; lineNumber: number; message: string }
+export interface MergedSection { text: string; warning?: string; details?: DateMismatch[] }
 
 const compositionCaptions = [
   "Склад та бойовий порядок:", "Укомплектованість",
@@ -174,23 +178,6 @@ export function equipmentNotes(values: string[]) {
 }
 
 interface Caption { title: string; child?: string }
-function stripCaption(line: string): Caption | undefined {
-  const text = compact(line);
-  if (text.length > 600) return;
-  // Match only stand-alone captions. Text that merely contains the same
-  // wording in a sentence must not move any following paragraphs.
-  const bro = /^[УВ] межах БРО (.+?) смуги оборони (.+?)\s*:$/iu.exec(text);
-  if (bro) return { title: "У межах смуги оборони " + bro[2] + ":", child: "БРО " + bro[1] + ":" };
-  const regular = /^(?:[УВ] межах смуги(?: оборони)? |[Сс]муга(?: оборони)?\s*(?:[:–—-]\s*| ))(.+?)\s*:$/iu.exec(text)
-    ?? /^Смуга(?: оборони)?\s*[:–—-]\s*(.+)$/iu.exec(text)
-    ?? /^Смуга(?: оборони)? (№?\s*\d+|[«“"][^»”"]+[»”"]|\p{L})$/iu.exec(text);
-  if (regular) {
-    const nested = /^(.+?)\s*\((БРО .+?)\)$/iu.exec(regular[1]);
-    return { title: "У межах смуги оборони " + (nested?.[1] ?? regular[1]) + ":", child: nested ? nested[2] + ":" : undefined };
-  }
-  if (/^[УВ] межах БРО .+:$/iu.test(text)) return { title: text };
-}
-
 const dutyHeading = /^На КСП .+ залучен[іо]\s*[:.]$/iu;
 const dutySubheadings = [
   /^(?:Позмінне )?управління боєм здійснюють(?: [ву] період з .+ [ву] складі)?\s*[:.]$/iu,
@@ -199,18 +186,14 @@ const dutySubheadings = [
 ];
 const dutyCaption = (line: string) => dutyHeading.test(line) || dutySubheadings.some((pattern) => pattern.test(line));
 const eventsCaption = /^([ВУ]\s+період\s+з\s+.+?\s+було\s+проведено\s*:)\s*(.*)$/iu;
-const childCaption = /^БРО .+:$/iu;
-const activityCaption = /^Вогневе ураження по противнику та виконання спланованих завдань [^:]+:$/iu;
 export function isSharedCaption(text: string) {
   const line = compact(text);
-  return !!stripCaption(line) || childCaption.test(line) || dutyCaption(line)
+  return isPbdStripCaption(line) || dutyCaption(line)
     || activityCaption.test(line) || eventsCaption.exec(line)?.[2] === "";
 }
 
 const periodLine = /^(Розвідка противника та виконання спланованих завдань) .+? (за період з 18:01 год \d{2}\.\d{2}\.\d{4} по 18:00 год \d{2}\.\d{2}\.\d{4})\s*(.*)$/iu;
 const negativeLine = /^Штурмові дії .+ по противнику не проводились\.$/iu;
-const day = String.raw`(?:год\.? )?(\d{2}\. ?\d{2}\. ?\d{4})(?: року)?`;
-const dailyRange = new RegExp("період з 18 ?: ?0[01] " + day + " по 18 ?: ?00 " + day, "iu");
 
 // Split out only a verified source label after the dates. Leave the
 // remainder of the caption (including any parent unit) intact.
@@ -254,8 +237,7 @@ function combinePeriod(matches: RegExpExecArray[], complete: boolean, start: str
 }
 
 interface TextGroup { title: string; paragraphs: string[] }
-function group(groups: Map<string, TextGroup>, title: string) {
-  const id = key(title);
+function group(groups: Map<string, TextGroup>, title: string, id = key(title)) {
   let entry = groups.get(id);
   if (!entry) {
     entry = { title, paragraphs: [] };
@@ -294,20 +276,50 @@ function renderGroups(groups: SectionGroups) {
   return together(result);
 }
 
-interface BattalionActivity { units?: string[]; battalion?: string; intro?: string; duty?: string }
-export function mergeByCaption(values: string[], date: string, options: BattalionActivity = {}): MergedSection {
-  const strips: SectionGroups = new Map();
+// Preserve the visible order of strip/BRO combinations from the first report.
+// A repeated BRO name in a different strip intentionally has a different key.
+function stripGroup(groups: Map<string, TextGroup>, caption: StripCaption) {
+  const id = JSON.stringify([key(caption.strip), key(caption.unit)]);
+  return group(groups, caption.title, id);
+}
+
+const periodStart = (date: string) => validCrewDate(date) && date !== "2000-01-01"
+  ? displayCrewDate(shiftReportDate(date, -1)) : "";
+
+export function dateMismatches(text: string, date: string, unit: string, counts?: Map<string, number>): DateMismatch[] {
+  const start = periodStart(date);
+  if (!start) return [];
+  const end = displayCrewDate(date);
+  const details: DateMismatch[] = [];
+  for (const [i, line] of text.split(/\r\n?|\n/u).entries()) {
+    const range = dailyRange.exec(compact(line));
+    if (!range) continue;
+    const from = range[1].replaceAll(" ", "");
+    const to = range[2].replaceAll(" ", "");
+    if (from === start && to === end) continue;
+    const actual = from + "–" + to;
+    const record = [unit, actual].filter(Boolean).join(" ");
+    counts?.set(record, (counts.get(record) ?? 0) + 1);
+    details.push({ unit, line, lineNumber: i + 1, message: "Вказано " + actual + ". Звітний період " + start + "–" + end + "." });
+  }
+  return details;
+}
+
+export function mergeByCaption(values: string[], date: string, options: BattalionActivity & { sourceLines?: string[] } = {}): MergedSection {
+  const strips = new Map<string, TextGroup>();
+  const expanded = new Set<string>();
   const duties: SectionGroups = new Map();
   const events: SectionGroups = new Map();
   const leads: string[] = [];
   const unlabelled: string[] = [];
   const periods: RegExpExecArray[] = [];
   const mismatches = new Map<string, number>();
-  const start = validCrewDate(date) && date !== "2000-01-01" ? displayCrewDate(shiftReportDate(date, -1)) : "";
+  const details: DateMismatch[] = [];
+  const start = periodStart(date);
   const end = start && displayCrewDate(date);
   // In mixed reports the two opening statements describe different kinds
   // of activity. Preserve both with their original unit and reporting times.
-  const separateLeads = values.some((value) => /^[ \t]*Вогневе\s+ураження\s+по\s+противнику\s+та\s+виконання\s+спланованих\s+завдань\s/imu.test(value));
+  const separateLeads = !!options.units?.length || values.some((value) => /^[ \t]*Вогневе\s+ураження\s+по\s+противнику\s+та\s+виконання\s+спланованих\s+завдань\s/imu.test(value));
   let complete = true;
   let allNegative = values.length > 0 && !separateLeads;
   for (const [index, value] of values.entries()) {
@@ -315,41 +327,33 @@ export function mergeByCaption(values: string[], date: string, options: Battalio
     const before: string[] = [];
     const afterPeriod: string[] = [];
     let dutyTitle = "";
-    let stripTitle = "";
+    let currentStrip = "";
     let current = before;
     let periodCount = 0;
     let hadNegative = false;
-    for (const line of value.split("\n")) {
+    const errors = dateMismatches(options.sourceLines?.[index] ?? value, date, unit ?? "", mismatches);
+    for (const error of errors) details.push(error);
+    for (const line of normalizePbdPosition(value).split(/\r\n?|\n/u)) {
       const text = compact(line);
-      const range = dailyRange.exec(text);
-      if (range && start) {
-        const from = range[1].replaceAll(" ", "");
-        const to = range[2].replaceAll(" ", "");
-        if (from !== start || to !== end) {
-          const record = [unit, from + "–" + to].filter(Boolean).join(" ");
-          mismatches.set(record, (mismatches.get(record) ?? 0) + 1);
-        }
-      }
       const period = !separateLeads && (current === before || current === afterPeriod) && periodLine.exec(text);
-      const caption = stripCaption(text);
+      const caption = stripCaption(text, currentStrip);
       const event = eventsCaption.exec(text);
       if (period) {
-        stripTitle = "";
+        currentStrip = "";
         periods.push(period);
         periodCount++;
         current = afterPeriod;
       } else if (caption) {
-        stripTitle = caption.title;
-        current = subgroup(strips, stripTitle, caption.child);
-      } else if (stripTitle && childCaption.test(text)) {
-        current = subgroup(strips, stripTitle, text);
+        if (!caption.legacy) currentStrip = caption.unit ? "" : caption.strip;
+        if (caption.unit && caption.strip) expanded.add(key(stripTitle(caption.strip).title));
+        current = stripGroup(strips, caption);
       } else if (event) {
-        stripTitle = "";
+        currentStrip = "";
         const entry = eventGroup(compact(event[1]), unit, options.battalion);
         current = subgroup(events, entry.title, entry.child);
         if (event[2]) current.push(event[2]);
       } else if (dutyCaption(text)) {
-        stripTitle = "";
+        currentStrip = "";
         const parent = dutyHeading.test(text);
         const title = text.replace(/\s*[:.]$/u, ":");
         if (parent) dutyTitle = title;
@@ -364,18 +368,23 @@ export function mergeByCaption(values: string[], date: string, options: Battalio
     leads.push(body(before));
     if (afterPeriod.some((s) => s.trim())) unlabelled.push(body(afterPeriod));
   }
+  const opening = options.units?.length ? companyActivity(leads, options, start, end) : undefined;
   const period = combinePeriod(periods, complete, start, end);
   const intro = allNegative ? leads.map((s) => s.split("\n").map((line) =>
     negativeLine.test(compact(line)) ? "Штурмові дії по противнику не проводились." : line).join("\n")) : leads;
   const result = [
-    options.intro?.trim() ?? "", sharedText(intro), period.text, sharedText(unlabelled),
-    renderGroups(strips), options.duty?.trim() ?? "", renderGroups(duties), renderGroups(events),
+    opening?.text ?? together([options.intro?.trim() ?? "", sharedText(intro)]), period.text, sharedText(unlabelled),
+    ...Array.from(strips.values(), (entry) => {
+      const content = body(entry.paragraphs);
+      return !content.trim() && expanded.has(key(entry.title)) ? "" : together([entry.title, content]);
+    }),
+    options.duty?.trim() ?? "", renderGroups(duties), renderGroups(events),
   ];
   const issues = Array.from(mismatches, ([record, count]) => count > 1 ? record + " (×" + count + ")" : record);
   const warning = [
-    period.warning,
+    opening?.warning, period.warning,
     issues.length ? "Звірте дати в пункті 3.3. Інший звітний період у " + issues.join(", ") + "." : "",
     unlabelled.length && strips.size ? "Записи без заголовка смуги залишено перед смугами. Перевірте їх розташування." : "",
   ].filter(Boolean).join(" ");
-  return { text: together(result), warning };
+  return { text: together(result), warning, ...(details.length && { details }) };
 }

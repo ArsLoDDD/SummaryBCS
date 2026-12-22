@@ -51,7 +51,11 @@ impl CopyTitle {
             .collect();
         let has = |word: &str| words.contains(&word);
         let combined = has("ЗВЕДЕНИЙ") || has("ЗВЕДЕНЕ") || has("ЗВЕДЕНА") || has("ЗВЕДЕННЯ");
-        let label = if has("ПБД") || (has("ПІДСУМКОВЕ") && has("ДОНЕСЕННЯ")) {
+        let label = if kind == Kind::Act
+            || has("АКТ") && (has("ПУСКУ") || has("ПУСКІВ") || has("ЗАПУСКУ") || has("ЗАПУСКІВ"))
+        {
+            "Акт_пусків"
+        } else if has("ПБД") || (has("ПІДСУМКОВЕ") && has("ДОНЕСЕННЯ")) {
             if combined {
                 "Зведене_ПБД"
             } else {
@@ -81,6 +85,7 @@ impl CopyTitle {
         } else {
             match kind {
                 Kind::Table => "Таблиця",
+                Kind::Act => "Акт_пусків",
                 Kind::Br => "БР",
                 Kind::Pbd => "ПБД",
                 Kind::Journal => "ЖБД",
@@ -110,6 +115,10 @@ mod tests {
     #[test]
     fn recognizes_report_names_and_dates_without_carrying_private_values() {
         for (source, expected) in [
+            (
+                "Акт пуску ПБД № 123-ДСК 22.12.2026.docx",
+                "Акт_пусків_ТЕСТ_001_22.12.2026",
+            ),
             (
                 "ПБД_НЕВІДОМИЙ-А0000_19.12.2026.doc",
                 "ПБД_ТЕСТ_001_19.12.2026",

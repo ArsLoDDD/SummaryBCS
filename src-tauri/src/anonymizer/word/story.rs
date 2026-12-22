@@ -245,6 +245,8 @@ pub(super) fn parse(
     let mut changes = Changes::new();
     let mut row: Option<Row> = None;
     let mut cell: Option<Vec<Cell>> = None;
+    let mut cell_width = 1;
+    let mut cells_left = super::super::LIMIT_CELLS.saturating_sub(rows.iter().map(Vec::len).sum());
     let mut paragraph: Option<Cell> = None;
     let mut numbering = None;
     let mut run = Cell::new();
@@ -332,6 +334,22 @@ pub(super) fn parse(
                     }
                     "tc" if row.is_some() && cell.is_none() => {
                         cell = Some(Vec::new());
+                        cell_width = 1;
+                    }
+                    "gridSpan" if cell.is_some() => {
+                        // Merged header cells must occupy the same logical
+                        // columns as the rows below when matching labels.
+                        cell_width = attribute(&tag, "val")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .filter(|n| (1..=1024).contains(n))
+                            .ok_or(INVALID)?;
+                    }
+                    "gridBefore" if row.as_ref().is_some_and(Vec::is_empty) => {
+                        let count = attribute(&tag, "val")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .filter(|&n| n <= 1024)
+                            .ok_or(INVALID)?;
+                        row.as_mut().ok_or(INVALID)?.resize_with(count, Cell::new);
                     }
                     "p" if body && paragraph.is_none() && (!table || cell.is_some()) => {
                         paragraph = Some(Vec::new());
@@ -437,7 +455,7 @@ pub(super) fn parse(
                 "tc" => {
                     let lines = cell.take().ok_or(INVALID)?;
                     let cells = row.as_mut().ok_or(INVALID)?;
-                    if cells.len() >= 63 {
+                    if cells.len() + cell_width > 1024 {
                         return Err(LIMIT.into());
                     }
                     let mut contents = Cell::new();
@@ -452,12 +470,14 @@ pub(super) fn parse(
                         contents.append(&mut line);
                     }
                     cells.push(contents);
+                    cells.resize_with(cells.len() + cell_width - 1, Cell::new);
                 }
                 "tr" => {
                     let cells = row.take().ok_or(INVALID)?;
                     if hidden_row {
                         discard(cells.into_iter().flatten(), &mut changes);
                     } else if !cells.is_empty() {
+                        cells_left = cells_left.checked_sub(cells.len()).ok_or(LIMIT)?;
                         add_row(cells, rows, review, &mut changes)?;
                     }
                 }
@@ -479,6 +499,52 @@ pub(super) fn parse(
 mod tests {
     use super::super::super::edits::{verify, Change};
     use super::*;
+
+    #[test]
+    fn merged_property_table_uses_logical_columns_and_keeps_layout() {
+        let table = r#"<w:tbl>
+            <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>
+            <w:p><w:r><w:t>Назва військового майна</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>Сума</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>
+            <w:tc><w:p><w:r><w:t>12</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>987,34</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>"#;
+        let xml = format!("{START}{table}{END}");
+        let mut rows = Vec::new();
+        parse(&xml, &HashSet::new(), &mut rows, None, &mut false).unwrap();
+        assert_eq!(rows[0], ["Назва військового майна", "", "Сума"]);
+        assert_eq!(rows[1], ["", "12", "987,34"]);
+        let original = [rows];
+        let mut reviewed = original.clone();
+        reviewed[0][1][2] = "0,00".into();
+        let edits = verify(
+            &original,
+            &reviewed,
+            &[Change {
+                s: 0,
+                r: 1,
+                c: 2,
+                start: 0,
+                end: 6,
+                text: "0,00".into(),
+            }],
+            false,
+        )
+        .unwrap();
+        let copy = parse(
+            &xml,
+            &HashSet::new(),
+            &mut Vec::new(),
+            Some((&reviewed, &edits)),
+            &mut false,
+        )
+        .unwrap();
+        assert_eq!(
+            copy,
+            xml.replace("<w:t>987,34", r#"<w:t xml:space="preserve">0,00"#)
+        );
+    }
 
     #[test]
     fn issue_lists_round_trip_as_word_breaks_with_current_styles_and_heading_numbers() {

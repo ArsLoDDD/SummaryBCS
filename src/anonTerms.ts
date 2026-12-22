@@ -257,6 +257,9 @@ export function findTerms(input: string): Hit[] {
   };
   units(text, add);
   labels(text, add);
+  // A printed act allows a free-form unit instead of an official abbreviation.
+  const owner = /^Підрозділ\s+—\s+([^\n\t;]{1,160})$/iu.exec(text);
+  if (owner) add("unit", owner[0].length - owner[1].length, owner[1], 95);
   places(text, add);
   const ordered = [...result.values()].sort((a, b) => a.start - b.start || b.end - a.end);
   // Do not seed global aliases from a trailing fragment ("РУБАК" in "1 РУБАК").

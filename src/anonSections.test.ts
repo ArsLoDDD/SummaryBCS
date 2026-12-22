@@ -13,6 +13,51 @@ function copy(...paragraphs: string[]) {
 }
 
 describe("PBD expenses", () => {
+  it("masks complete БК names in the body and section 7 without absorbing mass, quantity, or nearby fields", () => {
+    const rows = ["08:30 (19.12.2026), Макет X: «Зразок 7» з камерою, s/n: ZA678901; б\\к: ХХ 3.5 «Варіант-А»: 1200г;",
+      "Б/К: «Альбом 42» : 0,8\u00a0кг; БК: Зразок-3.5-А.", "б\\к: хх 3,5\"Варіант-А\": 900 г.",
+      seven, "ХХ 3.5\"Варіант-А\" -2шт;", "1. «Альбом 42» — 1 шт.;", "Зразок-3.5-А — 1 шт.",
+      "«Зразок 7» — 1 шт.; «Макет X» — 1 шт.", "Папір — 3 шт.", "Всього — 9 шт."];
+    const out = anonymize([report("pbd", ...rows)], []).files[0];
+    expect(out.sheets[0].flat()).toEqual([
+      "08:30 (19.12.2026), ТИП-БПЛА-ТЕСТ-001: «БПЛА-ТЕСТ-001» з камерою, s/n: SN-TEST-001; б\\к: БК-ТЕСТ-001: 1200г;",
+      "Б/К: «БК-ТЕСТ-002» : 0,8\u00a0кг; БК: БК-ТЕСТ-003.", "б\\к: БК-ТЕСТ-001: 900 г.",
+      seven, "БК-ТЕСТ-001 -2шт;", "1. «БК-ТЕСТ-002» — 1 шт.;", "БК-ТЕСТ-003 — 1 шт.",
+      "«БПЛА-ТЕСТ-001» — 1 шт.; «ТИП-БПЛА-ТЕСТ-001» — 1 шт.", ...rows.slice(-2),
+    ]);
+    expect(out.counts.ammunition).toBe(7);
+    const first = out.edits.find((e) => e.text === "БК-ТЕСТ-001")!;
+    expect(rows[first.r].slice(first.start, first.end)).toBe("ХХ 3.5 «Варіант-А»");
+  });
+
+  it("keeps the same alias in unlabelled references without absorbing adjacent descriptions", () => {
+    expect(copy("Витрачено МКТ-7 — 3 шт.", "б/к: МКТ-7: 1200г.", seven,
+      "МКТ-7 — 5 шт.", "Всього — 5 шт.")).toEqual([
+      "Витрачено БК-ТЕСТ-001 — 3 шт.", "б/к: БК-ТЕСТ-001: 1200г.", seven,
+      "БК-ТЕСТ-001 — 5 шт.", "Всього — 5 шт."]);
+  });
+
+  it("keeps БК distinct through numbered lists, table rows, and reports supplied in reverse order", () => {
+    const summary = report("pbd", seven, "1.\tМакет-52 Т\t3", "9. Макет-53 Т — 1 шт.", "10. Макет-54 Т — 2 шт.");
+    const origin = report("pbd", "9) б/к: Макет-52 Т;", "10) б\\к: Макет-53 Т;", seven,
+      "Макет-52 Т — 4 шт.", "БК: Макет-53 Т — 1 шт.", "Макет-54 Т — 2 шт.", "ЧЧ-88-100-0.8Х\"Приклад\" — 4 шт.");
+    const output = anonymize([summary, origin], []).files.map((item) => item.sheets[0].flat());
+    expect(output).toEqual([
+      [seven, "1.\tБК-ТЕСТ-001\t3", "9. БК-ТЕСТ-002 — 1 шт.", "10. БК-ТЕСТ-003 — 2 шт."],
+      ["9) б/к: БК-ТЕСТ-001;", "10) б\\к: БК-ТЕСТ-002;", seven, "БК-ТЕСТ-001 — 4 шт.",
+        "БК: БК-ТЕСТ-002 — 1 шт.", "БК-ТЕСТ-003 — 2 шт.", "БК-ТЕСТ-004 — 4 шт."],
+    ]);
+  });
+
+  it("masks explicitly labelled БК without relying on an expense list and leaves empty or non-name answers alone", () => {
+    const rows = ["б\\к: Макет-12: 1200г.", "БК: Макет-12\tПримітка", "б/к: 1200г; БК: 0; БК: відсутні.",
+      "БК: не заповнено.", "БК: —; БК: 1 шт.", "Без змін."];
+    const batch = (["pbd", "br", "journal", "word", "table"] as const).map((kind) => report(kind, ...rows));
+    for (const out of anonymize(batch, []).files) {
+      expect(out.sheets[0].flat()).toEqual(["б\\к: БК-ТЕСТ-001: 1200г.", "БК: БК-ТЕСТ-001\tПримітка", ...rows.slice(2)]);
+    }
+  });
+
   it("uses the section 7 names in earlier details, preserving each amount, order and duplicate", () => {
     const rows = ["3.3. Хід виконання спланованих завдань.", "Опис «Плівка-39» — 5 шт.",
       "Опис «Плівка-39» — 7 шт.", "Запис про мкт‑57 і МКТ-57-1.", seven,

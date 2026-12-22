@@ -37,6 +37,7 @@ pub(crate) struct Content {
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Word,
+    Act,
     Pbd,
     Br,
     Journal,
@@ -218,7 +219,16 @@ fn load(path: &Path, expected: Option<&Source>) -> Result<(Input, Vec<u8>), Stri
             .collect::<Vec<_>>()
             .join(" ")
             .to_uppercase();
-        if title.contains("ПІДСУМКОВЕ БОЙОВЕ ДОНЕСЕННЯ") {
+        // An act cites its source report. The latter's title is not the
+        // title of this document, and "7." and "8." can be row numbers.
+        let report = title.find("ПІДСУМКОВЕ БОЙОВЕ ДОНЕСЕННЯ");
+        let before_report = &title[..report.unwrap_or(title.len())];
+        if ["АКТ ПУСКІВ", "АКТ ПУСКУ", "АКТ ЗАПУСКІВ", "АКТ ЗАПУСКУ"]
+            .iter()
+            .any(|name| before_report.contains(name))
+        {
+            Kind::Act
+        } else if report.is_some() {
             Kind::Pbd
         } else if title.contains("ЖУРНАЛ БОЙОВИХ ДІЙ")
             || title.contains("ЖУРНАЛ ВЕДЕННЯ БОЙОВИХ ДІЙ")
@@ -393,6 +403,20 @@ mod tests {
             files: vec![entry(&a, "ТЕСТЕНКО-001"), entry(&b, "00000 00000")],
         }
     }
+    #[test]
+    fn launch_act_and_report_do_not_confuse_each_others_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("22.12.2026.txt");
+        let act = "АКТ ПУСКІВ № 001/ДСК";
+        let report = "Підсумкове бойове донесення № 002/ДСК";
+        fs::write(&path, format!("{act}\nПідстава — {report}")).unwrap();
+        let input = read(&path).unwrap();
+        assert_eq!(input.kind, Kind::Act);
+        assert_eq!(input.copy_title.stem(1), "Акт_пусків_ТЕСТ_001_22.12.2026");
+        fs::write(&path, format!("{report}\nДодаток — {act}")).unwrap();
+        assert_eq!(read(&path).unwrap().kind, Kind::Pbd);
+    }
+
     #[test]
     fn binary_pbd_opens_passively_and_never_silently_loses_formatting() {
         let dir = tempfile::tempdir().unwrap();

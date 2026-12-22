@@ -221,7 +221,14 @@ impl<'a> Apply<'a> {
                             patch.replace(whole, &node.finish()?)?;
                         }
                     } else if before != after {
-                        if let Some((cell, opening, p)) = numeric.take() {
+                        if matches!(kind.as_str(), "" | "n")
+                            && matches!(after, "0" | "0.0" | "0.00")
+                        {
+                            // Masked money must remain numeric for currency
+                            // formats and totals that refer to this cell.
+                            let text = self.rich(&xml[whole.clone()], key)?;
+                            patch.replace(whole, &text)?;
+                        } else if let Some((cell, opening, p)) = numeric.take() {
                             // A replacement such as 00000 must retain every
                             // zero, even in a previously numeric cell.
                             patch.replace(cell, &opening)?;

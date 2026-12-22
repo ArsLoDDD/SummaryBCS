@@ -64,7 +64,8 @@ function nameFrom(text: string) {
 // locality, coordinates, a generic strip caption, or the preceding crew.
 function zone(text: string): Zone {
   const outside = /(?:^|[ (,])(?:поза|за межами|не [ув](?: межах)?) БРО(?=$|[ ,:).])/iu.test(text);
-  const inside = /(?:^БРО |(?:^|[ (,])(?<!не )[ув](?: межах)? БРО(?=$|[ ,:).]))/iu.test(text);
+  const inside = /^[ув] межах смуги оборони .+? \(БРО [^()]+\):$/iu.test(text)
+    || /(?:^БРО |(?:^|[ (,])(?<!не )[ув](?: межах)? БРО(?=$|[ ,:).]))/iu.test(text);
   if (outside !== inside) return inside;
 }
 
@@ -244,7 +245,9 @@ export function parsePayPbd(input: ImportedPbdText): PayPbdFile {
       continue;
     }
     event = undefined;
-    if (/^Розвідка противника та виконання спланованих завдань |^В період .+ було проведено:$/iu.test(line)) continue;
+    // The company totals at the start of 3.3 are not individual participation records.
+    if (/^(?:Розвідка противника|Вогневе ураження (?:по противнику|противника)) та виконання спланованих завдань /iu.test(line)
+      || /^В період .+ було проведено:$/iu.test(line)) continue;
     if (/(?:вильот|виліт|період|заступи[вл]|складі:|(?:із|з) \d\d:\d\d)/iu.test(line)) review();
   }
   finishCrew();

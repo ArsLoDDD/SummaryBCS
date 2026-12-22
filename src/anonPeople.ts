@@ -167,6 +167,10 @@ function matchAt(text: string, list: Token[], i: number): Match | undefined {
         return found("full", "given", "patronymic", "surname");
     }
     if (c?.given && !b.given && list[i + 3]?.patronymic && link(text, c, list[i + 3]) === "plain") return;
+    // A role in the preceding cell must not consume the given name and
+    // leave the surname visible in a two-word signature in the next cell.
+    if (b.given && c?.upper && !c.initial && bc === "plain" && /[\t\n]/u.test(text.slice(a.end, b.start))
+      && !/[\t\n]/u.test(text.slice(b.end, c.start))) return;
     if (ab === "plain" && isName(a)) {
       if (b.given && !a.given) return found("signature", "surname", "given");
       if (a.given && (!b.given || b.upper)) return found("signature", "given", "surname");

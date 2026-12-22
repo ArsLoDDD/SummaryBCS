@@ -65,8 +65,22 @@ describe("manual PBD structured constructors", () => {
     const legacy = { ...structuredClone(crew), id: "legacy-context", crewName: "ПОПЕРЕДНІЙ", broScope: undefined, responsibilityUnit: undefined };
     structured.strips[0].crews.push(second, legacy);
     const rows = buildPbdStructured(structured, date, {}).blocks.flight_operations!;
-    expect(rows.filter((row) => row.bold).map((row) => row.text)).toEqual(["У межах БРО 3б 999 обр Тро смуги оборони 777 обр ТрО:", "У межах БРО 1б 999 обр ТрО:", "У межах смуги оборони ТЕСТ-СМУГА:"]);
-    expect(rows.filter((row) => row.text.startsWith("Із стартової позиції"))).toHaveLength(3);
+    expect(rows.filter((row) => row.bold).map((row) => row.text)).toEqual(["У межах БРО 3б 999 обр Тро смуги оборони 777 обр ТрО:", "У межах БРО 1б 999 обр ТрО смуги оборони 999 обр ТрО:", "У межах смуги оборони ТЕСТ-СМУГА:"]);
+    expect(rows.filter((row) => row.text.startsWith("Зі стартової позиції"))).toHaveLength(3);
+  });
+
+  it("uses the full strip caption in one bold row and respects another responsibility brigade", () => {
+    const { structured, crew } = fixture();
+    structured.strips[0].name = "000 обр ТрО";
+    Object.assign(crew, { inBro: true, broScope: "bro", broUnit: "БРО 1 б" });
+    const other = { ...crew, id: "crew-other", broUnit: "33б 002 обр ТрО", responsibilityUnit: "003 омбр" };
+    structured.strips[0].crews.push(other);
+    const rows = buildPbdStructured(structured, date, {}).blocks.flight_operations!;
+    expect(rows.filter((row) => row.bold)).toEqual([
+      { kind: "paragraph", text: "У межах смуги оборони 000 обр ТрО (БРО 1 б):", bold: true },
+      { kind: "paragraph", text: "У межах БРО 33б 002 обр ТрО смуги оборони 003 омбр:", bold: true },
+    ]);
+    expect(rows.filter((row) => row.text.startsWith("Зі стартової позиції"))).toHaveLength(2);
   });
 
   it("preserves participant payment categories in crew, duty and work-event snapshots", () => {
@@ -215,7 +229,7 @@ describe("manual PBD structured constructors", () => {
     expect(restorePbdWorkspace(JSON.parse(JSON.stringify(state)))).toEqual(state);
     const { structured } = fixture();
     state.days[date].structured = structured;
-    expect(buildPbdDocument(state.days[date]).values.flight_operations).toContain("Із стартової позиції");
+    expect(buildPbdDocument(state.days[date]).values.flight_operations).toContain("Зі стартової позиції");
     structured.modes.flight_operations = "manual";
     expect(buildPbdDocument(state.days[date]).values.flight_operations).toBe("ЗБЕРЕЖЕНИЙ ТЕКСТ <тест>");
     expect(state.days[date].values.flight_operations).toBe("ЗБЕРЕЖЕНИЙ ТЕКСТ <тест>");
@@ -279,7 +293,7 @@ describe("manual PBD structured constructors", () => {
     expect(built.values.period_events.indexOf("ПЕРША ТИПОВА")).toBeLessThan(built.values.period_events.indexOf("ОСТАННЯ РУЧНА"));
     expect(built.values.period_events).not.toContain("НЕ ВКЛЮЧАТИ");
     expect(built.blocks.period_events.some((line) => line.text.includes("ПЕРША ТИПОВА"))).toBe(true);
-    expect(pbdDocumentText(day)).toContain("Із стартової позиції");
+    expect(pbdDocumentText(day)).toContain("Зі стартової позиції");
     expect(pbdDocumentText(day)).toContain("ПЕРША ТИПОВА ПОДІЯ");
     expect(pbdExportIssues(day)).toEqual([]);
   });

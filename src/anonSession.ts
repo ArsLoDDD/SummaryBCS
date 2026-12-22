@@ -1,6 +1,6 @@
 import type { AnonResult, DocKind, Rule, Source, SourceFile } from "./anonTypes";
 
-const titles: Record<DocKind, string> = { word: "Документ", br: "БР", pbd: "ПБД", journal: "ЖБД", table: "Таблиця" };
+const titles: Record<DocKind, string> = { word: "Документ", br: "БР", pbd: "ПБД", journal: "ЖБД", act: "Акт_пусків", table: "Таблиця" };
 export function copyName(kind: DocKind, index: number, format?: Source["format"], title?: SourceFile["copyTitle"]) {
   const stem = (title?.label ?? titles[kind]) + "_ТЕСТ_" + String(index + 1).padStart(3, "0");
   return stem + (title?.date ? "_" + title.date : "") + "." + (format ?? (kind === "table" ? "xlsx" : "docx"));

@@ -1,4 +1,4 @@
-//! Render a new document from plain text. Source DOCX parts, hidden text,
+//! Render a new document from text with optional formatting. Source DOCX parts, hidden text,
 //! relationships, and document properties are never copied into the result.
 use serde::Deserialize;
 use std::{
@@ -24,6 +24,61 @@ pub struct SummaryDoc {
 struct Line {
     kind: Kind,
     text: String,
+    runs: Option<Vec<Run>>,
+    align: Option<Alignment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    text: String,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<bool>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Alignment {
+    Left,
+    Center,
+    Right,
+    Both,
+}
+
+impl Alignment {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+            Self::Both => "both",
+        }
+    }
+}
+
+impl Line {
+    fn validate_format(&self) -> Result<(), String> {
+        if self.runs.is_none() && self.align.is_none() {
+            return Ok(());
+        }
+        if !matches!(self.kind, Kind::Body | Kind::Lead | Kind::Unit | Kind::Row)
+            || self.text.contains(['\n', '\r'])
+        {
+            return Err("Оформлення можна змінити лише для окремого рядка розділу.".into());
+        }
+        if let Some(runs) = &self.runs {
+            // Match the validated text exactly, including spaces, tabs and
+            // Unicode. Never render alternative text supplied in a style.
+            let rest = runs.iter().try_fold(self.text.as_str(), |rest, run| {
+                rest.strip_prefix(run.text.as_str())
+            });
+            if rest != Some("") {
+                return Err("Фрагменти форматування не збігаються з текстом рядка.".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 fn is_group(kind: Kind, section: &str, text: &str) -> bool {
@@ -90,12 +145,7 @@ const BODY_END: &str = r#"<w:sectPr><w:headerReference w:type="default" r:id="rI
 const FONT: &str =
     r#"<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>"#;
 
-// The only user-supplied content in the package is emitted in escaped text nodes.
-fn run(out: &mut String, text: &str, bold: bool, size: u8) {
-    styled_run(out, text, bold, size, Decoration::Plain);
-}
-
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone, Copy)]
 enum Decoration {
     Plain,
     Italic,
@@ -103,19 +153,88 @@ enum Decoration {
     Condensed,
 }
 
-fn styled_run(out: &mut String, text: &str, bold: bool, size: u8, extra: Decoration) {
+// Intersect the template's emphasis (e.g. a bold label or a quoted name)
+// with the user's selections. These boundaries need not coincide. Only
+// consume bytes at validated UTF-8 string boundaries, including table tabs.
+struct TextRuns<'a> {
+    spans: &'a [Run],
+    used: usize,
+}
+
+impl<'a> TextRuns<'a> {
+    fn new(line: &'a Line) -> Self {
+        Self {
+            spans: line.runs.as_deref().unwrap_or_default(),
+            used: 0,
+        }
+    }
+
+    fn advance(&mut self, bytes: usize) {
+        self.used += bytes;
+        while let Some(run) = self.spans.first() {
+            if self.used < run.text.len() {
+                break;
+            }
+            self.used -= run.text.len();
+            self.spans = &self.spans[1..];
+        }
+    }
+
+    fn run(&mut self, out: &mut String, text: &str, bold: bool, size: u8) {
+        self.styled(out, text, bold, size, Decoration::Plain);
+    }
+
+    fn styled(
+        &mut self,
+        out: &mut String,
+        mut text: &str,
+        bold: bool,
+        size: u8,
+        extra: Decoration,
+    ) {
+        self.advance(0);
+        while let Some(span) = self.spans.first() {
+            let bytes = text.len().min(span.text.len() - self.used);
+            let (part, remaining) = text.split_at(bytes);
+            styled_run(out, part, bold, size, extra, Some(span));
+            self.advance(bytes);
+            if remaining.is_empty() {
+                return;
+            }
+            text = remaining;
+        }
+        styled_run(out, text, bold, size, extra, None);
+    }
+}
+
+// The only user-supplied content in the package is emitted in escaped text nodes.
+fn styled_run(
+    out: &mut String,
+    text: &str,
+    bold: bool,
+    size: u8,
+    extra: Decoration,
+    span: Option<&Run>,
+) {
     out.push_str("<w:r><w:rPr>");
     out.push_str(FONT);
-    if bold {
+    if span.and_then(|s| s.bold).unwrap_or(bold) {
         out.push_str("<w:b/><w:bCs/>");
     }
-    match extra {
-        Decoration::Italic => out.push_str("<w:i/><w:iCs/>"),
-        Decoration::Condensed => out.push_str(r#"<w:spacing w:val="-16"/>"#),
-        _ => {}
+    if span
+        .and_then(|s| s.italic)
+        .unwrap_or(extra == Decoration::Italic)
+    {
+        out.push_str("<w:i/><w:iCs/>");
+    }
+    if extra == Decoration::Condensed {
+        out.push_str(r#"<w:spacing w:val="-16"/>"#);
     }
     let _ = write!(out, r#"<w:sz w:val="{size}"/><w:szCs w:val="{size}"/>"#);
-    if extra == Decoration::Underline {
+    if span
+        .and_then(|s| s.underline)
+        .unwrap_or(extra == Decoration::Underline)
+    {
         out.push_str(r#"<w:u w:val="single"/>"#);
     }
     out.push_str("</w:rPr>");
@@ -137,7 +256,7 @@ fn styled_run(out: &mut String, text: &str, bold: bool, size: u8, extra: Decorat
 
 // A position line in 2.2 may include a quoted model before the dash.
 // Emphasise only the name after it. Descriptions in 3.3 start with the name.
-fn position_runs(out: &mut String, text: &str, section: &str) {
+fn position_runs(runs: &mut TextRuns, out: &mut String, text: &str, section: &str) {
     let name = text
         .match_indices('«')
         .find(|(at, _)| section == "3.3" || text[..*at].trim_end().ends_with(['–', '—', '-']));
@@ -145,30 +264,30 @@ fn position_runs(out: &mut String, text: &str, section: &str) {
         let end = start + text[start..].find('»')? + '»'.len_utf8();
         Some((start, end))
     }) else {
-        run(out, text, false, 26);
+        runs.run(out, text, false, 26);
         return;
     };
-    run(out, &text[..start], false, 26);
-    run(out, &text[start..end], true, 26);
+    runs.run(out, &text[..start], false, 26);
+    runs.run(out, &text[start..end], true, 26);
     if !text[end..].is_empty() {
-        run(out, &text[end..], false, 26);
+        runs.run(out, &text[end..], false, 26);
     }
 }
 
 // Apply emphasis to text from the form, never to numbers just because they
 // differ from zero. Keep all punctuation and free-form additions untouched.
-fn body_runs(out: &mut String, text: &str, section: &str) {
+fn body_runs(runs: &mut TextRuns, out: &mut String, text: &str, section: &str) {
     let trimmed = text.trim();
     let entry = trimmed.trim_start_matches(['-', ' ', '–', '—']);
     match section {
-        "2.1" => run(out, text, true, 26),
+        "2.1" => runs.run(out, text, true, 26),
         "2.2" if trimmed.starts_with("На підставі бойового наказу ") => {
-            run(out, text, true, 26)
+            runs.run(out, text, true, 26)
         }
         "2.2"
             if entry.starts_with("стартова позиція ") || entry.starts_with("Стартова позиція ") =>
         {
-            position_runs(out, text, section);
+            position_runs(runs, out, text, section);
         }
         "3.3"
             if [
@@ -179,30 +298,30 @@ fn body_runs(out: &mut String, text: &str, section: &str) {
             .iter()
             .any(|prefix| trimmed.starts_with(prefix)) =>
         {
-            position_runs(out, text, section);
+            position_runs(runs, out, text, section);
         }
         "3.2"
             if trimmed.trim_end_matches(['.', ';']) == "Противник не проводив наступальні дії" =>
         {
-            run(out, text, true, 26);
+            runs.run(out, text, true, 26);
         }
         "3.2"
             if trimmed.trim_end_matches(['.', ';'])
                 == "Противник за поточну добу не здійснював обстріли" =>
         {
-            styled_run(out, text, true, 26, Decoration::Italic);
+            runs.styled(out, text, true, 26, Decoration::Italic);
         }
         "6.1" if trimmed.starts_with("Загальні втрати особового складу ") => {
-            run(out, text, true, 26)
+            runs.run(out, text, true, 26)
         }
         "6.2" if trimmed.starts_with("Всього:") || trimmed.starts_with("Усього:") => {
             let (total, details) = text.split_at(text.find("з них").unwrap_or(text.len()));
-            run(out, total, true, 26);
+            runs.run(out, total, true, 26);
             if !details.is_empty() {
-                run(out, details, false, 26);
+                runs.run(out, details, false, 26);
             }
         }
-        _ => run(out, text, false, 26),
+        _ => runs.run(out, text, false, 26),
     }
 }
 
@@ -210,13 +329,15 @@ fn body_runs(out: &mut String, text: &str, section: &str) {
 // starting at 3.4. Word's "auto" line spacing is in 240ths, "exact" in twips.
 fn paragraph(
     out: &mut String,
-    kind: Kind,
+    source: &Line,
     text: &str,
     section: &str,
     keep_next: bool,
-    unit: Option<&str>,
+    unit: Option<&Line>,
 ) {
     use Kind::*;
+    let kind = source.kind;
+    let align = source.align.or_else(|| unit.and_then(|label| label.align));
     let heading = matches!(kind, Heading | Subheading);
     let compact = matches!(
         section,
@@ -301,6 +422,7 @@ fn paragraph(
         r#"<w:spacing w:before="{before}" w:after="{after}" w:line="{line}" w:lineRule="{rule}"/>"#
     );
     match kind {
+        _ if matches!(align, Some(Alignment::Center | Alignment::Right)) => {}
         Mark => out.push_str(r#"<w:ind w:left="6521"/>"#),
         Heading if section == "1" => out.push_str(r#"<w:ind w:left="568" w:firstLine="141"/>"#),
         Heading if section == "9" => out.push_str(r#"<w:ind w:right="566" w:firstLine="709"/>"#),
@@ -311,11 +433,16 @@ fn paragraph(
         Heading | Subheading | Body | Unit | Lead => out.push_str(r#"<w:ind w:firstLine="709"/>"#),
         _ => {}
     }
-    if matches!(kind, Title | Heading | Subheading | Body | Lead | Unit) {
-        out.push_str(r#"<w:jc w:val="both"/>"#);
+    let default_align = if matches!(kind, Title | Heading | Subheading | Body | Lead | Unit) {
+        Alignment::Both
     } else {
-        out.push_str(r#"<w:jc w:val="left"/>"#);
-    }
+        Alignment::Left
+    };
+    let _ = write!(
+        out,
+        r#"<w:jc w:val="{}"/>"#,
+        align.unwrap_or(default_align).word()
+    );
     if heading {
         let _ = write!(
             out,
@@ -328,20 +455,21 @@ fn paragraph(
     }
     out.push_str("</w:pPr>");
     let size = if note { 16 } else { 26 };
+    let mut runs = TextRuns::new(source);
     if kind == Recipient {
-        run(out, &text.to_uppercase(), false, size);
+        runs.run(out, &text.to_uppercase(), false, size);
     } else if kind == Body {
         if let Some(label) = unit {
-            run(out, label, true, size);
-            run(out, " ", false, size);
+            TextRuns::new(label).run(out, &label.text, true, size);
+            styled_run(out, " ", false, size, Decoration::Plain, None);
         }
-        body_runs(out, text, section);
+        body_runs(&mut runs, out, text, section);
     } else if kind == Lead && section == "2" {
         let end = text.find(':').map_or(text.len(), |at| at + 1);
         let (caption, units) = text.split_at(end);
-        run(out, caption, true, size);
+        runs.run(out, caption, true, size);
         if !units.is_empty() {
-            run(out, units, false, size);
+            runs.run(out, units, false, size);
         }
     } else {
         let extra = match (kind, section) {
@@ -349,7 +477,7 @@ fn paragraph(
             (Subheading, "2.1") | (Lead, "2.2") => Decoration::Underline,
             _ => Decoration::Plain,
         };
-        styled_run(
+        runs.styled(
             out,
             text,
             heading || matches!(kind, Unit | Lead),
@@ -363,7 +491,9 @@ fn paragraph(
 // Six fixed columns add up to the full usable width of the A4 page (twips).
 const WIDTHS: [u16; 6] = [585, 1290, 1290, 2200, 2320, 1947];
 
-fn table_row(out: &mut String, text: &str, header: bool) -> Result<(), String> {
+fn table_row(out: &mut String, source: &Line, text: &str, header: bool) -> Result<(), String> {
+    let mut runs = TextRuns::new(source);
+    let align = source.align.unwrap_or(Alignment::Center).word();
     if text.split('\t').count() != WIDTHS.len() {
         return Err(
             "Кожен рядок таблиці має містити шість клітинок, розділених табуляцією.".into(),
@@ -389,12 +519,15 @@ fn table_row(out: &mut String, text: &str, header: bool) -> Result<(), String> {
     } else {
         out.push_str("<w:trPr><w:cantSplit/></w:trPr>");
     }
-    for (width, cell) in WIDTHS.into_iter().zip(text.split('\t')) {
+    for (column, (width, cell)) in WIDTHS.into_iter().zip(text.split('\t')).enumerate() {
+        if column > 0 {
+            runs.advance(1); // The tab separating the two cells is not printed.
+        }
         let _ = write!(
             out,
-            r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr>"#
+            r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr><w:p><w:pPr><w:jc w:val="{align}"/></w:pPr>"#
         );
-        run(out, cell, header, if header { 20 } else { 22 });
+        runs.run(out, cell, header, if header { 20 } else { 22 });
         out.push_str("</w:p></w:tc>");
     }
     out.push_str("</w:tr>");
@@ -411,6 +544,7 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
     let mut xml = BODY_START.to_owned();
     let mut in_table = false;
     let mut bytes = 0;
+    let mut fragments = 0;
     let mut breaks = 0;
     let mut lines = document.lines.iter().peekable();
     let mut section = "";
@@ -428,9 +562,11 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
         }
         bytes += text.len();
         breaks += text.matches(['\t', '\n', '\r']).count();
-        if bytes > 8 * 1024 * 1024 || breaks > 60_000 {
+        fragments += line.runs.as_ref().map_or(0, Vec::len);
+        if bytes > 8 * 1024 * 1024 || breaks > 60_000 || fragments > 100_000 {
             return Err(TOO_LARGE.into());
         }
+        line.validate_format()?;
         if text.chars().any(|c| {
             (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
                 || matches!(c, '\u{fffe}' | '\u{ffff}')
@@ -446,11 +582,12 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
             && !text.contains(['\n', '\r'])
             && lines.peek().is_some_and(|next| {
                 next.kind == Kind::Body
+                    && !matches!((line.align, next.align), (Some(a), Some(b)) if a != b)
                     && !next.text.trim().is_empty()
                     && !next.text.starts_with(['\n', '\r'])
             })
         {
-            unit = Some(text.as_str());
+            unit = Some(line);
             continue;
         }
         // Group spacing belongs to the heading so that a page break cannot
@@ -467,7 +604,7 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
         previous_group = is_group(kind, section, text);
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if kind == Kind::Row {
-            table_row(&mut xml, &text, !in_table)?;
+            table_row(&mut xml, line, &text, !in_table)?;
             in_table = true;
         } else {
             if in_table {
@@ -481,7 +618,7 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
                 while let Some(part) = parts.next() {
                     paragraph(
                         &mut xml,
-                        kind,
+                        line,
                         part,
                         section,
                         parts.peek().is_none()
@@ -496,7 +633,7 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
                 // final date independent from the imprint on the following page.
                 let next_signer =
                     kind == Kind::Date && lines.peek().is_some_and(|l| l.kind == Kind::Position);
-                paragraph(&mut xml, kind, &text, section, next_signer, None);
+                paragraph(&mut xml, line, &text, section, next_signer, None);
             }
         }
         if xml.len() > 32 * 1024 * 1024 {
@@ -781,6 +918,115 @@ mod tests {
         assert!(!ps[9].contains("w:hanging"));
     }
 
+    fn run_containing<'a>(xml: &'a str, text: &str) -> &'a str {
+        xml.split("<w:r>")
+            .skip(1)
+            .find(|run| run.contains(text))
+            .unwrap()
+    }
+
+    #[test]
+    fn inline_styles_overlay_only_the_selected_parts_of_the_template() {
+        let doc = serde_json::from_value(serde_json::json!({"lines":[
+            {"kind":"subheading","text":"3.3. Групи"},
+            {"kind":"body","text":"Зі стартової позиції «Абетка» — 🔹 & <звіт>.", "runs":[
+                {"text":"Зі стартової позиції «А","italic":true},
+                {"text":"бет","bold":false},
+                {"text":"ка» — "},
+                {"text":"🔹 & <звіт>.","bold":true,"italic":true,"underline":true}
+            ]},
+            {"kind":"body","text":"Текст без оформлення."}
+        ]}))
+        .unwrap();
+        let xml = part(&render(doc).unwrap(), "word/document.xml");
+        let prefix = run_containing(&xml, "Зі стартової");
+        assert!(prefix.contains("<w:i/>") && !prefix.contains("<w:b/>"));
+        let first = run_containing(&xml, "«А");
+        assert!(first.contains("<w:i/>") && first.contains("<w:b/>"));
+        assert!(!run_containing(&xml, "бет").contains("<w:b/>"));
+        assert!(run_containing(&xml, "ка»").contains("<w:b/>"));
+        assert!(!run_containing(&xml, " — ").contains("<w:b/>"));
+        let tail = run_containing(&xml, "🔹 &amp; &lt;звіт&gt;.");
+        assert!(
+            tail.contains("<w:b/>")
+                && tail.contains("<w:i/>")
+                && tail.contains(r#"<w:u w:val="single"/>"#)
+        );
+        let plain = run_containing(&xml, "Текст без");
+        assert!(!plain.contains("<w:b/>") && !plain.contains("<w:i/>") && !plain.contains("<w:u "));
+    }
+
+    #[test]
+    fn composition_keeps_both_styles_and_respects_manual_alignment() {
+        let doc = serde_json::from_value(serde_json::json!({"lines":[
+            {"kind":"subheading","text":"2.2. Опис"},
+            {"kind":"lead","text":"Перелік:", "runs":[{"text":"Перелік:", "underline":false}]},
+            {"kind":"unit","text":"Група А:", "align":"center", "runs":[{"text":"Група А:", "bold":false,"italic":true}]},
+            {"kind":"body","text":"Опис А.", "runs":[{"text":"Опис А.", "underline":true}]},
+            {"kind":"unit","text":"Група Б:", "align":"right"},
+            {"kind":"body","text":"Опис Б.", "align":"left"}
+        ]})).unwrap();
+        let xml = document_xml(doc).unwrap();
+        let ps: Vec<_> = xml.split("<w:p>").skip(1).collect();
+        assert_eq!(ps.len(), 5);
+        assert!(ps[1].contains("<w:b/>") && !ps[1].contains("<w:u "));
+        assert!(ps[2].contains(r#"<w:jc w:val="center"/>"#) && !ps[2].contains("<w:ind "));
+        assert!(!ps[2].contains("<w:b/>"));
+        assert!(run_containing(ps[2], "Група А:").contains("<w:i/>"));
+        assert!(run_containing(ps[2], "Опис А.").contains("<w:u "));
+        assert!(ps[3].contains(r#"<w:jc w:val="right"/>"#) && !ps[3].contains("<w:ind "));
+        assert!(ps[4].contains(r#"<w:jc w:val="left"/>"#));
+    }
+
+    #[test]
+    fn table_spans_can_cross_cell_boundaries_and_empty_cells() {
+        let doc = serde_json::from_value(serde_json::json!({"lines":[
+            {"kind":"row","text":"А\t\tБ\tВ\tГ\tД", "align":"left", "runs":[
+                {"text":"А\t\tБ","italic":true}, {"text":"\t"}, {"text":""},
+                {"text":"В\tГ","bold":false}, {"text":"\tД","underline":true}
+            ]}
+        ]}))
+        .unwrap();
+        let xml = document_xml(doc).unwrap();
+        assert_eq!(xml.matches(r#"<w:jc w:val="left"/>"#).count(), 6);
+        assert!(!xml.contains("<w:tab/>"));
+        for letter in ["А", "Б"] {
+            let run = run_containing(&xml, letter);
+            assert!(run.contains("<w:b/>") && run.contains("<w:i/>"));
+        }
+        for letter in ["В", "Г"] {
+            let run = run_containing(&xml, letter);
+            assert!(!run.contains("<w:b/>") && !run.contains("<w:i/>"));
+        }
+        let last = run_containing(&xml, "Д");
+        assert!(last.contains("<w:b/>") && last.contains("<w:u "));
+    }
+
+    #[test]
+    fn formatting_cannot_change_the_text_or_inject_xml() {
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Звіт.docx");
+        fs::write(&path, b"original").unwrap();
+        for line in [
+            json!({"kind":"body","text":"Опис","runs":[{"text":"Підміна"}]}),
+            json!({"kind":"body","text":"Опис","runs":[{"text":"Опи"}]}),
+            json!({"kind":"body","text":"Опис","runs":[]}),
+            json!({"kind":"body","text":"А\nБ","runs":[{"text":"А\nБ"}]}),
+            json!({"kind":"heading","text":"Розділ","align":"left"}),
+        ] {
+            let doc = serde_json::from_value(json!({"lines":[line]})).unwrap();
+            assert!(export(doc, path.to_string_lossy().into_owned(), vec![]).is_err());
+        }
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        for line in [
+            json!({"kind":"body","text":"А","align":"<w:jc/>"}),
+            json!({"kind":"body","text":"А","runs":[{"text":"А","xml":"<w:r/>"}]}),
+        ] {
+            assert!(serde_json::from_value::<SummaryDoc>(json!({"lines":[line]})).is_err());
+        }
+    }
+
     #[test]
     fn invalid_documents_and_aliases_never_replace_a_source() {
         let tmp = tempfile::tempdir().unwrap();
@@ -804,7 +1050,12 @@ mod tests {
             (Kind::Note, "\n".repeat(60_001)),
         ] {
             let doc = SummaryDoc {
-                lines: vec![Line { kind, text }],
+                lines: vec![Line {
+                    kind,
+                    text,
+                    runs: None,
+                    align: None,
+                }],
             };
             assert!(export(doc, out.clone(), vec![]).is_err());
         }

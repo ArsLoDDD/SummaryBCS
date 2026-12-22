@@ -7,9 +7,12 @@ import CustomSelect from "./CustomSelect";
 import { EditorDialog } from "./EditorDialog";
 import { moveUnit } from "./model";
 import { notifyTransient } from "./notifications";
+import { PbdSummaryEditor } from "./PbdSummaryEditor";
 import { PbdSummaryPreview } from "./PbdSummaryPreview";
+import { PbdSummaryWarning, type InspectSummary } from "./PbdSummaryWarning";
+import { previewRequest, type PreviewRequest } from "./pbdSummaryNavigation";
 import {
-  changeSources, editSection, generateParts, importPbdBatch, newPbdSummary, renameSource, roleTitle,
+  changeSources, editAddition, editSection, generateParts, importPbdBatch, newPbdSummary, renameSource, roleTitle,
   BATTALION_FIELDS, type BattalionKey, SUMMARY_FIELDS, summaryDocument, summaryFileName, summaryNumber, type PartResult, type PbdSummaryState, type SummaryHeader,
 } from "./pbdSummaryModel";
 import { nativeFileDropAction } from "./summaryFiles";
@@ -39,7 +42,7 @@ function HeaderFields({ state, update, sign }: Props & { sign: boolean }) {
       <input maxLength={key === "shortName" ? 96 : 500} value={h[key]} placeholder={placeholder}
         onChange={(e) => {
           const header = { ...h, [key]: e.target.value };
-          const affected = key === "shortName" ? ["2", "3.3"] : key === "battalion" ? ["2"] : [];
+          const affected = key === "shortName" ? ["2", "3.3"] : key === "battalion" ? ["2"] : key === "regiment" ? ["3.3"] : [];
           const review = [...new Set([...state.review, ...affected.filter((id) => state.overrides[id] !== undefined)])];
           update({ ...state, header, review });
         }} />
@@ -91,17 +94,25 @@ function BattalionFields({ state, update, part }: Props & { part: PartResult }) 
   </>;
 }
 
-function PartEditor({ state, update, parts, index, select, revert }: Props & {
+function showWarning(state: PbdSummaryState, part: PartResult) {
+  const manual = state.overrides[part.id];
+  return !!part.warning && (manual === undefined || manual === part.auto || !!part.details?.length);
+}
+
+function PartEditor({ state, update, parts, index, select, revert, disabled, inspect }: Props & {
+  inspect: InspectSummary;
+  disabled: boolean;
   parts: PartResult[]; index: number; select: (i: number) => void; revert: () => void;
 }) {
-  const { id, label, auto, warning, summed } = parts[index];
+  const { id, label, auto, summed, expenseStatus } = parts[index];
+  const units = useMemo(() => state.sources.map((s) => s.unit), [state.sources]);
   const changed = Object.hasOwn(state.overrides, id);
   const review = state.review.includes(id);
   return <>
     <div className="ps-row ps-navigation">
       <button className="crew-button icon" disabled={!index} aria-label="Попередній розділ" onClick={() => select(index - 1)}><ChevronLeft size={16}/></button>
       <CustomSelect ariaLabel="Розділ зведеного ПБД" value={id} portal
-        options={parts.map((p) => ({ value: p.id, label: p.id + ". " + p.label + (state.review.includes(p.id) || (p.warning && state.overrides[p.id] === undefined) ? " · перевірити" : state.overrides[p.id] !== undefined || state.additions[p.id] ? " · змінено" : "") }))}
+        options={parts.map((p) => ({ value: p.id, label: p.id + ". " + p.label + (state.review.includes(p.id) || showWarning(state, p) ? " · перевірити" : state.overrides[p.id] !== undefined || state.additions[p.id] ? " · змінено" : "") }))}
         onChange={(key) => select(parts.findIndex((p) => p.id === key))} />
       <button className="crew-button icon" disabled={index === parts.length - 1} aria-label="Наступний розділ" onClick={() => select(index + 1)}><ChevronRight size={16}/></button>
     </div>
@@ -114,21 +125,24 @@ function PartEditor({ state, update, parts, index, select, revert }: Props & {
         <details><summary>Оновлений текст із підрозділів</summary><pre>{auto || "Немає тексту"}</pre></details>
         <button className="crew-button" onClick={() => update({ ...state, review: state.review.filter((key) => key !== id) })}><Check size={15}/>Залишити мою редакцію</button>
       </div>}
-      {warning && !changed && <p className="ps-warning">{warning}</p>}
+      {showWarning(state, parts[index]) && <PbdSummaryWarning part={parts[index]} inspect={inspect} />}
+      {expenseStatus && <>
+        {!review && !parts[index].warning && parts[index].text.trim() && <p className="ps-checked"><Check size={15} />{expenseStatus}</p>}
+        <p className="ps-hint">Звіряємо БК за назвою та кількістю у п. 3.3 і 7. Одна згадка БК без кількості в п. 3.3 рахується як 1 шт. Вагу не враховуємо.</p>
+      </>}
       {!changed && <BattalionFields state={state} update={update} part={parts[index]}/>}
       <div className="ps-row">
         <h3>{changed ? "Ручна редакція" : summed ? "Підсумовано за підрозділами" : id === "10" ? "Текст батальйону" : "Зведений текст"}</h3>
         {changed && <button className="ps-link" onClick={revert}><RotateCcw size={14}/>Повернути автоматичний текст</button>}
       </div>
-      <textarea className="ps-text" aria-label={`Текст ${id}. ${label}`} value={state.overrides[id] ?? auto}
-        placeholder="Введіть текст розділу" maxLength={2_000_000}
-        onChange={(e) => update(editSection(state, id, e.target.value === auto ? undefined : e.target.value))} />
-      <label>Доповнення батальйону
-        <textarea rows={4} aria-label={`Доповнення до пункту ${id}`} value={state.additions[id] ?? ""}
-          placeholder="Текст після відомостей підрозділів" maxLength={200000}
-          onChange={(e) => update({ ...state, additions: { ...state.additions, [id]: e.target.value } })} />
-      </label>
-      <p className="ps-hint">Доповнення збережеться, якщо додати або замінити файл. Після зміни основного тексту розділ переходить у ручний режим.</p>
+      <PbdSummaryEditor id={id} units={units} disabled={disabled} label={`Текст ${id}. ${label}`}
+        text={state.overrides[id] ?? auto} format={state.formats?.overrides?.[id]}
+        change={({ text, format }) => update(editSection(state, id, text === auto && !format ? undefined : text, format))} />
+      <h3>Доповнення батальйону</h3>
+      <PbdSummaryEditor id={id} units={units} disabled={disabled} extra label={`Доповнення до пункту ${id}`}
+        text={state.additions[id] ?? ""} format={state.formats?.additions?.[id]}
+        change={({ text, format }) => update(editAddition(state, id, text, format))} />
+      <p className="ps-hint">Доповнення збережеться, якщо додати або замінити файл. Після зміни тексту чи форматування основного поля розділ переходить у ручний режим.</p>
       {(id !== "10" || state.sources.some((s) => s.sections["10"])) && <details className="ps-originals">
         <summary>Текст із вихідних донесень ({state.sources.length})</summary>
         {state.sources.map((s) => <div key={s.fingerprint}><strong>{s.unit}</strong><pre>{s.sections[id] || "Немає тексту"}</pre></div>)}
@@ -137,8 +151,9 @@ function PartEditor({ state, update, parts, index, select, revert }: Props & {
   </>;
 }
 
-export default function PbdSummary({ active }: { active: boolean }) {
+export default function PbdSummary({ active, currentPbd }: { active: boolean; currentPbd?: { current: PbdSummaryState | null } }) {
   const { state, update, loaded, status, native, retry, flush } = usePbdSummaryDraft(active);
+  useEffect(() => { if (currentPbd && loaded) currentPbd.current = state; }, [currentPbd, loaded, state]);
   const { sources, header } = state;
   const [tab, setTab] = useState<Tab>("files");
   const [index, setIndex] = useState(0);
@@ -147,6 +162,7 @@ export default function PbdSummary({ active }: { active: boolean }) {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [focus, setFocus] = useState<PreviewRequest>();
   const pending = useRef<Promise<void> | null>(null);
   const parts = useMemo(() => generateParts(state), [state]);
   const report = useMemo(() => summaryDocument(state, parts), [state, parts]);
@@ -154,7 +170,7 @@ export default function PbdSummary({ active }: { active: boolean }) {
   const date = sources[0]?.date;
   const labels: Record<Tab, string> = { files: `Підрозділи (${sources.length})`, details: "Реквізити", content: "Розділи", sign: "Підписи" };
   const missing = missingSummaryFields(header);
-  const issues = parts.filter((p) => p.warning && !Object.hasOwn(state.overrides, p.id));
+  const issues = parts.filter((p) => showWarning(state, p));
   const hasContent = !!date || !!state.heldDate || !!header.number || !!Object.keys(state.overrides).length || Object.values(state.additions).some(Boolean);
   useEffect(() => registerWorkspaceFlush(async () => { await pending.current; await flush(); }), [flush]);
   function run(action: () => Promise<void>) {
@@ -194,6 +210,17 @@ export default function PbdSummary({ active }: { active: boolean }) {
     });
   }
   function jump(id: string) { setShowPreview(false); setTab("content"); setIndex(parts.findIndex((p) => p.id === id)); }
+  const inspect: InspectSummary = (section, issue) => {
+    const part = parts.find((p) => p.id === section);
+    const target = part && previewRequest(report, part, issue);
+    setDialog(null);
+    if (!target) {
+      notifyTransient("warning", "Цей розділ не включено в поточний документ.");
+      return;
+    }
+    setShowPreview(true);
+    setFocus(target);
+  };
   function requestExport() {
     if (state.review.length) {
       jump(state.review[0]);
@@ -203,7 +230,7 @@ export default function PbdSummary({ active }: { active: boolean }) {
   }
   function confirm() {
     try {
-      if (dialog === "reset") { update(newPbdSummary(header)); setShowPreview(false); setIndex(0); setTab("files"); }
+      if (dialog === "reset") { setFocus(undefined); update(newPbdSummary(header)); setShowPreview(false); setIndex(0); setTab("files"); }
       else if (dialog === "check") exportDoc();
       else if (dialog === "revert") update(editSection(state, parts[index].id, undefined));
       else if (dialog?.action === "rename") update(renameSource(state, dialog.index, name));
@@ -263,20 +290,18 @@ export default function PbdSummary({ active }: { active: boolean }) {
                   <button className="crew-button primary" onClick={() => jump("8")}><Pencil size={15}/>Доповнити пункт 8</button>
                 </div>
                 {issues.filter((p) => !["1", "6.1", "6.2"].includes(p.id)).map((p) =>
-                  <button key={p.id} className="ps-warning ps-review" onClick={() => jump(p.id)}>
-                    {p.id}. {p.label}<span>{p.warning}</span>
-                  </button>)}
+                  <PbdSummaryWarning key={p.id} part={p} edit={jump} inspect={inspect}/>)}
                 <h3>Числові поля</h3>
                 {parts.filter((p) => ["1", "6.1", "6.2"].includes(p.id)).map((p) => <button key={p.id} className="ps-result" onClick={() => jump(p.id)}>
                   <span>{p.id}. {p.label}</span><small>{Object.hasOwn(state.overrides, p.id) ? "Вручну" : p.warning ? "Перевірити" : "Підсумовано"}</small><ChevronRight size={15}/></button>)}
               </>}
             </>}
             {(tab === "details" || tab === "sign") && <HeaderFields state={state} update={update} sign={tab === "sign"}/>}
-            {tab === "content" && <PartEditor state={state} update={update} parts={parts} index={index} select={setIndex} revert={() => setDialog("revert")}/>}
+            {tab === "content" && <PartEditor inspect={inspect} disabled={!ready} state={state} update={update} parts={parts} index={index} select={setIndex} revert={() => setDialog("revert")}/>}
           </fieldset>
         </div>
       </section>
-      <PbdSummaryPreview report={report} native={native}/>
+      <PbdSummaryPreview report={report} native={native} focus={focus}/>
     </div>}
     {dialog && <EditorDialog
       title={dialog === "reset" ? "Почати нове зведення?" : dialog === "check" ? "Перевірте перед експортом" : dialog === "revert" ? "Повернути автоматичний текст?" : dialog.action === "rename" ? "Назва підрозділу" : "Прибрати донесення?"}
@@ -287,7 +312,7 @@ export default function PbdSummary({ active }: { active: boolean }) {
         : dialog === "revert" ? <p>Замість ручної редакції знову буде текст із джерел. Окреме доповнення залишиться.</p>
         : dialog === "check" ? <div>
           {!!missing.length && <p>Не заповнено — {missing.join(", ")}.</p>}
-          {issues.map((p) => <p key={p.id}>{p.id}. {p.warning}</p>)}
+          {issues.map((p) => <PbdSummaryWarning key={p.id} part={p} inspect={inspect} edit={(id) => { setDialog(null); jump(id); }} />)}
           {sources.flatMap((s) => s.warnings.map((w) => <p key={s.fingerprint + w}>{s.unit} · {w}</p>))}
         </div> : dialog.action === "rename" ? <label className="ps-rename">Назва у зведенні<input maxLength={500} value={name} onChange={(e) => setName(e.target.value)} required/></label>
         : <p>Донесення «{sources[dialog.index].unit}» буде прибрано зі зведення. Сам файл залишиться на диску.</p>}

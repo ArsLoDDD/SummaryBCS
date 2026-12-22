@@ -6,11 +6,14 @@ export const kindLabels = {
   crew: "Екіпажі",
   aircraftType: "Типи БпЛА",
   aircraft: "Назви БпЛА",
+  ammunition: "БК",
   supply: "Засоби та вироби",
   coordinates: "Координати",
   order: "Номери розпоряджень і донесень",
   arm: "АРМ",
-  serial: "Серійні номери БпЛА",
+  serial: "Серійні та заводські номери",
+  nomenclature: "Коди номенклатури",
+  money: "Вартість і суми",
   contact: "Контакти й коди",
   call: "Позивні й назви",
   other: "Інші дані",
@@ -25,7 +28,7 @@ export type Hit = {
   priority?: number;
   form?: "full" | "signature" | "surname" | "initials" | "given" | "patronymic";
 };
-export type DocKind = "pbd" | "br" | "journal" | "word" | "table";
+export type DocKind = "pbd" | "br" | "journal" | "act" | "word" | "table";
 export type Sheets = string[][][];
 export type Source = {
   path: string;
@@ -39,3 +42,6 @@ export type Rule = { text: string; kind: AnonKind };
 export type Change = { s: number; r: number; c: number; start: number; end: number; text: string };
 export type MaskedFile = { kind: DocKind; edits: Change[]; sheets: Sheets; counts: Partial<Record<AnonKind | "issues", number>> };
 export type AnonResult = { files: MaskedFile[]; changes: number; rulesMatched: number[] };
+
+// A labelled field takes precedence over incidental cross-column matches.
+export const explicitFieldPriority = 180;

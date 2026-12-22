@@ -223,6 +223,22 @@ describe("standalone PBD model", () => {
     expect(() => validatePbdDraftPayload(JSON.stringify(state))).toThrow();
     expect(restorePbdWorkspace(JSON.parse(payload)).days["2026-12-08"].values.problems).toBeUndefined();
   });
+  it("keeps the entire sector caption bold and starts a new paragraph after a list in a manual PBD", () => {
+    const day = readyDay();
+    const title = "У межах смуги оборони 000 обр ТрО (БРО 1 б):";
+    const another = "У межах БРО 33б 002 обр ТрО смуги оборони 002 обр ТрО:";
+    const raw = ["- попередній запис", title, "Із стартової позиції «Тест».", another].join("\n");
+    day.values.flight_operations = raw;
+    const built = buildPbdDocument(day);
+    expect(built.blocks.flight_operations.slice(1)).toEqual([
+      { text: title, kind: "paragraph", bold: true },
+      { text: "Зі стартової позиції «Тест».", kind: "paragraph" },
+      { text: another, kind: "paragraph", bold: true },
+    ]);
+    expect(built.values.flight_operations).toBe(raw.replace("Із", "Зі"));
+    expect(day.values.flight_operations).toBe(raw);
+  });
+
   it("keeps multiline text, shelling rows, export filename and report date consistent", () => {
     const state = createPbdWorkspace("2026-12-08", "1 РУБпАК");
     const changed = updatePbdDay(state, (day) => ({ ...day, values: { ...day.values, force_composition: "Рядок 1\nРядок 2", report_number: "12" }, shellings: [{ ...createPbdShelling(), time: "10:00", shellingType: "ТЕСТ", target: "Тестовий об’єкт", direction: "ТЕСТ", response: "ТЕСТ" }] }));

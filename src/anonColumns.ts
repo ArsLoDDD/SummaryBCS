@@ -1,4 +1,4 @@
-import type { AnonKind, Hit } from "./anonTypes";
+import { explicitFieldPriority, type AnonKind, type Hit } from "./anonTypes";
 import { personKey } from "./anonPeople";
 
 // Work with header names rather than fixed column numbers. Word tables,
@@ -21,7 +21,7 @@ function heading(value: string): Column | undefined {
   if (/^(?:нп|названп|місто|село|назваміста|назвасела|(?:назва)?населеногопункту|населенийпункт(?:нп)?)$/u.test(title)) return { kind: "place" };
   if (/^(?:(?:номер|№)?арм(?:№|номер)?|робочастанція|номерробочоїстанції)$/u.test(title)) return { kind: "arm" };
   if (/^(?:(?:серійний|заводський|бортовий)(?:№|номер|номери)?(?:бпла|бпак|дрона)|серійникбпла)$/u.test(title)) return { kind: "serial" };
-  if (/^(?:№|номер|реквізити)?(?:бр|пбд|розпорядження|розпоряджень|жбд)(?:№|номер)?$/u.test(title)) return { kind: "order" };
+  if (/^(?:№|номер|реквізити)?(?:бр|пбд|розпорядження|розпоряджень|жбд|дск|акт(?:а|у)?(?:пуску|пусків))(?:№|номер|дск)?$/u.test(title)) return { kind: "order" };
   if (/^(?:(?:повна|коротка|скорочена|умовна)?(?:назва|найменування)?)?(?:підрозділ|військовачастина|військовоїчастини|вч|батальйон|рота|роти|взвод|смуга|бро|бригада|полк|підрозділипотипу)(?:у|а|и|і|потипу)?$/u.test(title)) return { kind: "unit" };
   if (/^(?:позивний|позивні|псевдонім|callsign)$/u.test(title)) return { kind: "call" };
 
@@ -74,7 +74,8 @@ export function columnMatcher() {
       if (col.kind === "order" && !/\d/u.test(value)) continue;
       const start = offsets[i] + value.length - value.trimStart().length;
       const split = col.kind === "person" && col.form !== "full";
-      result.push({ ...col, ...(split ? { key, fullName } : {}), start, end: start + value.trim().length, priority: 130 });
+      result.push({ ...col, ...(split ? { key, fullName } : {}), start, end: start + value.trim().length,
+        priority: col.kind === "order" ? explicitFieldPriority : 130 });
     }
     return result;
   };
