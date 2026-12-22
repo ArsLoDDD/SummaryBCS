@@ -1,0 +1,63 @@
+.person-service {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  color: #293b50;
+  font: 400 13px/1.4 Arial, sans-serif;
+}
+.person-service h4 { margin: 0; font-size: 15px; }
+.person-service p { margin: 0; color: #53647b; font-size: 12px; }
+.person-service p[role="alert"] { color: #a52525; }
+.person-service .bcs-data-button { min-height: 32px; padding: 6px 10px; }
+.person-service-heading,
+.person-service-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.person-service-heading { border-top: 1px solid #dce4ee; padding-top: 10px; }
+.person-service-heading span { color: #526580; }
+.person-service-heading .bcs-data-field { flex-direction: row; align-items: center; }
+.person-service-heading .bcs-data-field input { width: auto; min-height: 32px; padding: 4px 7px; }
+.person-service-actions { justify-content: flex-end; }
+.person-service-actions .bcs-data-delete, .person-service-actions strong { margin-right: auto; }
+.person-service-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid #dce4ee;
+  border-radius: 6px;
+}
+.person-service-list li {
+  display: grid;
+  grid-template-columns: 145px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+}
+.person-service-list li + li { border-top: 1px solid #e7edf5; }
+.person-service-when { color: #354a64; font-variant-numeric: tabular-nums; }
+.person-service-when small { display: block; color: #55677f; font-size: 12px; }
+.person-service-summary { display: grid; gap: 2px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.person-service-editor {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #cbd8e8;
+  border-radius: 8px;
+  background: #f7f9fc;
+}
+.person-service-dates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.person-service .bcs-data-field input { min-width: 0; }
+@media (max-width: 650px) {
+  .person-service-dates { grid-template-columns: 1fr; gap: 10px; }
+  .person-service-list li { grid-template-columns: 1fr auto; gap: 5px; }
+  .person-service-list .bcs-data-icon-button { grid-column: 2; grid-row: 1 / 3; }
+  .person-service-when small { display: inline; margin-left: 8px; }
+}
+
+.bcs-service-filter { background: #f5f8fd; color: #355375; font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid #dbe4f1; cursor: pointer; }
+.bcs-service-filter:hover, .bcs-service-filter[aria-pressed=true] { border-color: #2452a3; color: #18458f; background: #e8f1ff; }

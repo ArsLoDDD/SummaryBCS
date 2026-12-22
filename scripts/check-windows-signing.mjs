@@ -211,14 +211,14 @@ if (workflow.includes("tauri.template.conf.json") || workflow.includes("BCSTempl
 // published installers until they are explicitly enabled again.
 const matrix = workflow.match(/matrix:\s*\n\s*include:\s*\n([\s\S]*?)\n {4}steps:/u)?.[1] ?? "";
 const ciApplications = [...matrix.matchAll(/^\s*- app: (.+)$/gmu)].map((match) => match[1].trim());
-if (JSON.stringify(ciApplications) !== JSON.stringify(["Summary", "Editor"])) {
-  fail("Windows matrix наразі повинен містити тільки Summary та Editor.");
+if (JSON.stringify(ciApplications) !== JSON.stringify(["Summary", "Editor", "Anonymizer"])) {
+  fail("Windows matrix має містити Summary, Editor та Anonymizer.");
 }
 if (workflow.includes("tauri.strips") || /BCS-Windows-Strips|StripsEditor|StripsRegistry/u.test(matrix)) {
   fail("Strips і Strips Registry тимчасово не повинні збиратися в Actions.");
 }
-if (packageJson.scripts?.["build:ci"] !== "npm run build && npm run build:editor") {
-  fail("build:ci наразі повинен збирати тільки Summary та Editor, без локальних варіантів Strips.");
+if (packageJson.scripts?.["build:ci"] !== "npm run build && npm run build:editor && npm run build:anonymizer") {
+  fail("build:ci має збирати Summary, Editor та Anonymizer.");
 }
 
 const configNames = (await readdir(tauriDirectory))
@@ -226,8 +226,8 @@ const configNames = (await readdir(tauriDirectory))
 
 for (const configName of configNames) {
   const config = JSON.parse(await readFile(path.join(tauriDirectory, configName), "utf8"));
-  if (configName === "tauri.editor.conf.json" && (config.bundle?.icon || config.bundle?.windows?.nsis)) {
-    fail("Редактор має успадковувати спільні іконки Windows.");
+  if (["tauri.editor.conf.json", "tauri.anonymizer.conf.json"].includes(configName) && (config.bundle?.icon || config.bundle?.windows?.nsis)) {
+    fail(`${configName} має успадковувати спільні іконки Windows.`);
   }
   if (Object.hasOwn(config?.bundle?.windows ?? {}, "signCommand")) {
     fail(`${configName} не повинен перевизначати спільну команду підпису.`);

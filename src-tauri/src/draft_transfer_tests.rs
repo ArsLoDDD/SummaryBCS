@@ -129,6 +129,14 @@ fn explicit_null_removes_only_its_target_variants_after_backing_up_and_keeps_unr
     seed(directory.path(), "OLD");
     save_to_directory(directory.path(), "template", "{\"untouched\":true}").unwrap();
     let unrelated = fs::read(draft_path(directory.path(), "template")).unwrap();
+    let summary = draft_path(directory.path(), "payments-summary");
+    save_to_directory(
+        directory.path(),
+        "payments-summary",
+        r#"{"month":"2026-11"}"#,
+    )
+    .unwrap();
+    let payroll = fs::read(&summary).unwrap();
     let mut payload: serde_json::Value = serde_json::from_str(&package("NEW")).unwrap();
     for variant in VARIANTS.iter().skip(1) {
         payload["workspaces"][variant] = serde_json::Value::Null;
@@ -145,6 +153,7 @@ fn explicit_null_removes_only_its_target_variants_after_backing_up_and_keeps_unr
         fs::read(draft_path(directory.path(), "template")).unwrap(),
         unrelated
     );
+    assert_eq!(fs::read(summary).unwrap(), payroll);
     no_pending(directory.path());
 }
 

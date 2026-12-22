@@ -5,7 +5,7 @@ import { reconcileBlocksForStructure, STRUCTURE_TYPES, type StructureType } from
 import { rosterConflict, rosterIndex } from "./rosterIdentity";
 import { restoreWorkspaceDraft, type WorkspaceDraft } from "./bcsWorkspaceDraft";
 import { restorePbdWorkspace, type PbdWorkspaceState } from "./pbdModel";
-import { restorePaymentsWorkspace, type PaymentsWorkspaceState } from "./paymentsModel";
+import { paymentsWorkspaceForStorage, restorePaymentsWorkspace, type PaymentsWorkspaceState } from "./paymentsModel";
 import { restoreCrewDocument, type CrewDocument } from "./crewRegister";
 import { restoreBrWorkspace, type BrWorkspaceState } from "./brModel";
 
@@ -38,6 +38,17 @@ function validateJsonTree(value: unknown): void {
   }
 }
 
+/** Use the exact same representation for backups and the encrypted draft.
+ * Expanding every automatic status back to its explanation can exceed the
+ * per-section limit even when the draft fits comfortably on disk. */
+export function serializeEditorDataBundle(bundle: EditorDataBundle): string {
+  const payments = bundle.workspaces["payments-editor"];
+  const stored = payments ? { ...bundle.workspaces, "payments-editor": paymentsWorkspaceForStorage(payments) } : bundle.workspaces;
+  const payload = JSON.stringify({ ...bundle, workspaces: stored });
+  if (bytes(payload) > EDITOR_DATA_MAX_BYTES) fail("Файл перевищує безпечний розмір.");
+  return payload;
+}
+
 /** Validate every section before any file write; incomplete but valid drafts are allowed. */
 export function restoreEditorDataBundle(raw: unknown): EditorDataBundle {
   validateJsonTree(raw);
@@ -66,7 +77,7 @@ export function restoreEditorDataBundle(raw: unknown): EditorDataBundle {
   try { if (sections["br-editor"] !== undefined && sections["br-editor"] !== null) br = restoreBrWorkspace(sections["br-editor"]); } catch { fail("Пошкоджено розділ БР."); }
   const bundle: EditorDataBundle = { format: "summary-bcs-editor-data", version: 1, createdAt: raw.createdAt, appVersion: raw.appVersion,
     workspaces: { editor: editor.draft, "pbd-editor": pbd, "payments-editor": payments, "crew-register-editor": legacy, "br-editor": br } };
-  if (bytes(JSON.stringify(bundle)) > EDITOR_DATA_MAX_BYTES) fail("Файл перевищує безпечний розмір.");
+  serializeEditorDataBundle(bundle);
   return bundle;
 }
 

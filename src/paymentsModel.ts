@@ -1,5 +1,5 @@
 import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
-import { currentBcsPaymentDate, restoreBcsPaymentSnapshots, type BcsPaymentSnapshot } from "./paymentSources";
+import { currentBcsPaymentDate, restoreBcsPaymentSnapshots, validServiceLocation, type BcsPaymentSnapshot } from "./paymentSources";
 import { validCrewDate } from "./crewRegister";
 
 export type PaymentStatus = "БР" | "БР30" | "30Б" | "30" | "ПУСТО";
@@ -31,7 +31,9 @@ export interface PaymentPerson {
   dayMarkers?: Record<string, PaymentDayMarker>;
   /** Source-derived facts are separate from explicit manual choices, including an explicit zero. */
   automaticDays?: Record<string, AutomaticPaymentDay>;
-  /** Forward-only calculation policy, never attendance or an arrival date. */
+  /** Last committed battalion admission. null means a card with no date yet. */
+  staffSince?: string | null;
+  /** Calculation policy only, never attendance. */
   baseline30Windows?: PaymentBaselineWindow[];
   baseline30Active?: boolean;
 }
@@ -82,6 +84,15 @@ export function paymentBcsStatusLabel(location?: string): string {
   const value = canonical(location ?? "");
   if (value === "ПТЗ НОВОСТАВ") return "ПТЗ";
   return ["ВІДР", "ВІДП", "ЛІК", "НАВЧ", "ПТЗ"].includes(value) ? value : "";
+}
+/** Used for ordinary BCS captures and the compact cache of service-only days. */
+export function paymentBcsEvidence(date: string, value: string, note = ""): { status: PaymentStatus; priority: number; details: string; exclusion?: boolean } {
+  const location = canonical(value);
+  const details = `БЧС ${date.split("-").reverse().join(".")}: ${value.trim() || "місцезнаходження не вказано"}${note.trim() ? ". " + note.trim() : ""}.`;
+  const marker = paymentBcsStatusLabel(location);
+  if (marker) return { status: "ПУСТО", priority: 950, details: details + ` За цей день зафіксовано ${marker}. Правила нарахування для цієї позначки ще не задано; автоматична сума не призначається.`, exclusion: true };
+  if (["НА ПОЗИЦІЇ", "ЗБЗ", "ПБЗ"].includes(location)) return { status: "БР30", priority: 600, details: details + " Підтверджена присутність на позиції; без особистого вильоту чи іншого підтвердженого завдання на 100 — 30." };
+  return { status: "30", priority: 400, details };
 }
 export function paymentTone(status?: PaymentStatus): string { return PAYMENT_OPTIONS.find((option) => option.value === status)?.tone ?? "empty"; }
 export function mergePaymentBaselineWindows(windows: readonly PaymentBaselineWindow[]): PaymentBaselineWindow[] {
@@ -233,7 +244,7 @@ export function effectivePaymentDay(person: PaymentPerson, date: string): { stat
   if (person.dayMarkers?.[date]) return { status: "ПУСТО", source: "manual", details: `Встановлено вручну: ${person.dayMarkers[date]}. Для цієї позначки автоматичну суму не призначено.${automatic ? " За джерелами: " + automatic.details : ""}`, sourceIds: automatic ? [...automatic.sourceIds] : [], ...location };
   if (Object.hasOwn(person.days, date)) return { status: person.days[date], source: "manual", details: automatic ? `Встановлено вручну. За джерелами: ${automatic.details}` : "Встановлено вручну; підтверджених даних за цей день немає.", sourceIds: automatic ? [...automatic.sourceIds] : [], ...location };
   if (automatic) return { status: automatic.status, source: automatic.source, details: automatic.details, sourceIds: [...automatic.sourceIds], ...location };
-  return paymentBaselineStatus(person, date) ? { status: "30", source: "default", details: "Базове 30 за погодженим правилом від моменту початку обліку в програмі. Запису БЧС або ПБД за цей день немає; це не факт місцезнаходження.", sourceIds: [] } : { source: "none", details: "За цей день немає підтверджених даних у БЧС або ПБД.", sourceIds: [] };
+  return paymentBaselineStatus(person, date) ? { status: "30", source: "default", details: person.staffSince ? "Базове 30 від дати зарахування до штату. Стан за день не підтверджено. Перевірте історію або ПБД." : "Базове 30 за погодженим правилом від моменту початку обліку в програмі. Запису БЧС або ПБД за цей день немає; це не факт місцезнаходження.", sourceIds: [] } : { source: "none", details: "За цей день немає підтверджених даних у БЧС або ПБД.", sourceIds: [] };
 }
 export function effectivePaymentStatus(person: PaymentPerson, date: string): PaymentStatus | undefined { return person.discipline || person.dayMarkers?.[date] ? "ПУСТО" : person.days[date] ?? person.automaticDays?.[date]?.status ?? paymentBaselineStatus(person, date); }
 export function paymentCounts(person: PaymentPerson, month?: string) {
@@ -283,6 +294,27 @@ function text(value: unknown, maximum = 32767): value is string {
   });
 }
 function fail(): never { throw new Error("Чернетка виплат має невідомий або пошкоджений формат. Початкові дані не змінено."); }
+/** The 20 MB workspace holds every month. A service-only day can be restored
+ * from one status. Never compact a mixed source, manual decision or legacy day. */
+export function paymentsWorkspaceForStorage(state: PaymentsWorkspaceState) {
+  const months = Object.fromEntries(Object.entries(state.months).map(([key, month]) => [key, {
+    ...month, people: month.people.map((person) => {
+      if (person.staffSince === undefined || !person.automaticDays) return person;
+      const automaticDays = Object.fromEntries(Object.entries(person.automaticDays).map(([date, fact]) => {
+        const single = fact.source === "bcs" && !fact.pbdEvidence && !fact.legacyPbdHold
+          && fact.sourceIds.length === 1 && fact.sourceIds[0] === `service:${date}:${person.sourceKey}`;
+        return [date, single && fact.bcsLocation && validServiceLocation(fact.bcsLocation) ? fact.bcsLocation : fact];
+      }));
+      return { ...person, automaticDays };
+    }),
+  }]));
+  return { ...state, months };
+}
+
+export function serializePaymentsWorkspace(state: PaymentsWorkspaceState): string {
+  return JSON.stringify(paymentsWorkspaceForStorage(state));
+}
+
 /** Strict restoration: a bad record rejects the whole payload, never silently drops facts. */
 export function restorePaymentsWorkspace(value: unknown): PaymentsWorkspaceState {
   if (!object(value) || value.version !== 1 || !text(value.selectedMonth, 7) || !validPaymentMonth(value.selectedMonth) || !object(value.months)) return fail();
@@ -305,6 +337,7 @@ export function restorePaymentsWorkspace(value: unknown): PaymentsWorkspaceState
         if (!object(person.dayMarkers) || Object.entries(person.dayMarkers).some(([date, marker]) => !allowedDates.has(date) || !isPaymentDayMarker(marker) || Object.hasOwn(person.days as object, date))) return fail();
         dayMarkers = { ...person.dayMarkers } as Record<string, PaymentDayMarker>;
       }
+      if (person.staffSince !== undefined && person.staffSince !== null && (typeof person.staffSince !== "string" || !validCrewDate(person.staffSince))) return fail();
       let baseline30Windows: PaymentBaselineWindow[] | undefined;
       if (person.baseline30Windows !== undefined || person.baseline30Active !== undefined) {
         if (!Array.isArray(person.baseline30Windows) || person.baseline30Windows.length > 1000 || typeof person.baseline30Active !== "boolean") return fail();
@@ -319,6 +352,14 @@ export function restorePaymentsWorkspace(value: unknown): PaymentsWorkspaceState
         if (!object(person.automaticDays)) return fail();
         automaticDays = {};
         for (const [date, fact] of Object.entries(person.automaticDays)) {
+          if (typeof fact === "string") {
+            if (person.staffSince === undefined || !allowedDates.has(date) || !validServiceLocation(fact)) return fail();
+            const sourceId = `service:${date}:${person.sourceKey}`;
+            if (!text(sourceId, 2048)) return fail();
+            const { status, details } = paymentBcsEvidence(date, fact);
+            automaticDays[date] = { status, source: "bcs", details, sourceIds: [sourceId], bcsLocation: fact };
+            continue;
+          }
           if (!allowedDates.has(date) || !object(fact) || !PAYMENT_OPTIONS.some((option) => option.value === fact.status) || !["pbd", "bcs"].includes(String(fact.source)) || !text(fact.details) || !Array.isArray(fact.sourceIds) || fact.sourceIds.length > 1000 || fact.sourceIds.some((id) => !text(id, 2048) || !id)) return fail();
           let pbdEvidence: PbdPaymentEvidence | undefined;
           if (fact.pbdEvidence !== undefined) {

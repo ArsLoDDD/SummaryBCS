@@ -2,6 +2,7 @@ import { editorPersonnelRows, normalizeEditorData, type BcsEditorData, type BcsP
 import { crewFlightData, FLIGHT_DATA_LABELS, LEGACY_FLIGHT_STRING_FIELDS, validFlightAircraftList, type FlightPlanByBlock } from "./flightPlan";
 import { FLIGHT_WEATHER_FIELDS } from "./flightWeather";
 import { validCrewDate } from "./crewRegister";
+import { serviceFields } from "./serviceHistory";
 import { paymentBcsFingerprint, validPaymentBcsFingerprint } from "./paymentBcsLive";
 import { validPaymentBcsAccounting, type PaymentBcsAccounting } from "./paymentBcsAccounting";
 import { restoreAttendancePeriods, type AttendancePeriod } from "./attendancePeriods";
@@ -123,7 +124,10 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
       try { attendancePeriods = restoreAttendancePeriods(person.attendancePeriods); } catch { return null; }
       if (typeof person.attendanceHistoryFrom === "string" && attendancePeriods[0] && person.attendanceHistoryFrom > attendancePeriods[0].startDate) return null;
     }
+    let service;
+    try { service = serviceFields(person); } catch { return null; }
     peopleBySlot[key] = {
+      ...service,
       ...(typeof person.callsign === "string" ? { callsign: person.callsign } : {}),
       ...(typeof person.phone === "string" ? { phone: person.phone } : {}),
       ...(typeof person.positionIndex === "string" && person.positionIndex.trim() ? { positionIndex: person.positionIndex.trim() } : {}),

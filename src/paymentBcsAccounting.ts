@@ -1,9 +1,10 @@
 import { validCrewDate } from "./crewRegister";
-import { bcsPaymentPeople, type BcsPaymentPerson } from "./paymentSources";
+import { bcsPaymentPeople, type BcsPaymentPerson, type PaymentRosterPerson } from "./paymentSources";
 import type { BcsEditorData } from "./bcsEditorData";
 
 interface AccountingChange { date: string; present: boolean }
 type AccountingIdentity = Pick<BcsPaymentPerson, "sourceKey" | "fullName"> & Partial<Pick<BcsPaymentPerson, "rank" | "position" | "unitName" | "category">>;
+type AccountingRow = AccountingIdentity & Pick<PaymentRosterPerson, "service" | "legacyBattalion">;
 export interface PaymentBcsAccountingPerson extends AccountingIdentity { changes: AccountingChange[] }
 /** Membership policy, not attendance. Written only by completed BCS edits. */
 export interface PaymentBcsAccounting { version: 1; people: PaymentBcsAccountingPerson[] }
@@ -52,7 +53,7 @@ export function recordPaymentBcsAccounting(accounting: PaymentBcsAccounting | un
 }
 
 /** Also used once to recover membership from already archived legacy BCS. */
-export function recordPaymentAccountingPeople(accounting: PaymentBcsAccounting | undefined, current: readonly AccountingIdentity[], date: string, before?: readonly AccountingIdentity[]): PaymentBcsAccounting {
+export function recordPaymentAccountingPeople(accounting: PaymentBcsAccounting | undefined, current: readonly AccountingRow[], date: string, before?: readonly AccountingRow[]): PaymentBcsAccounting {
   if (!validCrewDate(date)) return accounting ?? emptyPaymentBcsAccounting();
   const old = accounting ?? emptyPaymentBcsAccounting();
   const names = new Map<string, number>(); const oldNames = new Map<string, number>();
@@ -70,6 +71,21 @@ export function recordPaymentAccountingPeople(accounting: PaymentBcsAccounting |
     const previous = index !== undefined && !used.has(index) ? old.people[index] : undefined;
     if (previous && index !== undefined) used.add(index);
     const oldInput = previousById.get(id);
+    // Editing a status on an old card must not discard a prior accounting
+    // record. Removing an explicit admission, on the other hand, is an edit.
+    if (person.legacyBattalion || person.service && !person.service.staffSince && oldInput && !oldInput.service?.staffSince) {
+      if (previous) people.push(previous);
+      continue;
+    }
+    // A partial battalion import is not a fresh membership confirmation for
+    // everyone. An edited admission date replaces its previous value, even if
+    // moved later or cleared. Dated attendance lives on the service card.
+    if (person.service) {
+      const { sourceKey, fullName, rank, position, unitName, category } = person;
+      const since = person.service.staffSince;
+      if (since) people.push({ sourceKey, fullName, rank, position, unitName, category, changes: [{ date: since, present: true }] });
+      continue;
+    }
     // An unrelated historical status edit must not move a later newcomer's
     // admission back in time merely because today's roster contains them.
     const unchanged = oldInput && JSON.stringify(oldInput) === JSON.stringify(person);

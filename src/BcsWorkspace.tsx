@@ -21,6 +21,9 @@ import { archiveDocument, enqueueArchive } from "./editorArchive";
 import { readArchiveSettings, writeArchiveSettings, type EditorArchiveSettings } from "./editorArchiveSettings";
 import { journalDate } from "./documentDate";
 import { validCrewDate } from "./crewRegister";
+import { BcsImportDialog, type PendingBattalionImport } from "./BcsImportDialog";
+import { readWorkbook, summaryGroups } from "./bcsWorkbookImport";
+import { recordServiceDay } from "./serviceHistory";
 import { EditorDialog } from "./EditorDialog";
 import {
   assignEditorPerson,
@@ -350,6 +353,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   const [donePath, setDonePath] = useState("");
   const [notice, setNotice] = useState("");
   const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [battalionImport, setBattalionImport] = useState<PendingBattalionImport | null>(null);
   const [pendingImport, setPendingImport] = useState<RestoredWorkspace | null>(null);
   const [draftLoadBlocked, setDraftLoadBlocked] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -836,6 +840,17 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     }
     const key = personKey(blockId, index);
     const nextValue = field === "fullName" ? formatFullName(value) : value;
+    if (battalion && field === "location") {
+      try {
+        const person = peopleBySlot[key] ?? emptyPerson(blockId);
+        const updated = recordServiceDay(person, reportDate, nextValue, "bcs");
+        applyEditorData((current) => ({
+          ...current, peopleBySlot: { ...current.peopleBySlot, [key]: { ...(current.peopleBySlot[key] ?? person), blockId,
+            location: nextValue, serviceHistory: updated.serviceHistory } },
+        }), true, true);
+      } catch (cause) { setError(messageFrom(cause)); }
+      return;
+    }
     applyEditorData((current) => ({
       ...current,
       peopleBySlot: {
@@ -859,8 +874,14 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     } catch (error) { setError(messageFrom(error)); }
   }
 
-  async function applyWorkbookImport(restored: RestoredWorkspace) {
+  async function applyWorkbookImport(restored: RestoredWorkspace, before?: string, sourceDate = restored.draft.reportDate) {
+    if (busyRef.current && before !== undefined) return;
     setPendingImport(null);
+    setBattalionImport(null);
+    if (before !== undefined && before !== latestDraftPayload.current) {
+      setError("За час перегляду БЧС змінився. Повторно виберіть файл для перевірки змін.");
+      return;
+    }
     setBusy(true);
     setError("");
     setDonePath("");
@@ -872,15 +893,24 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       const backupPath = await invoke<string | null>("backup_workspace_draft", { variant });
       // An explicit dated workbook import is a committed BCS, unlike ordinary
       // startup restoration of an old draft whose first edit date is unknown.
-      const imported = { ...restored, draft: { ...restored.draft, paymentAccounting: recordPaymentBcsAccounting(core.paymentAccounting, restored.data, restored.draft.reportDate) } };
-      await saveQueue.enqueue(JSON.stringify(imported.draft));
+      const paymentAccounting = recordPaymentBcsAccounting(core.paymentAccounting, restored.data, sourceDate, before ? editorData : undefined);
+      const imported = { ...restored, draft: { ...restored.draft, paymentAccounting } };
+      const payload = JSON.stringify(imported.draft);
+      if (new TextEncoder().encode(payload).length > 20 * 1024 * 1024) throw new Error("Після імпорту дані перевищать 20 МБ. Попередню чернетку збережено.");
+      if (!restoreWorkspaceDraft(imported.draft)) throw new Error("Нову чернетку не вдалося перевірити. Імпорт скасовано.");
+      if (before !== undefined && before !== latestDraftPayload.current) throw new Error("БЧС змінився. Повторіть імпорт.");
+      await saveQueue.enqueue(payload);
       await saveQueue.flush();
       applyRestoredWorkspace(imported);
       setDraftLoadBlocked(false);
       setDraftReady(true);
       setDraftStatus("saved");
       setEditorTab("data");
-      setNotice(`Імпортовано: ${totalSlots(restored.data.blocks)} місць, ${restored.data.blocks.length} підрозділів, ${restored.data.positions.length} позицій.${backupPath ? " Попередню чернетку збережено в резервній копії." : ""}`);
+      if (before) onDataTabChange?.("people");
+      const summary = before
+        ? `БЧС за ${formatDateForSheet(sourceDate)} опрацьовано. У батальйоні ${rosterIndex(restored.data).byName.size} осіб.`
+        : `Імпортовано: ${totalSlots(restored.data.blocks)} місць, ${restored.data.blocks.length} підрозділів, ${restored.data.positions.length} позицій.`;
+      setNotice(summary + (backupPath ? " Попередню чернетку збережено в резервній копії." : ""));
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -891,18 +921,22 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   async function importWorkbook() {
     if (!tauriAvailable || busy) return;
     try {
-      const selected = await open({ title: "Імпортувати БЧС підрозділу", multiple: false,
+      const selected = await open({ title: "Імпортувати БЧС підрозділу або зведений БЧС", multiple: false,
         filters: [{ name: "БЧС Excel", extensions: ["xlsx"] }],
       });
       if (typeof selected !== "string") return;
       setBusy(true);
       setError("");
       const imported = await invoke<Record<string, unknown>>("import_bcs_editor", { path: selected });
-      const restored = restoreWorkspaceDraft({ ...imported, importWarnings: imported.warnings });
-      if (!restored) throw new Error("Не вдалося відновити структуру імпортованого БЧС.");
-      const duplicate = rosterConflict(restored.data);
-      if (duplicate) throw new Error(`Файл не імпортовано. ${duplicate}`);
       setBusy(false);
+      if (battalion || imported.structureType === "battalion" || imported.summaryUnits !== undefined) {
+        const before = latestDraftPayload.current;
+        const current = restoreWorkspaceDraft(JSON.parse(before));
+        if (!current) throw new Error("Перевірте поточні дані редактора перед імпортом.");
+        setBattalionImport({ raw: imported, current, groups: summaryGroups(imported), before });
+        return;
+      }
+      const restored = readWorkbook(imported);
       const hasCurrentData = unitName.trim() || battalion || Object.values(peopleBySlot).some(personHasAnyData) || positions.length > 0 || draftLoadBlocked;
       if (hasCurrentData) setPendingImport(restored);
       else await applyWorkbookImport(restored);
@@ -1041,6 +1075,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
             </div>
           </> : <p>До БЧС увійдуть усі люди, зокрема з вимкнених підрозділів. Перевірте штат нової структури. Групування за основними підрозділами й позначки включення буде втрачено.</p>}
         </EditorDialog>}
+        {battalionImport && <BcsImportDialog pending={battalionImport} onClose={() => setBattalionImport(null)}
+          onApply={({ restored }) => void applyWorkbookImport(restored, battalionImport.before, String(battalionImport.raw.reportDate))} />}
         {pendingImport && <EditorDialog title="Імпортувати БЧС?" className="editor-confirm-dialog" submitLabel="Імпортувати"
           onClose={() => setPendingImport(null)} onSubmit={(event) => { event.preventDefault(); void applyWorkbookImport(pendingImport); }}>
           <p>Файл містить {pendingImport.data.blocks.length} підрозділів і {totalSlots(pendingImport.data.blocks)} місць для людей. Поточні дані будуть замінені. Перед заміною програма збереже їхню зашифровану резервну копію.</p>
@@ -1100,6 +1136,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
 
           {currentView === "data" ? (
             <BcsDataPanel
+              reportDate={reportDate}
               navigation={dataNavigation}
               scrollMemory={scrollMemory}
               battalionUnit={group?.id}

@@ -1,6 +1,7 @@
 import battalionUnits from "./shared/battalion-units.json";
 import bcsSchema from "./shared/bcs-schema.json";
 import type { AttendancePeriod } from "./attendancePeriods";
+import type { ServiceEvent } from "./serviceHistory";
 
 export type StructureType = "battalion" | "company" | "platoon" | "independent" | "custom";
 export type BlockKind =
@@ -43,6 +44,10 @@ export function isValidAttachedFrom(value: unknown): value is string {
 }
 
 export interface PersonInput {
+  /** Local battalion record. Never included in the BCS spreadsheet. */
+  staffSince?: string;
+  territory?: string;
+  serviceHistory?: ServiceEvent[];
   /** Parent unit, supplied only for a person attached from another unit. */
   attachedFrom?: string;
   callsign?: string;
@@ -398,7 +403,8 @@ function hasMeaningfulText(value: string): boolean {
 }
 
 export function personHasAnyData(person: PersonInput): boolean {
-  return Boolean(person.trainingLocation || person.attendanceHistoryFrom || person.attendancePeriods?.length) || [
+  return Boolean(person.staffSince || person.territory || person.serviceHistory?.length
+    || person.trainingLocation || person.attendanceHistoryFrom || person.attendancePeriods?.length) || [
     person.callsign ?? "",
     person.phone ?? "",
     person.attachedFrom ?? "",
@@ -445,9 +451,13 @@ export function peopleForExport(
   return blocks.flatMap((block) =>
     orderedPersonSlots(block, peopleBySlot).map((index) => {
       const person = peopleBySlot[personKey(block.id, index)] ?? emptyPerson(block.id);
-      if (person.positionIndex === undefined) return person;
+      if (person.positionIndex === undefined && person.staffSince === undefined
+        && person.territory === undefined && person.serviceHistory === undefined) return person;
       const exported = { ...person };
       delete exported.positionIndex;
+      delete exported.staffSince;
+      delete exported.territory;
+      delete exported.serviceHistory;
       return exported;
     }),
   );

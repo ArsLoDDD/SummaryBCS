@@ -1,0 +1,273 @@
+import { validCrewDate } from "./crewRegister";
+import { currentBcsPaymentDate } from "./paymentSources";
+import { currentPaymentMonth, isPaymentDayMarker, paymentBcsEvidence, paymentBcsStatusLabel,
+  paymentDays, type PaymentDayChoice } from "./paymentsModel";
+import { LOCATIONS } from "./structure";
+import { payInService, payUnitOnDate, validatePayProfile } from "./summaryPayPeriods";
+import { payPersonId, paySourceKey, validPayChoice } from "./summaryPayStorage";
+import type { PayBcsFile, PayBcsPerson, PayCell, PayFile, PayPbdFact, PayPlacement, PayProfile, PayRow, SummaryPayState } from "./summaryPayTypes";
+
+export { restoreSummaryPay, serializeSummaryPay } from "./summaryPayStorage";
+export function newSummaryPay(): SummaryPayState {
+  return { version: 1, month: currentPaymentMonth(), defaultStart: "", files: [], profiles: {}, edits: {} };
+}
+
+export function payChoiceLabel(choice: PaymentDayChoice): string {
+  return ({ БР: "100", БР30: "БР 30", "30Б": "10", ПУСТО: "Без виплати" } as Partial<Record<PaymentDayChoice, string>>)[choice] ?? choice;
+}
+
+export function setPayProfile(state: SummaryPayState, id: string, value: PayProfile): SummaryPayState {
+  const profile = validatePayProfile(value);
+  const profiles = { ...state.profiles };
+  if (profile.periods?.length || profile.units?.length) profiles[id] = profile;
+  else delete profiles[id];
+  return { ...state, profiles };
+}
+
+interface History {
+  id: string;
+  bcs: Map<string, PayBcsPerson>;
+  dates: string[];
+  pbd: Map<string, PayPbdFact[]>;
+}
+interface RosterOrder {
+  month?: string;
+  units: string[];
+  placements: Map<string, Map<string, PayPlacement>>;
+}
+export interface PaySourceIndex extends RosterOrder {
+  people: Map<string, History>;
+  bcsDays: Set<string>;
+  unmatched: { name: string; dates: string[] }[];
+  earliest: string;
+}
+const nameCache = new WeakMap<PayBcsPerson | PayPbdFact, string>();
+function idOf(entry: PayBcsPerson | PayPbdFact) {
+  const cached = nameCache.get(entry);
+  if (cached) return cached;
+  const id = payPersonId(entry.fullName);
+  nameCache.set(entry, id);
+  return id;
+}
+
+// The newer sheet is authoritative. Insert a missing run beside its nearest
+// surviving neighbour, without ever reordering rows from the newer sheet.
+function extendOrder(current: string[], older: string[]) {
+  if (!current.length) return older;
+  const existing = new Set(current);
+  const before = new Map<string, string[]>();
+  let pending: string[] = [];
+  let last: string | undefined;
+  for (const key of older) {
+    if (!existing.has(key)) pending.push(key);
+    else {
+      if (pending.length) before.set(key, pending);
+      pending = [];
+      last = key;
+    }
+  }
+  if (last === undefined) return current.concat(pending);
+  if (!pending.length && !before.size) return current;
+  const result: string[] = [];
+  for (const key of current) {
+    const extra = before.get(key);
+    if (extra) result.push(...extra);
+    result.push(key);
+    if (key === last) result.push(...pending);
+  }
+  return result;
+}
+
+// A person can occupy a different row and block in each reporting unit.
+// Resolve those positions independently for the unit filter, then display a
+// single row under their last active unit in the unfiltered month.
+function rosterOrder(files: PayFile[], month?: string): RosterOrder {
+  const sheets = files.filter((file): file is PayBcsFile => file.kind === "bcs").sort((a, b) => b.date.localeCompare(a.date));
+  const first = month ? sheets.findIndex((f) => f.date.slice(0, 7) <= month) : 0;
+  const ordered = first < 0 ? sheets.reverse() : sheets.slice(first).concat(sheets.slice(0, first).reverse());
+  let units: string[] = [];
+  const sections = new Map<string, string[]>();
+  const members = new Map<string, string[]>();
+  const names = new Map<string, string>();
+  const assigned = new Map<string, Map<string, string>>();
+  for (const sheet of ordered) {
+    const day = new Map<string, string[]>();
+    const rows = new Map<string, string[]>();
+    const repeats = new Map<string, number>();
+    let previous = "", block = "";
+    for (const person of sheet.people) {
+      const { unit, section = "" } = person;
+      const id = idOf(person);
+      const key = JSON.stringify([unit, section]);
+      if (key !== previous) {
+        previous = key;
+        const occurrence = (repeats.get(key) ?? 0) + 1;
+        repeats.set(key, occurrence);
+        block = occurrence + key;
+        names.set(block, section);
+        if (!day.has(unit)) day.set(unit, []);
+        day.get(unit)!.push(block);
+        rows.set(block, []);
+      }
+      if (!assigned.has(unit)) assigned.set(unit, new Map());
+      const byPerson = assigned.get(unit)!;
+      if (!byPerson.has(id)) byPerson.set(id, block);
+      if (byPerson.get(id) === block) rows.get(block)!.push(id);
+    }
+    units = extendOrder(units, [...day.keys()]);
+    for (const [unit, labels] of day) sections.set(unit, extendOrder(sections.get(unit) ?? [], labels));
+    for (const [label, ids] of rows) members.set(label, extendOrder(members.get(label) ?? [], ids));
+  }
+  const placements: RosterOrder["placements"] = new Map();
+  let order = 0, sectionOrder = 0;
+  for (const unit of units) {
+    for (const block of sections.get(unit)!) {
+      sectionOrder++;
+      for (const id of members.get(block)!) {
+        if (!placements.has(id)) placements.set(id, new Map());
+        placements.get(id)!.set(unit, { order: order++, section: names.get(block)!, sectionOrder });
+      }
+    }
+  }
+  return { units, placements, month };
+}
+
+/** Derive identities from all BCS sources before linking any PBD. Source order
+ * cannot influence a match. A missing person is never created from prose. */
+export function indexPaySources(files: PayFile[], month?: string): PaySourceIndex {
+  const people = new Map<string, History>();
+  const bcsDays = new Set<string>();
+  const ids = new Set<string>();
+  const unmatched = new Map<string, { name: string; dates: string[] }>();
+  let earliest = "";
+  function observe(date: string) { if (!earliest || date < earliest) earliest = date; }
+  for (const file of [...files].sort((a, b) => a.date.localeCompare(b.date))) {
+    if (ids.has(paySourceKey(file))) throw new Error("Два файли одного типу за одну дату. Виберіть потрібну версію.");
+    ids.add(paySourceKey(file));
+    observe(file.date);
+    if (file.kind !== "bcs") continue;
+    bcsDays.add(file.date);
+    for (const entry of file.people) {
+      const id = idOf(entry);
+      let history = people.get(id);
+      if (!history) {
+        history = { id, bcs: new Map(), dates: [], pbd: new Map() };
+        people.set(id, history);
+      }
+      if (history.bcs.has(file.date)) throw new Error("Повтор ПІБ за один день у БЧС.");
+      history.dates.push(file.date);
+      history.bcs.set(file.date, entry);
+    }
+  }
+  for (const file of files) {
+    if (file.kind !== "pbd") continue;
+    for (const fact of file.facts) {
+      const id = idOf(fact);
+      const person = people.get(id);
+      if (!person) {
+        const item = unmatched.get(id) ?? { name: fact.fullName, dates: [] as string[] };
+        if (!item.dates.includes(fact.date)) item.dates.push(fact.date);
+        unmatched.set(id, item);
+        continue;
+      }
+      const facts = person.pbd.get(fact.date) ?? [];
+      facts.push(fact);
+      person.pbd.set(fact.date, facts);
+    }
+  }
+  return { people, bcsDays, ...rosterOrder(files, month), unmatched: [...unmatched.values()], earliest };
+}
+
+export function payDefaultStart(state: SummaryPayState, index: PaySourceIndex) {
+  return state.defaultStart || (index.earliest.slice(0, 7) || state.month) + "-01";
+}
+
+function resolveCell(date: string, bcs: PayBcsPerson | undefined, pbd: PayPbdFact[], manual: PaymentDayChoice | undefined,
+  active: boolean, autoUnit: string, unit: string, hasBcs: boolean, today: string): PayCell {
+  const issues: string[] = [];
+  const status = bcs?.location ?? "";
+  const marker = paymentBcsStatusLabel(status);
+  const pbdCode = pbd.some((fact) => fact.status === "БР") ? "БР"
+    : pbd.some((fact) => fact.status === "БР30") ? "БР30" : undefined;
+  let automatic: PaymentDayChoice | undefined;
+  if (date > today) {
+    if (bcs || pbd.length) issues.push("Майбутня дата. Автоматичну позначку відкладено.");
+  } else if (isPaymentDayMarker(marker)) {
+    automatic = marker;
+    if (pbdCode) issues.push("У БЧС є позначка відсутності, а в ПБД є участь. Звірте обидва джерела.");
+  } else if (status === "СЗЧ" || status === "АЛКО") {
+    issues.push("Перевірте позначку " + status + " у БЧС. Потрібне ручне рішення.");
+  } else {
+    if (bcs && !LOCATIONS.includes(status)) issues.push("У БЧС відсутній або невідомий статус.");
+    if (pbdCode) automatic = pbdCode;
+    else if (bcs && LOCATIONS.includes(status)) automatic = paymentBcsEvidence(date, status).status;
+  }
+  if (pbd.some((f) => !f.status)) issues.push("За ПБД є непідтверджені підстави.");
+  if (pbd.length && hasBcs && !bcs) issues.push("Є запис ПБД, але за цей день людини немає у БЧС.");
+  const choice = active ? manual ?? automatic : undefined;
+  const issue = !active
+    ? (bcs || pbd.length || manual ? "Є дані поза періодом у штаті. Перевірте дати в картці." : undefined)
+    : !unit && (choice || pbd.length) ? "Уточніть підрозділ за цей день у картці."
+    : manual ? undefined : issues.join(" ") || undefined;
+  return { date, bcs, pbd, manual, automatic, active, autoUnit, unit, choice, issue };
+}
+
+// A change of unit proves neither the transfer date in a gap nor any payment.
+// Use a stable neighbouring unit only if the observations agree.
+function rowFor(history: History, state: SummaryPayState, index: PaySourceIndex, days: string[], start: string, today: string): PayRow {
+  const { id, bcs, dates, pbd } = history;
+  const firstSeen = dates[0], lastSeen = dates[dates.length - 1];
+  const profile = state.profiles[id];
+  const edits = state.edits[id];
+  let cursor = 0;
+  let display = bcs.get(firstSeen)!;
+  let group = "";
+  const cells = days.map((date) => {
+    while (cursor < dates.length && dates[cursor] <= date) display = bcs.get(dates[cursor++])!;
+    const fact = bcs.get(date);
+    const next = bcs.get(dates[cursor]);
+    const autoUnit = fact?.unit ?? (next && next.unit !== display.unit ? "" : display.unit);
+    const unit = payUnitOnDate(profile, date) ?? autoUnit;
+    const active = payInService(profile, start, date);
+    if (active && unit) group = unit;
+    return resolveCell(date, fact, pbd.get(date) ?? [], edits?.[date], active, autoUnit, unit, index.bcsDays.has(date), today);
+  });
+  return { id, fullName: display.fullName, rank: display.rank, unit: group || display.unit, cells, firstSeen, lastSeen,
+    servicePeriods: profile?.periods?.length ? profile.periods : [{ from: start }] };
+}
+
+export function payMonthRows(state: SummaryPayState, index = indexPaySources(state.files, state.month), today = currentBcsPaymentDate()): PayRow[] {
+  const days = paymentDays(state.month);
+  const start = payDefaultStart(state, index);
+  const order = index.month === state.month ? index : rosterOrder(state.files, state.month);
+  const groups = new Map(order.units.map((unit, i) => [unit, i]));
+  const rows = Array.from(index.people.values(), (history) => {
+    const row = rowFor(history, state, index, days, start, today);
+    row.placementByUnit = order.placements.get(row.id);
+    if (!groups.has(row.unit)) groups.set(row.unit, groups.size);
+    return row;
+  });
+  const position = (row: PayRow) => row.placementByUnit?.get(row.unit)?.order ?? Number.MAX_SAFE_INTEGER;
+  return rows.sort((a, b) => groups.get(a.unit)! - groups.get(b.unit)! || position(a) - position(b));
+}
+
+export function changePayDays(state: SummaryPayState, id: string, from: string, through: string,
+  choice: PaymentDayChoice | undefined, filterUnit = "", index = indexPaySources(state.files)): SummaryPayState {
+  if (!validCrewDate(from) || !validCrewDate(through) || from > through
+    || from.slice(0, 7) !== state.month || through.slice(0, 7) !== state.month
+    || (choice !== undefined && !validPayChoice(choice))) throw new Error("Вкажіть правильний проміжок у межах вибраного місяця.");
+  const history = index.people.get(id);
+  if (!history) throw new Error("ПІБ не знайдено в наявних БЧС.");
+  const row = rowFor(history, state, index, paymentDays(state.month), payDefaultStart(state, index), currentBcsPaymentDate());
+  const selected = row.cells.filter((c) => c.date >= from && c.date <= through && c.active && (!filterUnit || c.unit === filterUnit));
+  if (!selected.length) throw new Error("У цьому проміжку немає доступних днів.");
+  const edits = { ...state.edits };
+  const values = { ...edits[id] };
+  for (const { date } of selected) {
+    if (choice === undefined) delete values[date];
+    else values[date] = choice;
+  }
+  if (Object.keys(values).length) edits[id] = values;
+  else delete edits[id];
+  return { ...state, edits };
+}

@@ -303,6 +303,49 @@ fn large_battalion_2477_people_97_vacancies_12_units_one_authoritative_strength(
             &xlsx::read_sheet(&mut archive, "Аналітика").unwrap(),
             &order,
         );
+        let editor =
+            crate::editor_import::import_bcs_editor(path.to_string_lossy().into_owned()).unwrap();
+        let data = serde_json::to_value(editor).unwrap();
+        assert_eq!(data["unitName"], "Зразок");
+        assert_eq!(data["reportDate"], "2026-12-14");
+        assert_eq!(data["structureType"], "battalion");
+        assert_eq!(data["battalionTotal"], true);
+        assert_eq!(data["authorizedStrength"], 2840);
+        let sources = data["summaryUnits"].as_array().unwrap();
+        assert_eq!(sources.len(), order.len());
+        let blocks = data["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 72);
+        let slots = data["peopleBySlot"].as_object().unwrap();
+        assert_eq!(slots.len(), 2574);
+        assert_eq!(slots.values().filter(|p| p["fullName"] != "").count(), 2477);
+        let mut all_ids = BTreeSet::new();
+        for (source, unit) in sources.iter().zip(order) {
+            let (parent, name, _, _) = UNITS[unit];
+            assert_eq!(source["name"], name);
+            assert_eq!(source["battalionUnit"], parent);
+            let ids = source["blockIds"].as_array().unwrap();
+            assert_eq!(ids.len(), 6);
+            let mut people = Vec::new();
+            for id in ids {
+                assert!(all_ids.insert(id.as_str().unwrap()));
+                let block = blocks.iter().find(|block| block["id"] == *id).unwrap();
+                assert_eq!(block["battalionUnit"], parent);
+                let expected = match unit {
+                    3 => 234,
+                    4 => 241,
+                    _ => 0,
+                };
+                assert_eq!(block["battalionStrength"], expected);
+                for slot in 0..block["slots"].as_u64().unwrap() {
+                    let person = &slots[&format!("{}:{slot}", id.as_str().unwrap())];
+                    assert_eq!(person["blockId"], *id);
+                    if person["fullName"] != "" {
+                        people.push(person["fullName"].as_str().unwrap());
+                    }
+                }
+            }
+            assert_eq!(people, names[unit]);
+        }
         let parsed = parse_file(&path).unwrap();
         let actual = parsed
             .rows

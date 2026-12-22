@@ -64,6 +64,11 @@ jobs:
             bundle_command: npm run tauri -- bundle --config src-tauri/tauri.editor.conf.json --bundles nsis --no-sign --no-binary-patching
             artifact_name: BCS-Windows-Editor
             binary_name: BCSEditor
+          - app: Anonymizer
+            compile_command: npm run tauri -- build --config src-tauri/tauri.anonymizer.conf.json --no-bundle --no-sign
+            bundle_command: npm run tauri -- bundle --config src-tauri/tauri.anonymizer.conf.json --bundles nsis --no-sign --no-binary-patching
+            artifact_name: BCS-Windows-Anonymizer
+            binary_name: BCSAnonymizer
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

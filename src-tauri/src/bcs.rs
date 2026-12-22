@@ -478,7 +478,7 @@ fn sum_unit_strengths(units: &[ParsedBcs]) -> Result<i64, String> {
     })
 }
 
-fn unit_authorized_from_analytics(
+pub(crate) fn unit_authorized_from_analytics(
     archive: &mut ZipArchive<File>,
     total: i64,
     names: &BTreeSet<String>,

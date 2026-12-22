@@ -4,6 +4,9 @@ import { DEFAULT_BATTALION_HEADING } from "./bcsSettings";
 import { DOCUMENT_REQUISITE_FIELDS, type DocumentRequisites } from "./documentRequisites";
 import { BR_ACKNOWLEDGEMENTS_LIMIT, type BrAcknowledgement } from "./brFormModel";
 import BrTextCatalogSettings from "./BrTextCatalogSettings";
+import { PersonServiceFields } from "./PersonServiceFields";
+import { saveServiceCard, serviceDayStatus } from "./serviceHistory";
+import { displayCrewDate } from "./crewRegister";
 import { EditorDialog as Modal } from "./EditorDialog";
 import CustomSelect from "./CustomSelect";
 import { CrewFlightFields } from "./CrewFlightFields";
@@ -72,6 +75,7 @@ interface Props {
   commanderByBlock: Record<string, string>;
   onCommanderChange: (blockId: string, key: string) => void;
   structureType: StructureType;
+  reportDate?: string;
   battalionUnit?: string;
   onBattalionUnitChange?: (id: string) => void;
   battalionControls?: ReactNode;
@@ -95,6 +99,7 @@ export interface BcsDataNavigation {
   chosenBlock: string;
   kindFilter: string;
   locationFilter: string;
+  serviceFilter?: "admission" | "place" | "unconfirmed";
   addKind?: BlockKind;
 }
 
@@ -193,7 +198,7 @@ export function filterPersonnel(rows: EditorPersonnelRow[], words: string[], blo
     (!blockFilter || block.id === blockFilter)
     && (!unitFilter || block.battalionUnit === unitFilter)
     && (!locationFilter || person.location === locationFilter)
-    && (!words.length || textMatches(words, rosterBlockName(block), person.rank, person.fullName, person.position, person.duties, person.location, person.note, block.positionName, person.callsign ?? "", person.phone ?? "", person.attachedFrom ?? "")),
+    && (!words.length || textMatches(words, rosterBlockName(block), person.rank, person.fullName, person.position, person.duties, person.location, person.territory ?? "", person.note, block.positionName, person.callsign ?? "", person.phone ?? "", person.attachedFrom ?? "")),
   );
 }
 
@@ -252,7 +257,7 @@ export function BcsPositionFields({ value, onChange }: { value: BcsPosition; onC
   </div>;
 }
 
-export default function BcsDataPanel({ navigation, scrollMemory, data, commanderByBlock, onCommanderChange, structureType, summary, onChange, onError, onAddBlock, flightPlanByBlock = {}, onFlightPlanChange, unitName, onUnitNameChange, battalionHeading = DEFAULT_BATTALION_HEADING, onBattalionHeadingChange, documentRequisites, onDocumentRequisitesChange, activeTab, onActiveTabChange, battalionUnit, onBattalionUnitChange, battalionControls }: Props) {
+export default function BcsDataPanel({ reportDate, navigation, scrollMemory, data, commanderByBlock, onCommanderChange, structureType, summary, onChange, onError, onAddBlock, flightPlanByBlock = {}, onFlightPlanChange, unitName, onUnitNameChange, battalionHeading = DEFAULT_BATTALION_HEADING, onBattalionHeadingChange, documentRequisites, onDocumentRequisitesChange, activeTab, onActiveTabChange, battalionUnit, onBattalionUnitChange, battalionControls }: Props) {
   const [nav, setNav] = useState<BcsDataNavigation>(() => navigation?.current ?? {
     tab: "people", queries: {}, requestedPage: 1, unitFilter: "", chosenBlock: "", kindFilter: "", locationFilter: "",
   });
@@ -342,8 +347,19 @@ export default function BcsDataPanel({ navigation, scrollMemory, data, commander
     }
     return { peopleByBlock, filledPersonnel, filledByBlock, vacant, excludedPersonnel, incomplete };
   }, [personnel]);
-  const visiblePeople = useMemo(() => tab === "people" ? filterPersonnel(personnel, words, blockFilter, locationFilter, filteredUnit) : [],
+  const filteredPeople = useMemo(() => tab === "people" ? filterPersonnel(personnel, words, blockFilter, locationFilter, filteredUnit) : [],
     [tab, personnel, blockFilter, locationFilter, filteredUnit, words]);
+  const checks = useMemo(() => {
+    if (!inBattalion || !reportDate || tab !== "people") return [];
+    const people = filteredPeople.filter(({ person }) => person.fullName.trim());
+    return [
+      { id: "admission", label: "Без дати зарахування", rows: people.filter(({ person }) => !person.staffSince) },
+      { id: "place", label: "Без територіального місця", rows: people.filter(({ person }) => !person.territory) },
+      { id: "unconfirmed", label: "Без статусу за " + displayCrewDate(reportDate), rows: people.filter(({ person, block }) =>
+        !block.battalionDisabled && (!person.staffSince || person.staffSince <= reportDate) && !serviceDayStatus(person, reportDate)) },
+    ] as const;
+  }, [inBattalion, reportDate, tab, filteredPeople]);
+  const visiblePeople = checks.find((check) => check.id === nav.serviceFilter)?.rows ?? filteredPeople;
   const { page, pages, offset, items } = personnelPage(visiblePeople, requestedPage);
   const visibleBlocks = useMemo(() => tab !== "blocks" ? [] : unitBlocks.filter((block) =>
     (!kindFilter || block.kind === kindFilter)
@@ -422,7 +438,12 @@ export default function BcsDataPanel({ navigation, scrollMemory, data, commander
     event.preventDefault();
     if (!personEditor) return;
     if (!personEditor.blockId) { onError("Виберіть підрозділ для зарахування."); return; }
-    if (applyRosterEdit(() => assignEditorPerson(editingData, personEditor.source, personEditor.blockId, personEditor.person))) setPersonEditor(null);
+    if (applyRosterEdit(() => {
+      const person = inBattalion && reportDate !== undefined
+        ? saveServiceCard(sourceRow?.person, personEditor.person, reportDate)
+        : personEditor.person;
+      return assignEditorPerson(editingData, personEditor.source, personEditor.blockId, person);
+    })) setPersonEditor(null);
   }
 
   function selectBattalionUnit(parent: string) {
@@ -482,7 +503,7 @@ export default function BcsDataPanel({ navigation, scrollMemory, data, commander
     if (apply(() => saveEditorPosition(data, positionEditor))) setPositionEditor(null);
   }
 
-  function showPeoplePage(next: number, filters: Partial<Pick<BcsDataNavigation, "unitFilter" | "chosenBlock" | "locationFilter">> = {}) {
+  function showPeoplePage(next: number, filters: Partial<Pick<BcsDataNavigation, "unitFilter" | "chosenBlock" | "locationFilter" | "serviceFilter">> = {}) {
     setNav((previous) => ({ ...previous, ...filters, requestedPage: next }));
     table.resetTop();
   }
@@ -519,7 +540,7 @@ export default function BcsDataPanel({ navigation, scrollMemory, data, commander
 
     {conflict && <div className="bcs-roster-conflict" role="alert">{conflict}</div>}
     {tab !== "settings" && <div className="bcs-data-toolbar">
-      <label className="bcs-data-search"><Search size={17} aria-hidden="true" /><input aria-label="Пошук у даних БЧС" placeholder={tab === "people" ? "ПІБ, підрозділ, посада…" : tab === "blocks" ? "Назва, тип, позиція…" : "Позиція, БРО, сектор…"} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+      <label className="bcs-data-search"><Search size={17} aria-hidden="true" /><input aria-label="Пошук у даних БЧС" placeholder={tab === "people" ? (inBattalion ? "ПІБ, підрозділ, місце…" : "ПІБ, підрозділ, посада…") : tab === "blocks" ? "Назва, тип, позиція…" : "Позиція, БРО, сектор…"} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       {tab === "people" && <>
         {inBattalion && <div className="bcs-data-filter bcs-data-parent-filter">
           <CustomSelect portal ariaLabel="Фільтр за основним підрозділом" value={filteredUnit}
@@ -540,6 +561,10 @@ export default function BcsDataPanel({ navigation, scrollMemory, data, commander
       <div className="bcs-data-personnel-count"><span>Заповнено: <strong>{filledPersonnel}</strong> з {personnel.length}</span>{vacant > 0 && <span>Вільно: {vacant}</span>}
         {excludedPersonnel > 0 && <span className="bcs-data-excluded">Поза БЧС: {excludedPersonnel}</span>}
         {incomplete > 0 && <span className="bcs-data-incomplete">Потрібно доповнити: {incomplete}</span>}
+        {checks.map(({ id, label, rows }) => <button type="button" key={id} className="bcs-service-filter"
+          aria-pressed={nav.serviceFilter === id} onClick={() => showPeoplePage(1, { serviceFilter: nav.serviceFilter === id ? undefined : id })}>
+          {label} · {rows.length}
+        </button>)}
         {pages > 1 && <nav className="bcs-data-pagination" aria-label="Сторінки особового складу">
           <button type="button" className="bcs-data-icon-button" aria-label="Перша сторінка" disabled={page === 1} onClick={() => showPeoplePage(1)}><ChevronFirst size={17} /></button>
           <button type="button" className="bcs-data-icon-button" aria-label="Попередня сторінка" disabled={page === 1} onClick={() => showPeoplePage(page - 1)}><ChevronLeft size={17} /></button>
@@ -553,7 +578,7 @@ export default function BcsDataPanel({ navigation, scrollMemory, data, commander
           const occupied = personHasAnyData(person);
           const missing = occupied && !block.battalionDisabled ? missingRequiredPersonFields(person) : [];
           const unitLabel = inBattalion ? rosterBlockName(block) : block.name;
-          return <tr key={key} className={missing.length || identities.duplicates.has(key) ? "bcs-data-row-incomplete" : ""}><td>{offset + rowIndex + 1}</td><td>{block.battalionDisabled ? <span className="bcs-data-excluded">{unitLabel}</span> : unitLabel}<small>{kindLabel(block.kind)}</small>{person.attachedFrom && <small>Штатний підрозділ · {person.attachedFrom}</small>}</td><td>{valueOrDash(person.rank)}</td><td>{person.fullName.trim() || <span className="bcs-data-empty">{occupied ? "Не заповнено" : "Вільне місце"}</span>}{identities.duplicates.has(key) && <small className="bcs-data-incomplete">Повтор ПІБ</small>}{missing.length > 0 && <small className="bcs-data-incomplete" title={`Для експорту заповніть: ${missing.join(", ")}`}>Не заповнено: {missing.join(", ")}</small>}</td><td>{valueOrDash(person.position)}</td><td>{valueOrDash(person.duties)}</td><td>{valueOrDash(person.location)}</td><td>{valueOrDash(block.positionName)}</td><td>{valueOrDash(person.note)}</td><td><div className="bcs-data-row-actions"><button type="button" className="bcs-data-icon-button" aria-label={`Редагувати ${person.fullName || `місце ${index + 1} у ${unitLabel}`}`} onClick={() => setPersonEditor({ source: { blockId: block.id, index }, blockId: block.kind === "unassigned" ? "" : block.id, person: { ...person } })}><Pencil size={17} /></button>
+          return <tr key={key} className={missing.length || identities.duplicates.has(key) ? "bcs-data-row-incomplete" : ""}><td>{offset + rowIndex + 1}</td><td>{block.battalionDisabled ? <span className="bcs-data-excluded">{unitLabel}</span> : unitLabel}<small>{kindLabel(block.kind)}</small>{person.attachedFrom && <small>Штатний підрозділ · {person.attachedFrom}</small>}</td><td>{valueOrDash(person.rank)}</td><td>{person.fullName.trim() || <span className="bcs-data-empty">{occupied ? "Не заповнено" : "Вільне місце"}</span>}{inBattalion && person.staffSince && <small>У штаті з {displayCrewDate(person.staffSince)}</small>}{identities.duplicates.has(key) && <small className="bcs-data-incomplete">Повтор ПІБ</small>}{missing.length > 0 && <small className="bcs-data-incomplete" title={`Для експорту заповніть: ${missing.join(", ")}`}>Не заповнено: {missing.join(", ")}</small>}</td><td>{valueOrDash(person.position)}</td><td>{valueOrDash(person.duties)}</td><td>{valueOrDash(person.location)}{inBattalion && person.territory && <small>{person.territory}</small>}</td><td>{valueOrDash(block.positionName)}</td><td>{valueOrDash(person.note)}</td><td><div className="bcs-data-row-actions"><button type="button" className="bcs-data-icon-button" aria-label={`Редагувати ${person.fullName || `місце ${index + 1} у ${unitLabel}`}`} onClick={() => setPersonEditor({ source: { blockId: block.id, index }, blockId: block.kind === "unassigned" ? "" : block.id, person: { ...person } })}><Pencil size={17} /></button>
             {occupied && <button type="button" className="bcs-data-icon-button" title="Перемістити" aria-label={`Перемістити ${person.fullName || "з місця " + (index + 1)}`}
               onClick={() => setMoving({ key, block, index, person })}><ArrowRightLeft size={17} /></button>}
             {occupied ? <button type="button" className="bcs-data-icon-button bcs-data-delete" title="Виключити з БЧС"
@@ -658,7 +683,9 @@ export default function BcsDataPanel({ navigation, scrollMemory, data, commander
             onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, positionIndex: event.target.value } })} />
           <small>У межах підрозділу менші індекси йдуть першими, посади без індексу — в кінці.</small>
         </label>
-        <label className="bcs-data-field"><span>Де знаходиться</span><CustomSelect portal ariaLabel="Де знаходиться військовослужбовець" value={personEditor.person.location} options={[{ value: "", label: "Не вказано" }, ...Array.from(new Set([...LOCATIONS, ...(personEditor.person.location ? [personEditor.person.location] : [])])).map((value) => ({ value, label: value }))]} onChange={(location) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, location } })} /></label>
+        <label className={inBattalion ? "bcs-data-field bcs-data-wide" : "bcs-data-field"}><span>Де знаходиться</span><CustomSelect portal ariaLabel="Де знаходиться військовослужбовець" value={personEditor.person.location} options={[{ value: "", label: "Не вказано" }, ...Array.from(new Set([...LOCATIONS, ...(personEditor.person.location ? [personEditor.person.location] : [])])).map((value) => ({ value, label: value }))]} onChange={(location) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, location } })} /></label>
+        {inBattalion && reportDate !== undefined && <PersonServiceFields person={personEditor.person} reportDate={reportDate}
+          onChange={(person) => setPersonEditor({ ...personEditor, person })} />}
         <label className="bcs-data-field bcs-data-wide"><span>Функціональні обов’язки</span><textarea rows={2} value={personEditor.person.duties} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, duties: event.target.value } })} /></label>
         <label className="bcs-data-field bcs-data-wide"><span>Примітка</span><textarea rows={2} value={personEditor.person.note} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, note: event.target.value } })} /></label>
       </div>

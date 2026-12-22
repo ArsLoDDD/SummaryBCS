@@ -1,4 +1,5 @@
 import BcsRankPanel from "./BcsRankPanel";
+import AnonymizerLauncher from "./AnonymizerLauncher";
 import { combineRanks, rankTotal } from "./bcsRanks";
 import { bcsFileName } from "./bcsFileName";
 import { type ReactNode, type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -11,6 +12,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import CrewRegisterWorkspace from "./CrewRegisterWorkspace";
 import FlightPlanSummary from "./FlightPlanSummary";
 import PbdSummary from "./PbdSummary";
+import SummaryPayWorkspace from "./SummaryPayWorkspace";
 import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
 import { emptySummaryBcsSettings, parseSummaryStrength, restoreSummaryBcsSettings, type SummaryBcsSettings } from "./bcsSettings";
 import {
@@ -652,16 +654,21 @@ function ComparisonWorkflow({ active }: { active: boolean }) {
 
 export default function SummaryApp() {
   const [tab, setTab] = useState<AppTab>("summary");
-  const [documentType, setDocumentType] = useState<"bcs" | "flight-plan" | "pbd">("bcs");
+  const [documentType, setDocumentType] = useState<"bcs" | "flight-plan" | "pbd" | "payments">("bcs");
   const [planView, setPlanView] = useState<"full" | "previous">("full");
   return (
     <main className={`app-shell summary-shell${documentType !== "bcs" ? " summary-flight-active" : ""}`}>
       <WorkspaceCloseGuard />
-      <nav className="document-tabs" role="tablist" aria-label="Тип документа">
-        <button role="tab" aria-selected={documentType === "bcs"} onClick={() => setDocumentType("bcs")}>БЧС</button>
-        <button role="tab" aria-selected={documentType === "flight-plan"} onClick={() => setDocumentType("flight-plan")}>План польотів</button>
-        <button role="tab" aria-selected={documentType === "pbd"} onClick={() => setDocumentType("pbd")}>ПБД</button>
-      </nav>
+      <div className="document-tabs">
+        <nav className="summary-document-list" role="tablist" aria-label="Тип документа">
+          <button role="tab" aria-selected={documentType === "bcs"} onClick={() => setDocumentType("bcs")}>БЧС</button>
+          <button role="tab" aria-selected={documentType === "flight-plan"} onClick={() => setDocumentType("flight-plan")}>План польотів</button>
+          <button role="tab" aria-selected={documentType === "pbd"} onClick={() => setDocumentType("pbd")}>ПБД</button>
+          <button role="tab" aria-selected={documentType === "payments"} onClick={() => setDocumentType("payments")}>Виплати</button>
+        </nav>
+        <AnonymizerLauncher />
+      </div>
+      <SummaryPayWorkspace active={documentType === "payments"} />
       <PbdSummary active={documentType === "pbd"} />
       <div hidden={documentType !== "bcs"}>
       <nav className="summary-tabs" role="tablist" aria-label="Режим роботи">

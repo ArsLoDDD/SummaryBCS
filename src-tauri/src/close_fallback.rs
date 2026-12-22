@@ -15,7 +15,20 @@ const ACK_GRACE: Duration = Duration::from_secs(1);
 const DISCARD: &str = "Закрити без збереження";
 
 #[derive(Default)]
-pub(crate) struct CloseWatch(Mutex<Attempts>);
+pub(crate) struct CloseWatch {
+    main: Mutex<Attempts>,
+    anonymizer: Mutex<Attempts>,
+}
+
+impl CloseWatch {
+    fn attempts(&self, label: &str) -> &Mutex<Attempts> {
+        if label == crate::anon_window::LABEL {
+            &self.anonymizer
+        } else {
+            &self.main
+        }
+    }
+}
 
 #[derive(Default)]
 struct Attempts {
@@ -61,15 +74,13 @@ impl Attempts {
 
 #[tauri::command]
 pub(crate) fn acknowledge_window_close(window: Window) {
-    if window.label() == "main" {
-        if let Ok(mut attempts) = window.state::<CloseWatch>().0.lock() {
-            attempts.acknowledge();
-        }
+    if let Ok(mut attempts) = window.state::<CloseWatch>().attempts(window.label()).lock() {
+        attempts.acknowledge();
     }
 }
 
 pub(crate) fn observe(window: &Window, event: &WindowEvent) {
-    if window.label() != "main" {
+    if !matches!(window.label(), "main" | crate::anon_window::LABEL) {
         return;
     }
     if matches!(event, WindowEvent::Destroyed) {
@@ -81,7 +92,7 @@ pub(crate) fn observe(window: &Window, event: &WindowEvent) {
     }
     let attempt = window
         .state::<CloseWatch>()
-        .0
+        .attempts(window.label())
         .lock()
         .ok()
         .and_then(|mut state| state.request(Instant::now()));
@@ -104,7 +115,7 @@ pub(crate) fn observe(window: &Window, event: &WindowEvent) {
 fn prompt(window: Window, attempt: Instant) {
     let outstanding = window
         .state::<CloseWatch>()
-        .0
+        .attempts(window.label())
         .lock()
         .is_ok_and(|state| state.still_waiting(attempt));
     if !outstanding {
@@ -114,7 +125,7 @@ fn prompt(window: Window, attempt: Instant) {
     // Keep the default button and the OS dismissal/Escape action non-destructive.
     let dialog = window
         .dialog()
-        .message("Редактор не відповідає на спроби закрити вікно. Якщо закрити його зараз, останні незбережені зміни можуть втратитися.")
+        .message("Програма не відповідає на спроби закрити вікно. Якщо закрити його зараз, останні незбережені зміни можуть втратитися.")
         .kind(MessageDialogKind::Warning)
         .title("Вікно не відповідає")
         .buttons(MessageDialogButtons::YesNoCancelCustom(
@@ -133,7 +144,7 @@ fn prompt(window: Window, attempt: Instant) {
 fn finish(window: &Window, attempt: Instant, response: MessageDialogResult) {
     let discard = window
         .state::<CloseWatch>()
-        .0
+        .attempts(window.label())
         .lock()
         .is_ok_and(|mut state| state.finish(attempt, response));
     if discard {
@@ -149,6 +160,19 @@ mod tests {
 
     fn discard() -> MessageDialogResult {
         MessageDialogResult::Custom(DISCARD.into())
+    }
+
+    #[test]
+    fn one_window_cannot_acknowledge_the_other_window_close() {
+        let watch = CloseWatch::default();
+        let now = Instant::now();
+        let main = watch.attempts("main");
+        let tool = watch.attempts(crate::anon_window::LABEL);
+        main.lock().unwrap().request(now);
+        tool.lock().unwrap().request(now);
+        tool.lock().unwrap().acknowledge();
+        assert!(main.lock().unwrap().request(now + RETRY_AFTER).is_some());
+        assert!(tool.lock().unwrap().request(now + RETRY_AFTER).is_none());
     }
 
     #[test]

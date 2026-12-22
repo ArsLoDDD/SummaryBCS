@@ -1,17 +1,17 @@
 import type { PbdWorkspaceState } from "./pbdModel";
 import { refreshPaymentAutomatic } from "./paymentsAutomatic";
-import { bcsPaymentPeople, currentBcsPaymentDate, restoreBcsPaymentSnapshots, snapshotBcsPayments, type BcsPaymentSnapshot } from "./paymentSources";
+import { bcsPaymentPeople, currentBcsPaymentDate, restoreBcsPaymentSnapshots, snapshotBcsPayments, type BcsPaymentSnapshot, type PaymentRosterPerson } from "./paymentSources";
 import type { BcsEditorData } from "./bcsEditorData";
 import type { SharedEditorBridge } from "./editorShared";
 import { validCrewDate } from "./crewRegister";
-import { mergePaymentBaselineWindows, repairPaymentPeople, syncPaymentPeople, validatePaymentsDraftPayload, type PaymentBaselineWindow, type PaymentPerson, type PaymentsWorkspaceState } from "./paymentsModel";
+import { mergePaymentBaselineWindows, repairPaymentPeople, serializePaymentsWorkspace, syncPaymentPeople, validatePaymentsDraftPayload, type PaymentBaselineWindow, type PaymentPerson, type PaymentsWorkspaceState } from "./paymentsModel";
 import { paymentAccountingPolicies, recordPaymentAccountingPeople, type PaymentBcsAccounting } from "./paymentBcsAccounting";
 
 const canonicalName = (value: string) => value.trim().replace(/\s+/gu, " ").toLocaleUpperCase("uk");
 /** Observe committed membership, never Payments opening or a partially typed
  * name. Compact windows describe only the default policy, not attendance.
  */
-export function observePaymentBaselines(state: PaymentsWorkspaceState, roster: BcsEditorData | null | undefined, today: string, accounting?: PaymentBcsAccounting): PaymentsWorkspaceState {
+export function observePaymentBaselines(state: PaymentsWorkspaceState, roster: BcsEditorData | null | undefined, today: string, accounting?: PaymentBcsAccounting, current: PaymentRosterPerson[] | null = roster ? bcsPaymentPeople(roster) : null): PaymentsWorkspaceState {
   if (!validCrewDate(today)) throw new Error("Некоректна поточна дата базового обліку виплат.");
   let base = state;
   const repaired = Object.fromEntries(Object.entries(state.months).map(([key, month]) => [key, repairPaymentPeople(month)]));
@@ -21,7 +21,6 @@ export function observePaymentBaselines(state: PaymentsWorkspaceState, roster: B
     const added = syncPaymentPeople(selected, roster).people.filter((person) => !ids.has(person.id));
     if (added.length) base = { ...base, months: { ...base.months, [base.selectedMonth]: { ...selected, people: [...selected.people, ...added] } } };
   }
-  const current = roster ? bcsPaymentPeople(roster) : null;
   const membership = accounting ? paymentAccountingPolicies(accounting, today) : [];
   if (accounting && membership.length) {
     const selected = base.months[base.selectedMonth];
@@ -56,6 +55,9 @@ export function observePaymentBaselines(state: PaymentsWorkspaceState, roster: B
   }
   const key = (person: { sourceKey: string; fullName: string }) => ambiguous.has(canonicalName(person.fullName)) ? JSON.stringify([person.sourceKey, canonicalName(person.fullName)]) : canonicalName(person.fullName);
   const tracked = new Set(membership.map(key));
+  const datedCards = new Set(Object.values(base.months).flatMap((month) => month.people.filter((person) => person.staffSince).map(key)));
+  const legacyCards = new Set(current?.filter((row) => row.legacyBattalion || row.service && !row.service.staffSince && !datedCards.has(key(row))).map(key));
+  const lastConfirmed = new Map(accounting?.people.filter((person) => legacyCards.has(key(person))).map((person) => [key(person), person.changes.filter((change) => change.date <= today && change.present).at(-1)?.date]));
   const policies = new Map<string, { windows: PaymentBaselineWindow[]; active: boolean; latest: string }>();
   for (const month of Object.values(base.months)) for (const person of month.people) {
     if (!person.baseline30Windows?.length || duplicatedExact.has(key(person))) continue;
@@ -67,6 +69,7 @@ export function observePaymentBaselines(state: PaymentsWorkspaceState, roster: B
     const present = new Set(current.map(key).filter((identity) => !duplicatedExact.has(identity)));
     for (const id of present) {
       const previous = policies.get(id); const windows = [...previous?.windows ?? []].map((window) => ({ ...window }));
+      if (legacyCards.has(id)) { if (previous) previous.active = false; continue; }
       if (previous?.active && windows.length) { const last = windows[windows.length - 1]; if (today > last.through) last.through = today; }
       // A current roster is not proof of its first inclusion date. New windows
       // come only from completed BCS edits (or the one-time legacy recovery).
@@ -77,6 +80,15 @@ export function observePaymentBaselines(state: PaymentsWorkspaceState, roster: B
   for (const member of membership) {
     const id = key(member); if (duplicatedExact.has(id)) continue;
     const previous = policies.get(id);
+    // Preserve already recorded windows and confirmed membership on untouched
+    // older battalion cards. Do not extend them by viewing another day.
+    if (legacyCards.has(id)) {
+      const last = lastConfirmed.get(id);
+      const confirmed = last ? member.windows.filter((window) => window.from <= last).map((window) => ({ ...window, through: window.through < last ? window.through : last })) : [];
+      const windows = mergePaymentBaselineWindows([...(previous?.windows ?? []), ...confirmed]);
+      if (windows.length) policies.set(id, { windows, active: false, latest: windows.at(-1)!.through });
+      continue;
+    }
     const from = member.from;
     const cutoff = new Date(from + "T12:00:00Z"); cutoff.setUTCDate(cutoff.getUTCDate() - 1);
     const through = cutoff.toISOString().slice(0, 10);
@@ -85,6 +97,17 @@ export function observePaymentBaselines(state: PaymentsWorkspaceState, roster: B
     const older = (previous?.windows ?? []).filter((window) => window.from < from).map((window) => ({ ...window, through: window.through < from ? window.through : through }));
     const windows = mergePaymentBaselineWindows([...older, ...member.windows]);
     if (windows.length || previous) policies.set(id, { windows, active: from <= today ? member.active : Boolean(previous?.active), latest: today });
+  }
+  // The service card is authoritative, including a correction to a later
+  // admission, a future admission or an explicitly cleared date.
+  const admissions = new Map<string, string | null>();
+  for (const row of current ?? []) {
+    if (!row.service || duplicatedExact.has(key(row))) continue;
+    const since = row.service.staffSince;
+    admissions.set(key(row), since);
+    if (!since && legacyCards.has(key(row)) && policies.has(key(row))) continue;
+    const windows = since && since <= today ? [{ from: since, through: today }] : [];
+    policies.set(key(row), { windows, active: Boolean(windows.length), latest: today });
   }
   let changed = base !== state;
   const months = Object.fromEntries(Object.entries(base.months).map(([id, month]) => {
@@ -95,9 +118,12 @@ export function observePaymentBaselines(state: PaymentsWorkspaceState, roster: B
         monthChanged = true; return { ...person, baseline30Active: false };
       }
       const policy = policies.get(key(person));
-      if (!policy || person.baseline30Active === policy.active && JSON.stringify(person.baseline30Windows) === JSON.stringify(policy.windows)) return person;
+      const since = admissions.get(key(person));
+      if (!policy || (since === undefined || since === person.staffSince) && person.baseline30Active === policy.active && JSON.stringify(person.baseline30Windows) === JSON.stringify(policy.windows)) return person;
       monthChanged = true;
-      return { ...person, baseline30Windows: policy.windows.map((window) => ({ ...window })), baseline30Active: policy.active };
+      const automaticDays = since && since !== person.staffSince && person.automaticDays
+        ? Object.fromEntries(Object.entries(person.automaticDays).filter(([date]) => date >= since)) : undefined;
+      return { ...person, ...(since !== undefined ? { staffSince: since } : {}), ...(automaticDays ? { automaticDays } : {}), baseline30Windows: policy.windows.map((window) => ({ ...window })), baseline30Active: policy.active };
     });
     if (!monthChanged) return [id, month];
     changed = true; return [id, { ...month, people }];
@@ -107,9 +133,10 @@ export function observePaymentBaselines(state: PaymentsWorkspaceState, roster: B
 
 /** Unavailable PBD retains its independent proof; current BCS still updates. */
 export function refreshPaymentWorkspace(state: PaymentsWorkspaceState, pbd: PbdWorkspaceState | null, today: string, roster?: BcsEditorData | null, accounting?: PaymentBcsAccounting): { state: PaymentsWorkspaceState; warnings: string[] } {
-  const observed = observePaymentBaselines(migrateLegacyPaymentBaselines(state, today), roster, today, accounting);
+  const current = roster ? bcsPaymentPeople(roster) : null;
+  const observed = observePaymentBaselines(migrateLegacyPaymentBaselines(state, today), roster, today, accounting, current);
   const previous = observed.months[observed.selectedMonth];
-  const refreshed = refreshPaymentAutomatic(previous, pbd, observed.bcsSnapshots ?? {}, today, { preserveUnavailablePbd: pbd === null });
+  const refreshed = refreshPaymentAutomatic(previous, pbd, observed.bcsSnapshots ?? {}, today, { preserveUnavailablePbd: pbd === null, roster: current });
   const changed = JSON.stringify(refreshed.month) !== JSON.stringify(previous);
   return { state: changed ? { ...observed, months: { ...observed.months, [observed.selectedMonth]: refreshed.month } } : observed, warnings: refreshed.warnings };
 }
@@ -123,7 +150,7 @@ export function resolvePaymentWorkspace(state: PaymentsWorkspaceState, pbd: PbdW
   if (source?.paymentSnapshot) captured = mergePaymentBcsSnapshot(captured, source.paymentSnapshot);
   const available = Boolean(source?.ready && !source.blocked && !source.busy);
   if (available && source?.paymentLiveSource) captured = mergeLivePaymentBcsSource(captured, source.paymentLiveSource, now);
-  const result = refreshPaymentWorkspace(captured, pbd, today, available ? source?.paymentRosterData : undefined, available ? source?.paymentAccounting : undefined);
+  const result = refreshPaymentWorkspace(captured, pbd, today, available ? source?.paymentRosterData ?? source?.paymentLiveSource?.data : undefined, available ? source?.paymentAccounting : undefined);
   if (available && source && validCrewDate(source.reportDate) && source.reportDate <= today && !source.paymentLiveSource && bcsPaymentPeople(source.data).length) {
     result.warnings.unshift("БЧС за обраний день не передано у виплати: є незавершене редагування збережених даних. Завершіть редагування картки або місцезнаходження у БЧС; базове 30 не підтверджує стан людини.");
   }
@@ -146,13 +173,22 @@ export function migrateLegacyPaymentBaselines(state: PaymentsWorkspaceState, tod
 export function mergePaymentBcsSnapshot(state: PaymentsWorkspaceState, snapshot: BcsPaymentSnapshot): PaymentsWorkspaceState {
   const valid = restoreBcsPaymentSnapshots({ [snapshot.date]: snapshot })[snapshot.date];
   const previous = state.bcsSnapshots?.[valid.date];
+  if (valid.partial) {
+    // The service card already supplies the dated facts for every month. Do
+    // not duplicate an entire battalion in the archive on every date change.
+    valid.people = valid.people.filter((person) => !person.fromHistory);
+    if (!valid.people.length) return state;
+    const keys = new Set(valid.people.map((person) => person.sourceKey));
+    valid.people.push(...previous?.people.filter((person) => !keys.has(person.sourceKey)) ?? []);
+    if (previous && JSON.stringify(previous.people) === JSON.stringify(valid.people)) return state;
+  }
   if (previous && previous.capturedAt > valid.capturedAt || JSON.stringify(previous) === JSON.stringify(valid)) return state;
   if (previous?.capturedAt === valid.capturedAt) {
     if (JSON.stringify(previous.people) === JSON.stringify(valid.people) || previous.origin === "live" && valid.origin !== "live") return state;
     throw new Error("Два різні джерела БЧС мають однаковий час фіксації. Підтвердьте актуальний БЧС повторно.");
   }
   const next = { ...state, bcsSnapshots: { ...state.bcsSnapshots, [valid.date]: valid } };
-  validatePaymentsDraftPayload(JSON.stringify(next));
+  validatePaymentsDraftPayload(serializePaymentsWorkspace(next));
   return next;
 }
 

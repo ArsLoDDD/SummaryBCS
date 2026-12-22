@@ -1,0 +1,111 @@
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { PayBatchDialog } from "./SummaryPayFiles";
+import { PayCellDialog, SummaryPayGrid } from "./SummaryPayGrid";
+import SummaryPayWorkspace from "./SummaryPayWorkspace";
+import { indexPaySources, newSummaryPay, payMonthRows, setPayProfile } from "./summaryPayModel";
+import { payPersonId, paySourceKey } from "./summaryPayStorage";
+import type { PayBcsFile, PayFile } from "./summaryPayTypes";
+
+vi.mock("./EditorDialog", () => ({
+  EditorDialog: ({ children, showSubmit, submitLabel }: { children: ReactNode; showSubmit?: boolean; submitLabel: string }) =>
+    <form>{children}{showSubmit !== false && <button type="submit">{submitLabel}</button>}</form>,
+}));
+
+const month = "2026-11";
+const name = "ОСОБА Тестова";
+const bcs = (day: string, unit: string, location: string): PayBcsFile => ({
+  kind: "bcs", fileName: day + ".xlsx", date: month + "-" + day, warnings: [],
+  people: [{ fullName: name, rank: "солдат", position: "Посада", unit, location }],
+});
+const files: PayFile[] = [
+  bcs("10", "Перша", "ВІДП"), bcs("11", "Друга", "ШТАБ"),
+  { kind: "pbd", date: month + "-11", fileName: "11.docx", warnings: [],
+    facts: [{ fullName: name, date: month + "-11", reason: "Підтверджений запис ПБД", status: "БР" }] },
+];
+const state = setPayProfile({ ...newSummaryPay(), month, files }, payPersonId(name), {
+  periods: [{ from: month + "-10", through: month + "-12" }],
+});
+const index = indexPaySources(files);
+const rows = payMonthRows(state, index, month + "-30");
+
+function grid(unit: string) {
+  return renderToStaticMarkup(<SummaryPayGrid month={month} rows={rows} units={index.units} unit={unit}
+    setUnit={vi.fn()} sources={new Set(files.map(paySourceKey))} onCell={vi.fn()} onPerson={vi.fn()} />);
+}
+
+describe("Виплати у Summary", () => {
+  it("starts without a demo roster and accepts both document types", () => {
+    const html = renderToStaticMarkup(<SummaryPayWorkspace active />);
+    expect(html).toContain("Облік виплат за місяць");
+    expect(html).toContain("БЧС у XLSX та ПБД у DOCX");
+    expect(html).not.toContain("sp-grid");
+  });
+
+  it("shows a single row with source counts, inclusive dates and totals restricted to the selected unit", () => {
+    const html = grid("");
+    expect(html.match(/aria-label="Картка /gu)).toHaveLength(1);
+    expect(html.match(/class="sp-headcount">1</gu)).toHaveLength(2);
+    expect(html.match(/<td [^>]*sp-locked/gu)).toHaveLength(27);
+    expect(html).toContain("Зміна підрозділу");
+    expect(html).toContain("з 10.11.2026 до 12.11.2026");
+    expect(html).toContain("Зміни складу <b>1</b>");
+    expect(html).toContain(">ВІДП</button>");
+    expect(html).toContain('class="sp-total sp-high">1</td>');
+    const first = grid("Перша");
+    expect(first.match(/<td [^>]*sp-locked/gu)).toHaveLength(29);
+    expect(first).toContain('class="sp-headcount">0</small>');
+    expect(first).toContain('class="sp-total sp-high">0</td>');
+    expect(grid("Друга")).not.toContain(">ВІДП</button>");
+  });
+
+  it("exposes the evidence for an automatic entry and a way to undo an override", () => {
+    const html = renderToStaticMarkup(<PayCellDialog row={rows[0]} cell={rows[0].cells[10]} unit=""
+      onClose={vi.fn()} onSave={vi.fn()} onPerson={vi.fn()} />);
+    expect(html).toContain("Друга · ШТАБ · Посада");
+    expect(html).toContain("Підтверджений запис ПБД");
+    expect(html).toContain("За джерелами · <b>100</b>");
+    expect(html).toContain("Скинути ручні правки");
+  });
+
+  it("requires opting in to replace the saved file and offers no import of an exact duplicate", () => {
+    const html = renderToStaticMarkup(<PayBatchDialog items={[
+      { file: files[0], fileName: files[0].fileName, replaces: "попередній.xlsx" },
+      { file: files[2], fileName: files[2].fileName, duplicate: true },
+    ]} onClose={vi.fn()} onApply={vi.fn()} />);
+    expect(html).toContain("Замінити попередній.xlsx");
+    expect(html).toContain("Вже є");
+    expect(html.match(/type="checkbox"/gu)).toHaveLength(1);
+    expect(html).not.toContain('checked=""');
+    expect(html).not.toContain('type="submit"');
+  });
+});
+
+describe("Черговість у таблиці виплат", () => {
+  it("shows main headings, child headings and the right staff order for each company after a transfer", () => {
+    const entry = (fullName: string, unit: string, section: string) => ({
+      fullName, unit, section, rank: "солдат", position: "Посада", location: "ШТАБ",
+    });
+    const a = entry("ЯВІР Тест", "Штаб", "Ядро");
+    const b = entry("ОСОБА Тест", "Штаб", "Ядро");
+    const c = entry("АБЕТКА Тест", "Штаб", "Група А");
+    const d = entry("МАКЕТ Тест", "Перша", "Управління");
+    const records: PayBcsFile[] = [
+      { ...bcs("11", "", ""), people: [a, c, d, { ...b, unit: "Перша", section: "Екіпаж" }] },
+      { ...bcs("10", "", ""), people: [a, b, c, d] },
+    ];
+    const source = indexPaySources(records, month);
+    const monthly = payMonthRows({ ...newSummaryPay(), month, files: records }, source, month + "-30");
+    function view(unit: string) {
+      const html = renderToStaticMarkup(<SummaryPayGrid month={month} rows={monthly} units={source.units} unit={unit}
+        setUnit={vi.fn()} sources={new Set(records.map(paySourceKey))} onCell={vi.fn()} onPerson={vi.fn()} />);
+      return html.split("<tbody>")[1].split("</tbody>")[0].split("<tr").slice(1).map((row) =>
+        row.includes('scope="rowgroup"') ? row.split("<span>")[1].split("</span>")[0].replace(/<[^>]+>/gu, "")
+          : row.split("<strong>")[1].split("</strong>")[0]);
+    }
+    expect(view("")).toEqual(["Штаб · 2", "Ядро · 1", a.fullName, "Група А · 1", c.fullName,
+      "Перша · 2", "Управління · 1", d.fullName, "Екіпаж · 1", b.fullName]);
+    expect(view("Штаб")).toEqual(["Штаб · 3", "Ядро · 2", a.fullName, b.fullName, "Група А · 1", c.fullName]);
+  });
+});

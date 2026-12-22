@@ -1,9 +1,9 @@
 import { validCrewDate } from "./crewRegister";
 import { LOCATIONS } from "./structure";
-import type { BcsPaymentPerson, BcsPaymentSnapshot } from "./paymentSources";
+import { paymentServiceDays, type BcsPaymentPerson, type BcsPaymentSnapshot, type PaymentRosterPerson } from "./paymentSources";
 import type { PbdParticipant, PbdWorkspaceState } from "./pbdModel";
 import { pbdPeriodBounds, type PbdMember, type PbdPeriod } from "./pbdStructured";
-import { paymentBcsStatusLabel, paymentDays, type AutomaticPaymentDay, type LegacyPbdPaymentHold, type PaymentCategory, type PaymentMonth, type PaymentPerson, type PaymentStatus, type PbdPaymentEvidence } from "./paymentsModel";
+import { hasManualPaymentDay, paymentBcsEvidence, paymentDays, type AutomaticPaymentDay, type LegacyPbdPaymentHold, type PaymentCategory, type PaymentMonth, type PaymentPerson, type PaymentStatus, type PbdPaymentEvidence } from "./paymentsModel";
 
 interface Identity {
   sourceKey: string; fullName: string; rank: string; position: string; unitName: string;
@@ -48,17 +48,10 @@ function validPeriods(periods: readonly PbdPeriod[], reportDate: string, label: 
 function intersectedDates(interval: Interval, days: readonly string[], today: string): string[] {
   return days.filter((date) => date <= today && interval.start <= date + "T23:59" && interval.end >= date + "T00:00");
 }
-function classifyBcs(person: BcsPaymentPerson, date: string, warnings: Set<string>): Omit<Fact, "person" | "date" | "sourceId" | "source"> {
-  const location = canonical(person.location); const label = `${dateLabel(date)}, ${person.fullName}`;
-  const details = `БЧС ${dateLabel(date)}: ${person.location.trim() || "місцезнаходження не вказано"}${person.note.trim() ? ". " + person.note.trim() : ""}.`;
-  const marker = paymentBcsStatusLabel(location);
-  if (marker) return { status: "ПУСТО", priority: 950, details: details + ` За цей день зафіксовано ${marker}. Правила нарахування для цієї позначки ще не задано; автоматична сума не призначається.`, exclusion: true };
-  if (!knownLocations.has(location) && location !== "АЛКО") warnings.add(`${label}: ${location ? "невідоме" : "порожнє"} місцезнаходження у БЧС. За правилом для решти складу враховано 30 лише за цю дату; уточніть поле БЧС.`);
-  if (["НА ПОЗИЦІЇ", "ЗБЗ", "ПБЗ"].includes(location)) return { status: "БР30", priority: 600, details: details + " Підтверджена присутність на позиції; без особистого вильоту чи іншого підтвердженого завдання на 100 — 30." };
-  return { status: "30", priority: 400, details };
-}
 function fromBcs(person: BcsPaymentPerson, date: string, warnings: Set<string>): Omit<Fact, "person" | "date" | "sourceId" | "source"> {
-  const fact = classifyBcs(person, date, warnings);
+  const location = canonical(person.location); const label = `${dateLabel(date)}, ${person.fullName}`;
+  const fact = paymentBcsEvidence(date, person.location, person.note);
+  if (!fact.exclusion && !knownLocations.has(location) && location !== "АЛКО") warnings.add(`${label}: ${location ? "невідоме" : "порожнє"} місцезнаходження у БЧС. За правилом для решти складу враховано 30 лише за цю дату; уточніть поле БЧС.`);
   return { ...fact, bcsLocation: person.location.trim() };
 }
 function boundedDetails(value: string): string {
@@ -82,7 +75,7 @@ export function refreshPaymentAutomatic(
   pbdWorkspace: PbdWorkspaceState | null,
   bcsSnapshots: Record<string, BcsPaymentSnapshot>,
   todayISO: string,
-  options: { preserveUnavailablePbd?: boolean } = {},
+  options: { preserveUnavailablePbd?: boolean; roster?: readonly PaymentRosterPerson[] | null } = {},
 ): { month: PaymentMonth; warnings: string[] } {
   if (!validCrewDate(todayISO)) throw new Error("Вкажіть коректну поточну дату для розрахунку виплат.");
   const days = paymentDays(month.month); const allowed = new Set(days);
@@ -95,11 +88,48 @@ export function refreshPaymentAutomatic(
     if (allowed.has(fact.date) && fact.date <= todayISO && fact.person.fullName.trim()) { facts.push(fact); observe(fact.person, fact.date, sourceGroup(fact)); }
   };
 
+  // Expand only this month. The last visible BCS value and the day selected
+  // in the editor are never evidence for a battalion service card.
+  const actualDays = days.filter((date) => date <= todayISO);
+  const managedNames = new Set(month.people.filter((person) => person.staffSince !== undefined).map((person) => canonical(person.fullName)));
+  const currentNames = new Set<string>();
+  const serviceFact = (person: BcsPaymentPerson, date: string, location: string | null) => {
+    const sourceId = `service:${date}:${person.sourceKey}`;
+    if (location === null) {
+      const details = `${dateLabel(date)}, ${person.fullName}: в історії є різні стани за один день. Перевірте картку або встановіть значення вручну.`;
+      warnings.add(details);
+      add({ person, date, source: "bcs", sourceId, status: "ПУСТО", priority: 950, exclusion: true, details });
+    } else {
+      const fact = fromBcs({ ...person, location, note: "" }, date, warnings);
+      add({ ...fact, person, date, source: "bcs", sourceId });
+    }
+  };
+  for (const person of options.roster ?? []) {
+    if (person.legacyBattalion && actualDays.length) {
+      warnings.add(`${person.fullName}: не вказано дату зарахування та історію. Для нових днів додайте статус у картці або імпортуйте БЧС підрозділу.`);
+    }
+    if (!person.service) continue;
+    currentNames.add(canonical(person.fullName));
+    managedNames.add(canonical(person.fullName));
+    for (const [date, location] of paymentServiceDays(person.service, actualDays)) serviceFact(person, date, location);
+  }
+  // Keep an already calculated person's evidence while the editor is busy
+  // or after removal. An available, empty card explicitly revokes old events.
+  for (const person of month.people) {
+    if (person.staffSince === undefined || currentNames.has(canonical(person.fullName))) continue;
+    for (const [date, day] of Object.entries(person.automaticDays ?? {})) {
+      if (allowed.has(date) && date <= todayISO && day.sourceIds.some((id) => id.startsWith("service:"))) {
+        serviceFact({ ...person, location: "", note: "" }, date, day.bcsLocation ?? null);
+      }
+    }
+  }
+
   // BCS records exactly its selected day. Old range metadata is readable in
   // saved archives but never expanded into attendance, including after reload.
   for (const [date, snapshot] of Object.entries(bcsSnapshots).sort(([left], [right]) => left.localeCompare(right))) {
     if (!allowed.has(date) || date > todayISO || snapshot.date !== date || snapshot.version !== 1 || !["export", "confirmed", "live"].includes(snapshot.origin)) continue;
     for (const person of snapshot.people) {
+      if (person.fromHistory && managedNames.has(canonical(person.fullName))) continue;
       metadata.set(identityKey(person), person);
       observe(person, date, `bcs:${date}`);
       const fact = fromBcs(person, date, warnings);
@@ -248,10 +278,25 @@ export function refreshPaymentAutomatic(
   for (const fact of facts) {
     const person = identities.get(sourceGroup(fact) + "|" + identityKey(fact.person));
     if (!person) continue;
+    if (person.staffSince && fact.date < person.staffSince) {
+      warnings.add(`${person.fullName}: є записи раніше за дату зарахування до штату (${dateLabel(person.staffSince)}). Їх не враховано в автоматичному розрахунку.`);
+      continue;
+    }
     const personFacts = assigned.get(person.id) ?? new Map<string, Fact[]>();
     const dateFacts = personFacts.get(fact.date) ?? []; dateFacts.push(fact); personFacts.set(fact.date, dateFacts); assigned.set(person.id, personFacts);
   }
-  for (const person of people) for (const [date, entries] of assigned.get(person.id) ?? []) {
+  for (const person of people) for (const [date, daily] of assigned.get(person.id) ?? []) {
+    // An explicit service-card correction replaces only this person's old BCS
+    // observation for this date. Keep independent PBD and all other dates.
+    const current = daily.find((fact) => fact.sourceId.startsWith("service:"));
+    let entries = daily;
+    if (current && daily.length > 1) {
+      entries = daily.filter((fact) => {
+        if (!fact.sourceId.startsWith("bcs:")) return true;
+        if (fact.bcsLocation !== current.bcsLocation) warnings.add(`${dateLabel(date)}, ${person.fullName}: статус в історії відрізняється від попереднього БЧС. Враховано статус із картки. Перевірте запис.`);
+        return false;
+      });
+    }
     const exclusion = entries.find((fact) => fact.source === "bcs" && fact.exclusion);
     const pbdWork = entries.filter((fact) => fact.source === "pbd" && !fact.legacyPbdHold);
     const actualHundred = pbdWork.some((fact) => fact.status === "БР");
@@ -284,6 +329,16 @@ export function refreshPaymentAutomatic(
     const bcsLocation = entries.find((fact) => fact.source === "bcs" && fact.bcsLocation)?.bcsLocation;
     const automatic: AutomaticPaymentDay = { status: conflicting ? "ПУСТО" : selected[0].status, source: selected[0].source, details: boundedDetails([...selectedDetails, ...(additionalDetails.length ? ["Інші підтверджені дані за день (не визначають ставку):", ...additionalDetails] : []), ...(exclusion && pbdWork.length ? [actualHundred ? "УВАГА: враховано підтверджену роботу на 100; суперечливий стан БЧС потребує перевірки." : "УВАГА: враховано позначку БЧС; присутність у ПБД без підстави на 100 потребує перевірки."] : [])].join("\n")), sourceIds: sourceIds.slice(0, 1000), ...(pbdEvidence ? { pbdEvidence } : {}), ...(legacyPbdHold ? { legacyPbdHold } : {}), ...(bcsLocation ? { bcsLocation } : {}) };
     person.automaticDays![date] = automatic;
+  }
+  for (const person of people) {
+    if (person.staffSince === undefined || !actualDays.length) continue;
+    if (!person.staffSince) {
+      warnings.add(`${person.fullName}: не вказано дату зарахування до штату. Враховано лише датовані записи та ручні рішення.`);
+      continue;
+    }
+    const missing = actualDays.filter((date) => person.baseline30Windows?.some((window) => date >= window.from && date <= window.through)
+      && !person.automaticDays?.[date] && !hasManualPaymentDay(person, date) && !person.discipline);
+    if (missing.length) warnings.add(`${person.fullName}: немає підтвердження БЧС або ПБД за дні ${missing.map((date) => date.slice(-2)).join(", ")}. Застосовано базове 30. Перевірте історію.`);
   }
   return { month: { ...month, people: [...people.filter((person) => person.category === "regular"), ...people.filter((person) => person.category !== "regular")] }, warnings: [...warnings] };
 }

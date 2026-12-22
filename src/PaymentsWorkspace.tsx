@@ -17,7 +17,7 @@ import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClos
 import {
   PAYMENT_DAY_MARKERS, PAYMENT_OPTIONS, buildPaymentReport, createPaymentsWorkspace, currentPaymentMonth, effectivePaymentDay, effectivePaymentStatus, hasManualPaymentDay, openPaymentsMonth,
   paymentBaselineStatus, paymentBcsStatusLabel, paymentCounts, paymentDays, paymentExportIssues, paymentFileName, paymentMonthLabel, paymentStatusLabel,
-  paymentTone, restorePaymentsWorkspace, setPaymentDays, shiftPaymentMonth, syncPaymentPeople,
+  paymentTone, restorePaymentsWorkspace, serializePaymentsWorkspace, setPaymentDays, shiftPaymentMonth, syncPaymentPeople,
   updatePaymentMonth, validatePaymentsDraftPayload, type PaymentCategory,
   type PaymentDayChoice, type PaymentParameters, type PaymentPerson, type PaymentsWorkspaceState,
 } from "./paymentsModel";
@@ -201,7 +201,7 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
     catch (error: unknown) { return { state: workspace, warnings: [], error: `Не вдалося оновити виплати з БЧС: ${message(error)}` }; }
   }, [ready, blocked, workspace, pbdSource, today, source]);
   const resolvedWorkspace = calculation.state;
-  const payload = useMemo(() => JSON.stringify(resolvedWorkspace), [resolvedWorkspace]); const latestPayload = useRef(payload); latestPayload.current = payload;
+  const payload = useMemo(() => serializePaymentsWorkspace(resolvedWorkspace), [resolvedWorkspace]); const latestPayload = useRef(payload); latestPayload.current = payload;
   const month = resolvedWorkspace.months[resolvedWorkspace.selectedMonth]; const days = useMemo(() => paymentDays(month.month), [month.month]);
   const [scrollMemory] = useState<EditorScrollMemory>(() => new Map());
   const { element: viewport, bindings: scroll } = useEditorScroll(scrollMemory, month.month);

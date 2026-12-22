@@ -143,7 +143,7 @@ export async function importPbdBatch(
   if (next.length + incoming.length - Number(replaceIndex !== undefined) > maxSources) throw new Error("В одному зведенні може бути до 64 донесень.");
   for (const path of incoming) {
     const name = path.split(/[\\/]/u).pop() ?? "";
-    if (!/\.docx$/iu.test(name) || name.startsWith("~$")) throw new Error("Оберіть збережений документ Word (.docx).");
+    if (!/\.docx?$/iu.test(name) || name.startsWith("~$")) throw new Error("Оберіть збережений документ Word (.doc або .docx).");
     let source: SummarySource;
     try { source = { ...parsePbdSource(await read(path)), path }; }
     catch (error) { throw new Error(name + " — " + (error instanceof Error ? error.message : String(error))); }

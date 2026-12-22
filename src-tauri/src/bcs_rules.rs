@@ -121,6 +121,11 @@ pub(crate) fn battalion_unit(id: &str) -> Option<(usize, &'static str)> {
         .map(|(index, unit)| (index, unit.name.as_str()))
 }
 
+pub(crate) fn battalion_id_for_name(name: &str) -> Option<&'static str> {
+    let index = battalion_order_for_name(name)?;
+    Some(battalion_units()[index].id.as_str())
+}
+
 /// Only rewrite the former built-in labels. A custom name or a child of a
 /// different parent must survive reimport unchanged.
 pub(crate) fn current_battalion_label<'a>(name: &'a str, parent: Option<&str>) -> &'a str {
@@ -328,6 +333,33 @@ mod tests {
             "",
         ] {
             assert!(!is_tvo_position(position), "{position}");
+        }
+    }
+
+    #[test]
+    fn summary_import_resolves_canonical_and_legacy_battalion_names() {
+        for unit in super::battalion_units() {
+            for name in [Some(&unit.name), unit.legacy_name.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                assert_eq!(
+                    super::battalion_id_for_name(&name.to_lowercase()),
+                    Some(unit.id.as_str())
+                );
+            }
+        }
+        for (source, expected) in [
+            ("1-а рота", "company1"),
+            ("2РУБАК", "company2"),
+            ("Рота № 3", "company3"),
+            ("ПУ", "control"),
+            ("Медичний пункт", "medical"),
+        ] {
+            assert_eq!(super::battalion_id_for_name(source), Some(expected));
+        }
+        for name in ["1 взвод", "10 РУБАК", "Група №2"] {
+            assert_eq!(super::battalion_id_for_name(name), None);
         }
     }
 

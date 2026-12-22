@@ -15,7 +15,9 @@ export interface PaymentBcsLiveBinding {
 
 /** Presentation, position and aircraft edits are not attendance facts. */
 export function paymentBcsFingerprint(data: BcsEditorData): string {
-  const projection = JSON.stringify(bcsPaymentPeople(data).sort((left, right) => left.sourceKey < right.sourceKey ? -1 : left.sourceKey > right.sourceKey ? 1 : 0));
+  // The implicit mode marker was absent from previously saved fingerprints.
+  const projection = JSON.stringify(bcsPaymentPeople(data).sort((left, right) => left.sourceKey < right.sourceKey ? -1 : left.sourceKey > right.sourceKey ? 1 : 0),
+    (key, value) => key === "legacyBattalion" ? undefined : value);
   // A compact accidental-incomplete-edit detector, not a security/authenticity hash.
   let first = 0x811c9dc5;
   let second = 0x1505;

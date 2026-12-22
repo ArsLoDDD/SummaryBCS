@@ -53,8 +53,13 @@ function heading(value: string, rejectUnknownTen = false) {
       return { id, tail: rest.slice(caption.length + 1).trim() };
     }
   }
-  if (prefix?.[1] === "3.3" && title === "ХІД ВИКОНАННЯ СПЛАНОВАНИХ ЗАВДАНЬ") return { id: "3.3", tail: "" };
+  if ((!prefix || prefix[1] === "3.3") && title === "ХІД ВИКОНАННЯ СПЛАНОВАНИХ ЗАВДАНЬ") return { id: "3.3", tail: "" };
   if (prefix?.[1] === "7" && title.startsWith("ВІДОМОСТІ ЩОДО ВИТРАТ ")) return { id: "7", tail: rest.split(":").slice(1).join(":").trim() };
+}
+
+// Word can put the number in a list definition instead of the visible text.
+export function pbdHeadingNumber(line: string) {
+  return heading(line)?.id;
 }
 
 function metadata(header: string, fileName: string, paragraphs: string[], warnings: string[]) {
@@ -67,8 +72,8 @@ function metadata(header: string, fileName: string, paragraphs: string[], warnin
   if (!validCrewDate(date)) throw new Error("Відсутня або некоректна дата в заголовку ПБД.");
   const longName = title.slice(0, dateMatch?.index).split(/,?\s+КСП(?:\s|$)|,|\s+\d{1,2}:\d{2}/iu)[0].trim();
   if (!longName || /^не заповнено/iu.test(longName)) throw new Error("У заголовку ПБД не вказано підрозділ.");
-  const nameInFile = /^(?:Підсумкове[ _]+(?:бойове[ _]+)?донесення|ПБД)[ _]+(.+)_(\d{2}\.\d{2}\.\d{4})\.docx$/iu.exec(fileName);
-  const stamp = /(\d{2}\.\d{2}\.\d{4})\.docx$/iu.exec(fileName)?.[1];
+  const nameInFile = /^(?:Підсумкове[ _]+(?:бойове[ _]+)?донесення|ПБД)[ _]+(.+)_(\d{2}\.\d{2}\.\d{4})\.docx?$/iu.exec(fileName);
+  const stamp = /(\d{2}\.\d{2}\.\d{4})\.docx?$/iu.exec(fileName)?.[1];
   if (stamp && stamp.split(".").reverse().join("-") !== date) {
     warnings.push("Дата в назві файла відрізняється. Використано дату із заголовка.");
   }
@@ -136,9 +141,9 @@ function content(lines: string[]) {
 
 export function parsePbdSource(input: ImportedPbdText): PbdSummarySource {
   const { fileName, fingerprint, paragraphs } = input;
-  if (!fileName?.trim() || !/\.docx$/iu.test(fileName) || !fingerprint?.trim()
+  if (!fileName?.trim() || !/\.docx?$/iu.test(fileName) || !fingerprint?.trim()
     || !Array.isArray(paragraphs) || !paragraphs.length || paragraphs.some((p) => typeof p !== "string")) {
-    throw new Error("Оберіть заповнений ротний ПБД у форматі DOCX.");
+    throw new Error("Оберіть заповнений ротний ПБД у форматі DOC або DOCX.");
   }
   if (paragraphs.some((p) => /\{\{(?:report_date|report_number|unit_short_name|recipient)\}\}/u.test(p))) {
     throw new Error("Це незаповнений шаблон. Додайте оформлений ПБД роти.");

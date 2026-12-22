@@ -18,6 +18,7 @@ import { errorText, usePbdSummaryDraft } from "./usePbdSummaryDraft";
 import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 import "./pbdSummary.css";
 
+const WORD_INPUT = [{ name: "Документ Word", extensions: ["docx", "doc"] }];
 const DOCX = [{ name: "Документ Word", extensions: ["docx"] }];
 type FormKey = keyof SummaryHeader;
 type Tab = "files" | "details" | "content" | "sign";
@@ -133,12 +134,13 @@ export default function PbdSummary({ active }: { active: boolean }) {
   }
   function add(paths?: string[], replace?: number) {
     run(async () => {
-      const files = paths ?? await open({ directory: false, multiple: replace === undefined, filters: DOCX,
+      const files = paths ?? await open({ directory: false, multiple: replace === undefined, filters: WORD_INPUT,
         title: replace === undefined ? "Додати ротні ПБД за одну дату" : "Замінити ПБД роти" });
       if (!files || !files.length) return;
       const next = await importPbdBatch(state, Array.isArray(files) ? files : [files],
         (path) => invoke("pbd_summary_import", { path }), replace);
       update(next);
+      await flush();
       setTab("files");
       setShowPreview(false);
       if (replace === undefined) notifyTransient("success", `Додано донесень — ${next.sources.length - sources.length}. За ${displayCrewDate(next.sources[0].date)}.`);
@@ -195,7 +197,7 @@ export default function PbdSummary({ active }: { active: boolean }) {
     {!date && !hasContent ? <div className="ps-empty">
       <FileText size={38} strokeWidth={1.6}/>
       <h3>Додайте донесення рот за одну дату</h3>
-      <p>{!native ? "Робота з файлами доступна у встановленій програмі." : !loaded && status === "failed" ? "Не вдалося прочитати чернетку. Повторіть завантаження." : "Перетягніть сюди один або кілька файлів Word (.docx) з редактора. Інші роти можна додати пізніше."}</p>
+      <p>{!native ? "Робота з файлами доступна у встановленій програмі." : !loaded && status === "failed" ? "Не вдалося прочитати чернетку. Повторіть завантаження." : "Перетягніть сюди один або кілька файлів Word (.doc, .docx) з редактора. Інші роти можна додати пізніше."}</p>
       <button className="crew-button primary" disabled={!ready} onClick={() => add()}><FilePlus2 size={16}/>Вибрати файли</button>
     </div> : <div className="ps-body">
       <section className="ps-controls">

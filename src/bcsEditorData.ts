@@ -1,5 +1,6 @@
 import { nameConflict } from "./rosterIdentity";
 import { attendanceHistoryBoundary, restoreAttendancePeriods } from "./attendancePeriods";
+import { serviceFields } from "./serviceHistory";
 import {
   ATTACHED_FROM_MAX_LENGTH,
   CREW_STATUSES,
@@ -109,6 +110,7 @@ function normalizedPerson(person: Partial<PersonInput> | undefined, blockId: str
   const attendancePeriods = person?.attendancePeriods !== undefined ? restoreAttendancePeriods(person.attendancePeriods) : undefined;
   const attendanceHistoryFrom = attendanceHistoryBoundary(person?.attendanceHistoryFrom, attendancePeriods ?? []);
   return {
+    ...serviceFields(person),
     ...(typeof person?.callsign === "string" ? { callsign: person.callsign } : {}),
     ...(typeof person?.phone === "string" ? { phone: person.phone } : {}),
     ...(attachedFrom ? { attachedFrom } : {}),
@@ -477,7 +479,10 @@ export function assignEditorPerson(
   const block = requireBlock(data, blockId);
   if (block.kind === "unassigned") throw new Error("Виберіть підрозділ для зарахування.");
   if (source) {
-    const updated = updateEditorPerson(data, source.blockId, source.index, person);
+    // This is a complete card, so explicitly propagate fields cleared in the dialog.
+    const updated = updateEditorPerson(data, source.blockId, source.index, {
+      ...person, staffSince: person.staffSince, territory: person.territory,
+    });
     return moveEditorPerson(updated, source.blockId, source.index, blockId);
   }
   const index = firstVacancy(data, block);

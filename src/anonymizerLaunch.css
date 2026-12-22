@@ -1,0 +1,19 @@
+.summary-document-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.document-tabs .summary-anonymizer-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  padding-inline: 12px;
+  color: #254778;
+  background: #f5f8fd;
+  border-color: #c6d5e9;
+}
+.document-tabs .summary-anonymizer-open:hover { background: #e9f1fc; }
+.document-tabs .summary-anonymizer-open:disabled { cursor: wait; }

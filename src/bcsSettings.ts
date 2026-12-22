@@ -1,6 +1,6 @@
 export const DEFAULT_BATTALION_HEADING = "";
 // Only recognize an old unconfigured value during migration.
-export const LEGACY_BATTALION_HEADING = "777 окремого батальйону безпілотних систем";
+export const LEGACY_BATTALION_HEADING = "2 Батальйон Безпілотних Авіаційних Комплексів";
 
 export function validBattalionHeading(value: unknown): value is string {
   return typeof value === "string" && value.length <= 500 && !Array.from(value).some((character) => {

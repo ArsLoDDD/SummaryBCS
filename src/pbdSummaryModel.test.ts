@@ -82,9 +82,16 @@ describe("PBD source batch", () => {
     expect(newPbdSummary(empty.header).additions).toEqual({});
   });
 
+  it("imports classic Word reports and restores the parsed content without a second read", async () => {
+    const fileName = a.fileName.replace(/docx$/u, "DOC");
+    const state = await importPbdBatch(newPbdSummary(), [fileName], async () => ({ ...a, fileName }));
+    expect(state.sources[0]).toMatchObject({ fileName, date: "2026-12-11" });
+    expect(restorePbdSummary(encodePbdSummary(state)).sources[0].sections["8"]).toBe("Папір.");
+  });
+
   it("rejects temporary files, other extensions and invalid replacements before invoking Word", async () => {
     const read = vi.fn(async () => a);
-    for (const path of ["~$a.docx", "інший.doc", "таблиця.xlsx"]) {
+    for (const path of ["~$a.docx", "~$звід.doc", "інший.docm", "таблиця.xlsx"]) {
       await expect(importPbdBatch(newPbdSummary(), [path], read)).rejects.toThrow();
     }
     await expect(importPbdBatch(newPbdSummary(), ["new.docx"], read, 0)).rejects.toThrow();

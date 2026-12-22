@@ -6,6 +6,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+#[path = "pbd_summary_doc.rs"]
+pub(crate) mod legacy;
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedDocx {
@@ -24,21 +27,29 @@ pub fn read(path: String) -> Result<ImportedDocx, String> {
         || path
             .extension()
             .and_then(|ext| ext.to_str())
-            .is_none_or(|ext| !ext.eq_ignore_ascii_case("docx"))
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("docx") && !ext.eq_ignore_ascii_case("doc"))
     {
-        return Err(
-            "Оберіть документ Word у форматі DOCX. Тимчасові файли Word не підтримуються.".into(),
-        );
+        return Err("Оберіть збережений документ Word у форматі DOC або DOCX.".into());
     }
     let bytes = archive_io::read(path, manual_document::MAX_TEMPLATE_BYTES)
         .ok()
         .flatten()
-        .ok_or("Не вдалося відкрити DOCX. Оберіть доступний звичайний файл до 4 МБ.")?;
-    let xml = manual_document::read_document_xml(&bytes)?;
+        .ok_or("Не вдалося відкрити документ Word. Оберіть доступний звичайний файл до 4 МБ.")?;
+    // Word files sometimes retain a previous extension after conversion. Only
+    // use it for the chooser; the actual container selects the bounded reader.
+    let paragraphs = if bytes.starts_with(b"PK\x03\x04") {
+        paragraphs(&manual_document::read_document_xml(&bytes)?)?
+    } else if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+        legacy::paragraphs(&bytes)?
+    } else {
+        return Err(
+            "Формат вмісту не відповідає DOC або DOCX. Збережіть документ у Word як DOCX.".into(),
+        );
+    };
     Ok(ImportedDocx {
         file_name: file_name.into(),
         fingerprint: format!("{:x}", Sha256::digest(&bytes)),
-        paragraphs: paragraphs(&xml)?,
+        paragraphs,
     })
 }
 
@@ -240,6 +251,12 @@ mod tests {
         let path = dir.path().join("Форма.DOCX");
         fs::write(&path, &bytes).unwrap();
         let result = read(path.to_str().unwrap().into()).unwrap();
+        let other = dir.path().join("Форма.DoC");
+        fs::write(&other, &bytes).unwrap();
+        let imported = read(other.to_str().unwrap().into()).unwrap();
+        assert_eq!(imported.file_name, "Форма.DoC");
+        assert_eq!(imported.fingerprint, result.fingerprint);
+        assert_eq!(imported.paragraphs, result.paragraphs);
         assert_eq!(result.file_name, "Форма.DOCX");
         assert_eq!(result.fingerprint, format!("{:x}", Sha256::digest(&bytes)));
         assert_eq!(fs::read(&path).unwrap(), bytes);
@@ -261,7 +278,7 @@ mod tests {
     fn rejects_unsupported_temporary_missing_oversized_and_malformed_files() {
         let dir = tempfile::tempdir().unwrap();
         let bytes = pbd::render_document(PbdDocument::default()).unwrap();
-        for name in ["macro.docm", "~$form.docx", "form.zip"] {
+        for name in ["macro.docm", "~$form.docx", "~$form.doc", "form.zip"] {
             let path = dir.path().join(name);
             fs::write(&path, &bytes).unwrap();
             assert!(read(path.to_str().unwrap().into()).is_err());

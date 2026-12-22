@@ -1879,9 +1879,9 @@ mod tests {
     fn configurable_battalion_heading_roundtrips_through_xlsx_without_replacing_data() {
         let directory = tempfile::tempdir().unwrap();
         for (index, heading) in [
-            "555 УМОВНОГО ПОЛКУ",
+            "419 Окремого Полку Безпілотних Систем",
             "",
-            "777 окремого батальйону безпілотних систем",
+            "2 Батальйон Безпілотних Авіаційних Комплексів",
         ]
         .into_iter()
         .enumerate()

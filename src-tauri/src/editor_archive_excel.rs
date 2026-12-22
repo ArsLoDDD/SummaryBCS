@@ -106,7 +106,9 @@ pub(crate) fn latest_bcs(
             continue;
         };
         if let Ok(data) = crate::editor_import::import_bcs_editor(path.into()) {
-            if data.report_date == date {
+            // A consolidated workbook needs interactive confirmation of the
+            // source-to-unit mapping before it can become an editor draft.
+            if !data.is_summary() && data.report_date == date {
                 return Ok(Some(data));
             }
         }

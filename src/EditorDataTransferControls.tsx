@@ -5,7 +5,7 @@ import { Download, LoaderCircle, RotateCcw, Upload } from "lucide-react";
 import { EditorDialog } from "./EditorDialog";
 import CustomSelect from "./CustomSelect";
 import { STRUCTURE_TYPES, type StructureType } from "./structure";
-import { createEditorResetBundle, editorDataBundleSummary, parseEditorDataBundle, parseEditorDataImport, runEditorDataBarrier, type EditorDataBundle, type EditorTransferMode } from "./editorDataTransfer";
+import { createEditorResetBundle, editorDataBundleSummary, parseEditorDataBundle, parseEditorDataImport, runEditorDataBarrier, serializeEditorDataBundle, type EditorDataBundle, type EditorTransferMode } from "./editorDataTransfer";
 import { notifyTransient } from "./notifications";
 
 const message = (cause: unknown) => cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "Не вдалося перенести дані. Початкові файли не змінено.";
@@ -41,7 +41,7 @@ export default function EditorDataTransferControls({ disabled = false, showReset
       const saved = await runEditorDataBarrier("export", beforeTransfer, afterTransfer, async () => {
         const raw = await invoke<string>("editor_data_export_bundle", { createdAt: new Date().toISOString() });
         const bundle = parseEditorDataBundle(raw);
-        return invoke<string>("editor_data_write_file", { path, payload: JSON.stringify(bundle) });
+        return invoke<string>("editor_data_write_file", { path, payload: serializeEditorDataBundle(bundle) });
       });
       notifyTransient("success", `Дані редактора експортовано: ${saved}`);
     });
@@ -68,7 +68,7 @@ export default function EditorDataTransferControls({ disabled = false, showReset
   }
   async function importData() {
     if (!preview) return;
-    const payload = JSON.stringify(preview);
+    const payload = serializeEditorDataBundle(preview);
     setPreview(null);
     await run(async () => {
       const imported = await runEditorDataBarrier("import", beforeTransfer, afterTransfer,
@@ -93,7 +93,7 @@ export default function EditorDataTransferControls({ disabled = false, showReset
       <p className="editor-reset-hint">Щоб самостійно повернути ці дані пізніше, спершу скористайтеся «Експортувати дані». Закрийте інші вікна редактора на цьому ПК перед скиданням.</p>
     </EditorDialog>}
     {exportConfirm && <EditorDialog title="Експортувати всі дані редактора?" onClose={() => setExportConfirm(false)} onSubmit={(event) => { event.preventDefault(); void exportData(); }} submitLabel="Експортувати">
-      <p>До файла потраплять ОС, підрозділи, позиції, екіпажі, параметри польотів, ПБД, записи ЖБД, виплати та збережені БР із шаблонами Word.</p>
+      <p>До файла потраплять картки людей, дати зарахування, територіальні місця й історія служби, підрозділи, позиції, екіпажі, параметри польотів, ПБД, записи ЖБД, виплати та збережені БР із шаблонами Word.</p>
       <p>JSON не зашифрований і міститиме персональні дані. Зберігайте його у захищеному місці та передавайте лише уповноваженим особам.</p>
     </EditorDialog>}
     {preview && summary && <EditorDialog title="Замінити всі дані редактора?" onClose={() => setPreview(null)} onSubmit={(event) => { event.preventDefault(); void importData(); }} submitLabel="Імпортувати та замінити">

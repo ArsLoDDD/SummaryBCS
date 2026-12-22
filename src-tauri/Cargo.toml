@@ -1,6 +1,6 @@
 [package]
 name = "summary-bcs"
-version = "0.1.41"
+version = "0.1.42"
 description = "Локальне зведення файлів БЧС"
 edition = "2021"
 
@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 aes-gcm = "0.10"
 base64 = "0.22"
+cfb = "0.14"
 getrandom = "0.2"
 quick-xml = "0.42"
 serde = { version = "1", features = ["derive"] }

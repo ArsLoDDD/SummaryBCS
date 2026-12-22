@@ -1,3 +1,5 @@
+mod anon_window;
+mod anonymizer;
 mod archive_io;
 mod bcs;
 mod bcs_rules;
@@ -437,6 +439,9 @@ pub fn run() {
         .on_window_event(close_fallback::observe)
         .invoke_handler(tauri::generate_handler![
             close_fallback::acknowledge_window_close,
+            anon_window::open_anonymizer,
+            anonymizer::anon_read,
+            anonymizer::anon_export,
             import_bcs_files,
             export_summary,
             export_flight_plan,
@@ -489,14 +494,15 @@ pub fn run() {
         .expect("error while building SummaryBCS")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                // Cmd+Q and the native Quit menu must follow the same close
-                // request as the title-bar button, so the editor can flush.
-                // Once that window is destroyed, there is no main window and
-                // the next exit request is allowed through normally.
-                if let Some(window) = app.get_webview_window("main") {
+                // Cmd+Q must let each open window flush its own work. The last
+                // destroyed window leaves no webview and allows the final exit.
+                let windows = app.webview_windows();
+                if !windows.is_empty() {
                     api.prevent_exit();
-                    if let Err(error) = window.close() {
-                        eprintln!("Could not request a safe window close: {error}");
+                    for window in windows.into_values() {
+                        if let Err(error) = window.close() {
+                            eprintln!("Could not request a safe window close: {error}");
+                        }
                     }
                 }
             }
