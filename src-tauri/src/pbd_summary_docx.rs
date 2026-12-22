@@ -26,6 +26,10 @@ struct Line {
     text: String,
 }
 
+fn is_group(kind: Kind, section: &str, text: &str) -> bool {
+    kind == Kind::Unit && section == "3.3" && text.starts_with("У межах ")
+}
+
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum Kind {
@@ -88,20 +92,33 @@ const FONT: &str =
 
 // The only user-supplied content in the package is emitted in escaped text nodes.
 fn run(out: &mut String, text: &str, bold: bool, size: u8) {
-    styled_run(out, text, bold, size, "");
+    styled_run(out, text, bold, size, Decoration::Plain);
 }
 
-fn styled_run(out: &mut String, text: &str, bold: bool, size: u8, extra: &str) {
+#[derive(PartialEq)]
+enum Decoration {
+    Plain,
+    Italic,
+    Underline,
+    Condensed,
+}
+
+fn styled_run(out: &mut String, text: &str, bold: bool, size: u8, extra: Decoration) {
     out.push_str("<w:r><w:rPr>");
     out.push_str(FONT);
     if bold {
         out.push_str("<w:b/><w:bCs/>");
     }
-    out.push_str(extra);
-    let _ = write!(
-        out,
-        r#"<w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr>"#
-    );
+    match extra {
+        Decoration::Italic => out.push_str("<w:i/><w:iCs/>"),
+        Decoration::Condensed => out.push_str(r#"<w:spacing w:val="-16"/>"#),
+        _ => {}
+    }
+    let _ = write!(out, r#"<w:sz w:val="{size}"/><w:szCs w:val="{size}"/>"#);
+    if extra == Decoration::Underline {
+        out.push_str(r#"<w:u w:val="single"/>"#);
+    }
+    out.push_str("</w:rPr>");
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             out.push_str("<w:br/>");
@@ -118,9 +135,87 @@ fn styled_run(out: &mut String, text: &str, bold: bool, size: u8, extra: &str) {
     out.push_str("</w:r>");
 }
 
+// A position line in 2.2 may include a quoted model before the dash.
+// Emphasise only the name after it. Descriptions in 3.3 start with the name.
+fn position_runs(out: &mut String, text: &str, section: &str) {
+    let name = text
+        .match_indices('«')
+        .find(|(at, _)| section == "3.3" || text[..*at].trim_end().ends_with(['–', '—', '-']));
+    let Some((start, end)) = name.and_then(|(start, _)| {
+        let end = start + text[start..].find('»')? + '»'.len_utf8();
+        Some((start, end))
+    }) else {
+        run(out, text, false, 26);
+        return;
+    };
+    run(out, &text[..start], false, 26);
+    run(out, &text[start..end], true, 26);
+    if !text[end..].is_empty() {
+        run(out, &text[end..], false, 26);
+    }
+}
+
+// Apply emphasis to text from the form, never to numbers just because they
+// differ from zero. Keep all punctuation and free-form additions untouched.
+fn body_runs(out: &mut String, text: &str, section: &str) {
+    let trimmed = text.trim();
+    let entry = trimmed.trim_start_matches(['-', ' ', '–', '—']);
+    match section {
+        "2.1" => run(out, text, true, 26),
+        "2.2" if trimmed.starts_with("На підставі бойового наказу ") => {
+            run(out, text, true, 26)
+        }
+        "2.2"
+            if entry.starts_with("стартова позиція ") || entry.starts_with("Стартова позиція ") =>
+        {
+            position_runs(out, text, section);
+        }
+        "3.3"
+            if [
+                "Зі стартової позиції «",
+                "Із стартової позиції «",
+                "З стартової позиції «",
+            ]
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix)) =>
+        {
+            position_runs(out, text, section);
+        }
+        "3.2"
+            if trimmed.trim_end_matches(['.', ';']) == "Противник не проводив наступальні дії" =>
+        {
+            run(out, text, true, 26);
+        }
+        "3.2"
+            if trimmed.trim_end_matches(['.', ';'])
+                == "Противник за поточну добу не здійснював обстріли" =>
+        {
+            styled_run(out, text, true, 26, Decoration::Italic);
+        }
+        "6.1" if trimmed.starts_with("Загальні втрати особового складу ") => {
+            run(out, text, true, 26)
+        }
+        "6.2" if trimmed.starts_with("Всього:") || trimmed.starts_with("Усього:") => {
+            let (total, details) = text.split_at(text.find("з них").unwrap_or(text.len()));
+            run(out, total, true, 26);
+            if !details.is_empty() {
+                run(out, details, false, 26);
+            }
+        }
+        _ => run(out, text, false, 26),
+    }
+}
+
 // The battalion form uses 13 pt throughout the body, with a denser grid
 // starting at 3.4. Word's "auto" line spacing is in 240ths, "exact" in twips.
-fn paragraph(out: &mut String, kind: Kind, text: &str, section: &str, before_table: bool) {
+fn paragraph(
+    out: &mut String,
+    kind: Kind,
+    text: &str,
+    section: &str,
+    keep_next: bool,
+    unit: Option<&str>,
+) {
     use Kind::*;
     let heading = matches!(kind, Heading | Subheading);
     let compact = matches!(
@@ -151,7 +246,7 @@ fn paragraph(out: &mut String, kind: Kind, text: &str, section: &str, before_tab
         );
     }
     out.push_str("<w:p><w:pPr>");
-    if before_table
+    if keep_next
         || matches!(
             kind,
             Mark | Recipient | Title | Heading | Subheading | Unit | Lead | Position | Signature
@@ -162,20 +257,27 @@ fn paragraph(out: &mut String, kind: Kind, text: &str, section: &str, before_tab
     if kind == Signature {
         out.push_str(r#"<w:tabs><w:tab w:val="right" w:pos="9632"/></w:tabs>"#);
     }
+    let group = is_group(kind, section, text);
     let before = match kind {
         Recipient => 870,
         Title => 580,
-        Heading if section == "2" => 0,
-        Heading if section == "10" => 550,
+        Heading if matches!(section, "2" | "3") => 0,
         Heading if !compact => 290,
         Heading | Position => 240,
         Subheading if section == "3.4" => 480,
         Subheading if section == "6.2" => 240,
         Lead | Unit if section == "1" => 290,
+        Unit if group => 290,
+        _ => 0,
+    };
+    let after = match kind {
+        Heading if section == "8" => 240,
+        Unit if group => 290,
         _ => 0,
     };
     let list_item = kind == Body
-        && text.split_once(')').is_some_and(|(n, tail)| {
+        && matches!(section, "3.3" | "7" | "8")
+        && text.split_once([')', '.']).is_some_and(|(n, tail)| {
             !n.is_empty()
                 && n.len() <= 3
                 && n.bytes().all(|v| v.is_ascii_digit())
@@ -183,35 +285,43 @@ fn paragraph(out: &mut String, kind: Kind, text: &str, section: &str, before_tab
         });
     let (line, rule) = if note {
         (233, "auto")
+    } else if section == "5" && kind == Body {
+        (240, "auto")
     } else if compact || matches!(kind, Position | Signature | Date) {
         (240, "exact")
     } else if section == "3.3" && list_item {
         (228, "auto")
-    } else if matches!(section, "2.1" | "2.2") && !heading {
+    } else if section == "2.1" && !heading {
         (240, "auto")
     } else {
         (233, "auto")
     };
     let _ = write!(
         out,
-        r#"<w:spacing w:before="{before}" w:after="0" w:line="{line}" w:lineRule="{rule}"/>"#
+        r#"<w:spacing w:before="{before}" w:after="{after}" w:line="{line}" w:lineRule="{rule}"/>"#
     );
     match kind {
         Mark => out.push_str(r#"<w:ind w:left="6521"/>"#),
         Heading if section == "1" => out.push_str(r#"<w:ind w:left="568" w:firstLine="141"/>"#),
         Heading if section == "9" => out.push_str(r#"<w:ind w:right="566" w:firstLine="709"/>"#),
-        Body if section == "8" => out.push_str(r#"<w:ind w:right="566" w:firstLine="709"/>"#),
-        Body if list_item => out.push_str(r#"<w:ind w:left="432" w:firstLine="277"/>"#),
+        Body if list_item => out.push_str(r#"<w:ind w:left="1069" w:hanging="360"/>"#),
         Heading | Body if section == "10" => {
             out.push_str(r#"<w:ind w:left="142" w:firstLine="567"/>"#)
         }
         Heading | Subheading | Body | Unit | Lead => out.push_str(r#"<w:ind w:firstLine="709"/>"#),
         _ => {}
     }
-    if matches!(kind, Title | Heading | Subheading | Body | Lead) {
+    if matches!(kind, Title | Heading | Subheading | Body | Lead | Unit) {
         out.push_str(r#"<w:jc w:val="both"/>"#);
     } else {
         out.push_str(r#"<w:jc w:val="left"/>"#);
+    }
+    if heading {
+        let _ = write!(
+            out,
+            r#"<w:outlineLvl w:val="{}"/>"#,
+            u8::from(kind == Subheading)
+        );
     }
     if note {
         out.push_str(r#"<w:rPr><w:sz w:val="16"/><w:szCs w:val="16"/></w:rPr>"#);
@@ -220,6 +330,12 @@ fn paragraph(out: &mut String, kind: Kind, text: &str, section: &str, before_tab
     let size = if note { 16 } else { 26 };
     if kind == Recipient {
         run(out, &text.to_uppercase(), false, size);
+    } else if kind == Body {
+        if let Some(label) = unit {
+            run(out, label, true, size);
+            run(out, " ", false, size);
+        }
+        body_runs(out, text, section);
     } else if kind == Lead && section == "2" {
         let end = text.find(':').map_or(text.len(), |at| at + 1);
         let (caption, units) = text.split_at(end);
@@ -229,9 +345,9 @@ fn paragraph(out: &mut String, kind: Kind, text: &str, section: &str, before_tab
         }
     } else {
         let extra = match (kind, section) {
-            (Heading, "3") => r#"<w:spacing w:val="-16"/>"#,
-            (Subheading, "2.1") | (Lead, "2.2") => r#"<w:u w:val="single"/>"#,
-            _ => "",
+            (Heading, "3") => Decoration::Condensed,
+            (Subheading, "2.1") | (Lead, "2.2") => Decoration::Underline,
+            _ => Decoration::Plain,
         };
         styled_run(
             out,
@@ -298,6 +414,8 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
     let mut breaks = 0;
     let mut lines = document.lines.iter().peekable();
     let mut section = "";
+    let mut unit = None;
+    let mut previous_group = false;
     while let Some(line) = lines.next() {
         let kind = line.kind;
         let text = &line.text;
@@ -319,6 +437,34 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
         }) {
             return Err("Текст зведеного документа містить недопустимі символи.".into());
         }
+        // An editor separates the 2.2 label from its text for easy editing.
+        // Word places the bold label and the first sentence on one line.
+        // Check both lines individually, and never swallow another heading.
+        if section == "2.2"
+            && kind == Kind::Unit
+            && text.ends_with(':')
+            && !text.contains(['\n', '\r'])
+            && lines.peek().is_some_and(|next| {
+                next.kind == Kind::Body
+                    && !next.text.trim().is_empty()
+                    && !next.text.starts_with(['\n', '\r'])
+            })
+        {
+            unit = Some(text.as_str());
+            continue;
+        }
+        // Group spacing belongs to the heading so that a page break cannot
+        // separate it from its first paragraph. Ignore source padding here.
+        if kind == Kind::Body
+            && text.trim().is_empty()
+            && (previous_group
+                || lines
+                    .peek()
+                    .is_some_and(|next| is_group(next.kind, section, &next.text)))
+        {
+            continue;
+        }
+        previous_group = is_group(kind, section, text);
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if kind == Kind::Row {
             table_row(&mut xml, &text, !in_table)?;
@@ -331,17 +477,26 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
             // Fully justified soft line breaks can stretch the last line of a
             // paragraph to the full page width. Separate body paragraphs instead.
             if kind == Kind::Body {
-                for part in text.split('\n') {
+                let mut parts = text.split('\n').peekable();
+                while let Some(part) = parts.next() {
                     paragraph(
                         &mut xml,
                         kind,
                         part,
                         section,
-                        lines.peek().is_some_and(|l| l.kind == Kind::Row),
+                        parts.peek().is_none()
+                            && lines.peek().is_some_and(|l| {
+                                l.kind == Kind::Row || (section == "10" && l.kind == Kind::Position)
+                            }),
+                        unit.take(),
                     );
                 }
             } else {
-                paragraph(&mut xml, kind, &text, section, false);
+                // Keep the first date with the second signer, but leave the
+                // final date independent from the imprint on the following page.
+                let next_signer =
+                    kind == Kind::Date && lines.peek().is_some_and(|l| l.kind == Kind::Position);
+                paragraph(&mut xml, kind, &text, section, next_signer, None);
             }
         }
         if xml.len() > 32 * 1024 * 1024 {
@@ -564,6 +719,66 @@ mod tests {
         assert!(ps[3].contains(r#"w:lineRule="auto""#));
         assert!(ps[5].contains(r#"w:line="240" w:lineRule="exact""#));
         assert!(ps[6].contains("<w:keepNext/>") && ps[7].contains("<w:keepNext/>"));
+    }
+
+    #[test]
+    fn composition_has_inline_labels_and_keeps_user_paragraphs() {
+        let doc = serde_json::from_value(serde_json::json!({"lines":[
+            {"kind":"subheading","text":"2.2. Опис"},
+            {"kind":"lead","text":"Перелік:"},
+            {"kind":"unit","text":"Група А & Б:"},
+            {"kind":"body","text":"Перший запис.\nУточнення."},
+            {"kind":"unit","text":"Група В:"},
+            {"kind":"lead","text":"Інше:"},
+            {"kind":"body","text":"- стартова позиція «Модель» – «Назва» (опис)."},
+            {"kind":"subheading","text":"3.3. Опис"},
+            {"kind":"unit","text":"Група Г:"},
+            {"kind":"body","text":"Окремий запис."},
+        ]}))
+        .unwrap();
+        let xml = document_xml(doc).unwrap();
+        let ps: Vec<_> = xml.split("<w:p>").skip(1).collect();
+        assert_eq!(ps.len(), 10);
+        assert!(ps[0].contains(r#"<w:outlineLvl w:val="1"/>"#));
+        assert!(ps[1].contains(r#"<w:u w:val="single"/>"#));
+        assert!(ps[2].contains("Група А &amp; Б:") && ps[2].contains("Перший запис."));
+        assert_eq!(ps[2].matches("<w:b/>").count(), 1);
+        assert!(ps[3].contains("Уточнення.") && !ps[3].contains("<w:b/>"));
+        assert!(ps[4].contains("Група В:") && ps[5].contains("Інше:"));
+        let name = ps[6].split("<w:r>").find(|r| r.contains("<w:b/>")).unwrap();
+        assert!(name.contains("«Назва»") && !name.contains("Модель"));
+        assert!(ps[8].contains("Група Г:") && ps[9].contains("Окремий запис."));
+    }
+
+    #[test]
+    fn group_spacing_lists_and_totals_follow_the_battalion_layout() {
+        let doc = serde_json::from_value(serde_json::json!({"lines":[
+            {"kind":"subheading","text":"3.2. Опис"},
+            {"kind":"body","text":"Противник за поточну добу не здійснював обстріли."},
+            {"kind":"subheading","text":"3.3. Групи"},
+            {"kind":"body","text":""},
+            {"kind":"unit","text":"У межах смуги А:"},
+            {"kind":"body","text":""},
+            {"kind":"body","text":"1) Запис."},
+            {"kind":"subheading","text":"6.2. Розрахунок"},
+            {"kind":"body","text":"Всього: 3, з них два записи."},
+            {"kind":"heading","text":"7. ПЕРЕЛІК"},
+            {"kind":"body","text":"12. Детальний опис."},
+            {"kind":"body","text":"12.03.2025. Дата."},
+        ]}))
+        .unwrap();
+        let xml = document_xml(doc).unwrap();
+        let ps: Vec<_> = xml.split("<w:p>").skip(1).collect();
+        assert_eq!(ps.len(), 10);
+        assert!(ps[1].contains("<w:i/>") && ps[1].contains("<w:b/>"));
+        assert!(ps[3].contains(r#"w:before="290" w:after="290""#));
+        assert!(ps[3].contains("<w:keepNext/>"));
+        assert!(ps[4].contains(r#"w:line="228" w:lineRule="auto""#));
+        assert!(ps[6].contains("Всього: 3, </w:t>") && ps[6].contains(">з них два записи.</w:t>"));
+        assert_eq!(ps[6].matches("<w:b/>").count(), 1);
+        assert!(ps[7].contains(r#"<w:outlineLvl w:val="0"/>"#));
+        assert!(ps[8].contains(r#"w:left="1069" w:hanging="360""#));
+        assert!(!ps[9].contains("w:hanging"));
     }
 
     #[test]

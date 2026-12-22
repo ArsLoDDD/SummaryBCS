@@ -37,7 +37,7 @@ describe("PBD source batch", () => {
     const next = await importPbdBatch(reversed, ["C:\\Звіти\\А.docx", "c:/звіти/а.DOCX"], read);
     expect(read).toHaveBeenCalledOnce();
     expect(next.sources.map((s) => s.unit)).toEqual(["Рота 10", "Рота 2", "Рота 1"]);
-    expect(section(next, "8").text).toBe("Рота 10:\nКартриджі.\n\nРота 2:\nПапір.\n\nРота 1:\nКонверти.");
+    expect(section(next, "8").text).toBe("Картриджі.\nПапір.\nКонверти.");
     expect(section(next, "2.1").text).toBe("Без змін.");
     expect(section(next, "9").text.match(/Перевірка бланків/gu)).toHaveLength(3);
   });
@@ -103,7 +103,7 @@ describe("PBD source batch", () => {
 describe("Editable consolidated document", () => {
   it("lets users edit the template introductions independently of imported text", async () => {
     const state = await batch();
-    expect(summaryDocument(state).lines.map((l) => l.text)).toContain("Доукомплектування особовим складом:");
+    expect(summaryDocument(state).lines.map((l) => l.text)).not.toContain("Доукомплектування особовим складом:");
     state.introductions["8"] = "Звернення:";
     state.introductions["7"] = "";
     const restored = restorePbdSummary(encodePbdSummary(state));
@@ -125,7 +125,7 @@ describe("Editable consolidated document", () => {
     expect(section(next, "8").text).toBe("Уточнено.\nДоповнення батальйону.");
     const reset = editSection(next, "8", undefined);
     expect(reset.review).toEqual([]);
-    expect(section(reset, "8").text).toBe("Рота 2:\nОновлено.\n\nРота 10:\nКартриджі.\nДоповнення батальйону.");
+    expect(section(reset, "8").text).toBe("Оновлено.\nКартриджі.\nДоповнення батальйону.");
     expect(section(reset, "10").text).toBe("Огляд.");
     expect(next.sources).toHaveLength(2);
     expect(state.sources[0].sections["8"]).toBe("Папір.");
@@ -137,8 +137,8 @@ describe("Editable consolidated document", () => {
     const named = renameSource(state, 1, "  Друга група  ");
     const reduced = changeSources(named, named.sources.slice(1));
     expect(section(reduced, "2").auto).toContain("Друга група");
-    expect(section(reduced, "8").text).toBe("Друга група:\nКартриджі.\nЗагальне доповнення.");
-    expect(section(state, "8").text).toContain("Рота 10");
+    expect(section(reduced, "8").text).toBe("Картриджі.\nЗагальне доповнення.");
+    expect(section(state, "8").text).toContain("Картриджі.");
     expect(section(editSection(reduced, "8", ""), "8").text).toBe("Загальне доповнення.");
   });
 
@@ -151,7 +151,7 @@ describe("Editable consolidated document", () => {
     expect(form.summed).toBe(false);
     expect(form.warning).toBeTruthy();
     expect(form.text).toBe("Рота 2:\nОблік № 1\n\nРота 10:\nОблік № 2");
-    expect(section(custom, "8").text).toBe("Рота 2:\nПапір.");
+    expect(section(custom, "8").text).toBe("Папір.");
     expect(section(custom, "8").warning).toBeTruthy();
     expect(custom.sources[1].sections["8"]).toBe("не заповнено");
   });
@@ -164,6 +164,7 @@ describe("Editable consolidated document", () => {
 
   it("retains interior paragraph breaks, section numbering and editable captions from the form", async () => {
     const state = editSection(await batch(), "8", "Абзац А\n\nАбзац Б");
+    state.introductions["8"] = "Потреби:";
     const { lines } = summaryDocument(state);
     expect(lines).toContainEqual({ kind: "subheading", text: "2.1 Зміни в складі та положенні:" });
     const start = lines.findIndex((l) => l.kind === "heading" && l.text.startsWith("8."));

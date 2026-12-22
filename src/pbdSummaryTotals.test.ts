@@ -109,3 +109,40 @@ describe("Fixed Word form totals", () => {
     expect(totalFormLines("4", [a], date)).toBeNull();
   });
 });
+
+describe("Battalion and short form row compatibility", () => {
+  it("matches split rows by meaning, tolerating punctuation but not changed numbers", () => {
+    const old = fill("1", 1);
+    const detached = old.match(/пункти управління\/укриття[^\n]+/u)![0];
+    const split = old.replace(" " + detached, "").replace("склади боєприпасів", detached + "\nсклади боєприпасів")
+      .replace(" од.;", " од;").replaceAll("од.; пошкоджено", "од., пошкоджено");
+    const result = totalFormLines("1", [old, split], date, { battalion: true });
+    expect(result?.text).toContain(fill("1", 2).match(/пункти управління\/укриття[^\n]+/u)![0]);
+    expect(result?.text).toContain("САУ – — од.");
+    expect(result?.absentRows).toBe(5);
+    expect(result?.extra).toEqual(["", ""]);
+    expect(totalFormLines("1", [old, split + "\n" + detached], date)).toBeNull();
+  });
+
+  it("retains extended rows, treats missing values as unknown until confirmed and does not replace explicit dashes", () => {
+    const base = fill("6.1", 0);
+    const full = base.replace("дезертири", "Інші – 2, з них:\nсанітарні інші – 1;\nдезертири");
+    const compact = base.replace(":\nсанітарні бойові", ":санітарні бойові");
+    const options = { battalion: true, zeroAbsent: true };
+    expect(totalFormLines("6.1", [compact, full], date, { battalion: true })?.incomplete).toBe(true);
+    expect(totalFormLines("6.1", [compact, full], date, options)?.text).toContain("санітарні інші – 1;");
+    expect(totalFormLines("6.1", [full, full], date, options)?.text).toContain("санітарні інші – 2;");
+    expect(totalFormLines("6.1", [full.replace("інші – 1", "інші – —"), compact], date, options)?.incomplete).toBe(true);
+  });
+
+  it("rejoins equipment rows and reports contradictory totals without replacing the reported values", () => {
+    const a = fill("6.2", 0);
+    const b = a.replace("од.; засоби зв’язку", "од.;\nзасоби зв'язку").replace("БпЛА – 0", "БпЛА –0")
+      .replace("втрачено – 0", "втрачено – 1");
+    const result = totalFormLines("6.2", [a, b], date, { battalion: true });
+    expect(result?.inconsistent).toBe(true);
+    expect(result?.text).toContain("втрачено – 1");
+    expect(result?.text).toContain("\nзасоби зв’язку – 0");
+    expect(totalFormLines("6.2", [a], date)?.inconsistent).toBeFalsy();
+  });
+});

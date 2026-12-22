@@ -88,7 +88,16 @@ function metadata(header: string, fileName: string, paragraphs: string[], warnin
       break;
     }
   }
-  const fromName = compact(nameInFile?.[1] ?? "");
+  // A parent unit can follow the company in both the title and the KSP
+  // caption. A label in the composition must also be a prefix of the title.
+  const composition = paragraphs.findIndex((p) => /^Склад та бойовий порядок[.:]?$/iu.test(compact(p)));
+  const label = composition >= 0 ? compact(paragraphs.slice(composition + 1).find((p) => p.trim()) ?? "")
+    .match(/^([^:]{1,100}):/u)?.[1]?.trim() : "";
+  const code = /^(?:ПІДР-ТЕСТ-\d+|\d+\s*РУБАК)(?=\s|$)/iu.exec(longName)?.[0];
+  if (label && matchesTitle(label)) shortName = label;
+  else if (code) shortName = code;
+  // An anonymized filename contains a sequence number, not the unit name.
+  const fromName = /^ТЕСТ_\d+$/iu.test(nameInFile?.[1] ?? "") ? "" : compact(nameInFile?.[1] ?? "");
   const unit = shortName || (matchesTitle(fromName) ? longName.slice(0, fromName.length) : longName);
   if (fromName && folded(unit) !== folded(fromName)) {
     warnings.push("Назва підрозділу у файлі й заголовку різниться. Перевірте підрозділ.");
@@ -118,13 +127,14 @@ function bodyEnd(paragraphs: string[]) {
     while (i >= 0 && !paragraphs[i].trim()) i--;
     return i;
   };
-  const last = before(end);
+  let last = before(end);
+  if (imprint !== -1 && compact(paragraphs[last] ?? "") === "\\") last = before(last);
   const dated = /^(?:\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})(?:\s*р(?:оку)?)?\.?$/iu.test(compact(paragraphs[last] ?? ""));
   const signature = dated ? before(last) : last;
   const row = paragraphs[signature] ?? "";
   const role = before(signature);
-  const plainSignature = !row.includes("\t") && /\s\p{Lu}[\p{Lu}’ʼ'.-]+$/u.test(row.trim());
-  if (role >= 0 && ((row.split("\t").length === 2 && (dated || imprint !== -1))
+  const plainSignature = /\s\p{Lu}[\p{Lu}’ʼ'.-]+(?:-\d+)?$/u.test(row.trim());
+  if (role >= 0 && ((row.split(/\t+/u).length === 2 && (dated || imprint !== -1))
     || (dated && imprint !== -1 && plainSignature))) {
     return heading(paragraphs[role]) ? signature : role;
   }
@@ -154,6 +164,8 @@ export function parsePbdSource(input: ImportedPbdText): PbdSummarySource {
   let current = header;
   let ninthListItem = false;
   const end = bodyEnd(paragraphs);
+  const signature = compact(paragraphs[end] ?? "");
+  const summaryError = "Зведений ПБД не можна додавати як ротний. Оберіть вихідні ПБД підрозділів.";
   for (const paragraph of paragraphs.slice(0, end)) {
     const lines = paragraph.split(/\r\n?|\n/u);
     for (let i = 0; i < lines.length; i++) {
@@ -174,13 +186,30 @@ export function parsePbdSource(input: ImportedPbdText): PbdSummarySource {
         continue;
       }
       const { id, tail } = marker;
-      if (id === "10") throw new Error("Зведений ПБД із розділом 10 не можна додавати як ротний.");
+      if (id === "10") {
+        // Some signed company forms include the same final caption as the
+        // battalion. Accept it only with independent evidence of origin.
+        const address = compact(header.join(" "));
+        if (!groups.has("9") || !/^ЗАГАЛЬНЕ КІЛЬКІСНО[-–—]ЯКІСНЕ СПІВВІДНОШЕННЯ/iu.test(
+          compact(line).replace(number, ""))
+          || !/Форма\s*№?\s*5\.18(?:\s|$)/iu.test(address)
+          || !/Командиру .+?(?:через групу|батальйону| б БпАК)/iu.test(address)
+          || !/^(?:(?:ТВО|В\.?О\.?)\s+)?Командир[а-яіїє]*\s/iu.test(signature)) {
+          throw new Error(summaryError);
+        }
+      }
       if (groups.has(id)) throw new Error(`Розділ ${id} повторюється. Перевірте, що у файлі лише один ротний ПБД.`);
       current = tail ? [tail] : [];
       groups.set(id, current);
     }
   }
-  const { unit, date } = metadata(header.join(" "), fileName, paragraphs, warnings);
+  const address = compact(header.join(" "));
+  if (/Форма\s*№?\s*5\.18\s*\/\s*КЦ/iu.test(address)
+    || (groups.get("2")?.some((line) => /^У складі .+:/iu.test(compact(line)))
+      && paragraphs.some((p) => /^Начальник штабу /iu.test(compact(p))))) {
+    throw new Error(summaryError);
+  }
+  const { unit, date } = metadata(address, fileName, paragraphs, warnings);
   const sections: Record<string, string> = {};
   for (const [key, lines] of groups) {
     const body = content(lines);

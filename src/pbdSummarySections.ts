@@ -1,4 +1,4 @@
-import { displayCrewDate } from "./crewRegister";
+import { displayCrewDate, validCrewDate } from "./crewRegister";
 import { shiftReportDate } from "./documentDate";
 
 /** Presentation rules for the report. Only headings written in the sources
@@ -22,8 +22,14 @@ function distinct(blocks: string[]) {
 
 // Compare whole answers. Repeated lines inside different answers may belong
 // to different records, including lists with the same number or name.
-export function sharedText(blocks: string[]) {
-  const values = distinct(blocks);
+export function sharedText(blocks: string[], section = "") {
+  // These are the company form's default answers. The consolidated form
+  // leaves 3.4 empty and omits 3.5 unless something has been reported.
+  const values = distinct(blocks.filter((block) => {
+    if (section === "3.4") return !/^[ВУ] поточному періоді не працювали[.;]?$/iu.test(compact(block));
+    if (section === "3.5") return !/^Заходи з фортифікаційного обладнання не велис[ья][.;]?$/iu.test(compact(block));
+    return true;
+  }));
   const detailed = values.filter((s) => !noChange.test(s.trim()));
   return detailed.length ? together(detailed) : values[0] ?? "";
 }
@@ -106,26 +112,40 @@ function completeness(values: string[]): MergedSection {
   };
 }
 
-export function mergeComposition(values: string[], units: string[]): MergedSection {
+interface BattalionComposition { completeness?: string; command?: string }
+
+function stripUnitLabel(text: string, unit: string) {
+  const colon = text.indexOf(":");
+  return colon >= 0 && key(text.slice(0, colon)) === key(unit) ? text.slice(colon + 1).trimStart() : text;
+}
+
+export function mergeComposition(values: string[], units: string[], battalion?: BattalionComposition): MergedSection {
   const parts = values.map(compositionParts);
   const result: string[] = [];
   const warnings: string[] = [];
   for (const [index, caption] of compositionCaptions.entries()) {
     const texts = parts.map((p) => p.values[index]);
-    if (!texts.some(Boolean) && !parts.some((p) => p.seen.has(index))) continue;
+    const supplied = (index === 1 ? battalion?.completeness : index === 2 ? battalion?.command : "")?.trim();
+    if (!supplied && !texts.some(Boolean) && !parts.some((p) => p.seen.has(index))) continue;
     result.push(caption);
     if (index === 0) {
       texts.forEach((text, i) => {
         if (!text.trim()) return;
-        const label = units[i] + ":";
-        result.push(key(text).startsWith(key(label)) ? text : label + "\n" + text);
+        result.push(units[i] + ":", stripUnitLabel(text, units[i]));
       });
     } else if (index === 1) {
+      // Even matching company percentages cannot establish a battalion
+      // percentage. A separate command staff can change the denominator.
+      if (battalion) {
+        result.push(supplied || "—");
+        if (!supplied) warnings.push("Вкажіть укомплектованість батальйону. За відсотками підрозділів її визначити неможливо.");
+        continue;
+      }
       const merged = completeness(texts);
       result.push(merged.text);
       if (merged.warning) warnings.push(merged.warning);
     } else {
-      result.push(index === 3 ? positionParagraphs(texts) : sharedText(texts));
+      result.push(index === 3 ? positionParagraphs(texts) : sharedText([supplied ?? "", ...texts]));
     }
   }
   if (parts.some((part, i) => values[i] && !part.seen.size)) {
@@ -171,17 +191,45 @@ function stripCaption(line: string): Caption | undefined {
   if (/^[УВ] межах БРО .+:$/iu.test(text)) return { title: text };
 }
 
-const dutyCaption = /^(?:На КСП .+ залучені|Позмінне управління боєм здійснюють|Управління боєм здійснюють|Позмінна охорона та оборона КСП у складі)\s*[:.]$/iu;
+const dutyHeading = /^На КСП .+ залучен[іо]\s*[:.]$/iu;
+const dutySubheadings = [
+  /^(?:Позмінне )?управління боєм здійснюють(?: [ву] період з .+ [ву] складі)?\s*[:.]$/iu,
+  /^Позмінна охорона та оборона КСП(?: .+)? [ву] складі\s*[:.]$/iu,
+  /^Позмінну охорону та оборону КСП .+ здійснювали\s*[:.]$/iu,
+];
+const dutyCaption = (line: string) => dutyHeading.test(line) || dutySubheadings.some((pattern) => pattern.test(line));
 const eventsCaption = /^([ВУ]\s+період\s+з\s+.+?\s+було\s+проведено\s*:)\s*(.*)$/iu;
 const childCaption = /^БРО .+:$/iu;
+const activityCaption = /^Вогневе ураження по противнику та виконання спланованих завдань [^:]+:$/iu;
 export function isSharedCaption(text: string) {
   const line = compact(text);
-  return !!stripCaption(line) || childCaption.test(line) || dutyCaption.test(line) || eventsCaption.exec(line)?.[2] === "";
+  return !!stripCaption(line) || childCaption.test(line) || dutyCaption(line)
+    || activityCaption.test(line) || eventsCaption.exec(line)?.[2] === "";
 }
 
 const periodLine = /^(Розвідка противника та виконання спланованих завдань) .+? (за період з 18:01 год \d{2}\.\d{2}\.\d{4} по 18:00 год \d{2}\.\d{2}\.\d{4})\s*(.*)$/iu;
 const negativeLine = /^Штурмові дії .+ по противнику не проводились\.$/iu;
-function combinePeriod(matches: RegExpExecArray[], complete: boolean, date: string): MergedSection {
+const day = String.raw`(?:год\.? )?(\d{2}\. ?\d{2}\. ?\d{4})(?: року)?`;
+const dailyRange = new RegExp("період з 18 ?: ?0[01] " + day + " по 18 ?: ?00 " + day, "iu");
+
+// Split out only a verified source label after the dates. Leave the
+// remainder of the caption (including any parent unit) intact.
+function eventGroup(title: string, unit?: string, battalion?: string): Caption {
+  const range = dailyRange.exec(title);
+  if (!range || !unit?.trim() || !/^[ВУ] $/iu.test(title.slice(0, range.index))) return { title };
+  const tail = title.slice(range.index + range[0].length).replace(/ було проведено\s*:$/iu, "").trim();
+  const label = compact(unit);
+  if (!(key(tail) + " ").startsWith(key(label) + " ")) return { title };
+  const time = /з 18 ?: ?00 /u.test(range[0]) ? "18:00" : "18:01";
+  const prefix = "В період з " + time + " год " + range[1].replaceAll(" ", "") + " по 18:00 год " + range[2].replaceAll(" ", "");
+  const parent = tail.slice(label.length).trim() || battalion?.trim();
+  return {
+    title: [prefix, parent, "було проведено:"].filter(Boolean).join(" "),
+    child: label + ":",
+  };
+}
+
+function combinePeriod(matches: RegExpExecArray[], complete: boolean, start: string, end: string): MergedSection {
   if (!matches.length) return { text: "" };
   const [, prefix, period] = matches[0];
   const values = matches.map((m) => m[3]);
@@ -191,7 +239,7 @@ function combinePeriod(matches: RegExpExecArray[], complete: boolean, date: stri
     return number === undefined ? NaN : Number(number);
   });
   const sum = counts.reduce((a, b) => a + b, 0);
-  const expected = date === "2000-01-01" ? "" : "за період з 18:01 год " + displayCrewDate(shiftReportDate(date, -1)) + " по 18:00 год " + displayCrewDate(date);
+  const expected = "за період з 18:01 год " + start + " по 18:00 год " + end;
   const samePeriod = matches.every((m) => key(m[2]) === key(expected));
   if (samePeriod && values.every((value) => /^(?:не заповнено\.?|[-—–])?$/iu.test(value))) {
     return { text: prefix + " " + period + " —.", warning: "Звірте незаповнене значення за період у пункті 3.3." };
@@ -231,16 +279,39 @@ function subgroup(groups: SectionGroups, title: string, child = "") {
   return group(parent.entries, child);
 }
 
-export function mergeByCaption(values: string[], date: string): MergedSection {
+function renderGroups(groups: SectionGroups) {
+  const result: string[] = [];
+  for (const section of groups.values()) {
+    result.push(section.title);
+    // Entries with no subheading go first so they cannot be attributed to
+    // the previous source's last subheading.
+    const plain = section.entries.get("");
+    if (plain) result.push(body(plain.paragraphs));
+    for (const entry of section.entries.values()) {
+      if (entry.title) result.push(entry.title, body(entry.paragraphs));
+    }
+  }
+  return together(result);
+}
+
+interface BattalionActivity { units?: string[]; battalion?: string; intro?: string; duty?: string }
+export function mergeByCaption(values: string[], date: string, options: BattalionActivity = {}): MergedSection {
   const strips: SectionGroups = new Map();
   const duties: SectionGroups = new Map();
-  const events = new Map<string, TextGroup>();
+  const events: SectionGroups = new Map();
   const leads: string[] = [];
   const unlabelled: string[] = [];
   const periods: RegExpExecArray[] = [];
+  const mismatches = new Map<string, number>();
+  const start = validCrewDate(date) && date !== "2000-01-01" ? displayCrewDate(shiftReportDate(date, -1)) : "";
+  const end = start && displayCrewDate(date);
+  // In mixed reports the two opening statements describe different kinds
+  // of activity. Preserve both with their original unit and reporting times.
+  const separateLeads = values.some((value) => /^[ \t]*Вогневе\s+ураження\s+по\s+противнику\s+та\s+виконання\s+спланованих\s+завдань\s/imu.test(value));
   let complete = true;
-  let allNegative = values.length > 0;
-  for (const value of values) {
+  let allNegative = values.length > 0 && !separateLeads;
+  for (const [index, value] of values.entries()) {
+    const unit = options.units?.[index];
     const before: string[] = [];
     const afterPeriod: string[] = [];
     let dutyTitle = "";
@@ -250,9 +321,18 @@ export function mergeByCaption(values: string[], date: string): MergedSection {
     let hadNegative = false;
     for (const line of value.split("\n")) {
       const text = compact(line);
-      const period = periodLine.exec(text);
+      const range = dailyRange.exec(text);
+      if (range && start) {
+        const from = range[1].replaceAll(" ", "");
+        const to = range[2].replaceAll(" ", "");
+        if (from !== start || to !== end) {
+          const record = [unit, from + "–" + to].filter(Boolean).join(" ");
+          mismatches.set(record, (mismatches.get(record) ?? 0) + 1);
+        }
+      }
+      const period = !separateLeads && (current === before || current === afterPeriod) && periodLine.exec(text);
       const caption = stripCaption(text);
-      const event = eventsCaption.exec(line.trim());
+      const event = eventsCaption.exec(text);
       if (period) {
         stripTitle = "";
         periods.push(period);
@@ -265,13 +345,15 @@ export function mergeByCaption(values: string[], date: string): MergedSection {
         current = subgroup(strips, stripTitle, text);
       } else if (event) {
         stripTitle = "";
-        current = group(events, compact(event[1]));
+        const entry = eventGroup(compact(event[1]), unit, options.battalion);
+        current = subgroup(events, entry.title, entry.child);
         if (event[2]) current.push(event[2]);
-      } else if (dutyCaption.test(text)) {
+      } else if (dutyCaption(text)) {
         stripTitle = "";
-        const parent = /^На КСП /iu.test(text);
-        if (parent) dutyTitle = text;
-        current = subgroup(duties, dutyTitle, parent ? "" : text);
+        const parent = dutyHeading.test(text);
+        const title = text.replace(/\s*[:.]$/u, ":");
+        if (parent) dutyTitle = title;
+        current = subgroup(duties, dutyTitle, parent ? "" : title);
       } else {
         if (current === before && negativeLine.test(text)) hadNegative = true;
         current.push(line);
@@ -282,21 +364,18 @@ export function mergeByCaption(values: string[], date: string): MergedSection {
     leads.push(body(before));
     if (afterPeriod.some((s) => s.trim())) unlabelled.push(body(afterPeriod));
   }
-  const period = combinePeriod(periods, complete, date);
+  const period = combinePeriod(periods, complete, start, end);
   const intro = allNegative ? leads.map((s) => s.split("\n").map((line) =>
     negativeLine.test(compact(line)) ? "Штурмові дії по противнику не проводились." : line).join("\n")) : leads;
-  const result = [sharedText(intro), period.text, sharedText(unlabelled)];
-  for (const section of [...strips.values(), ...duties.values()]) {
-    result.push(section.title);
-    // Entries with no subheading go first so they cannot be attributed to
-    // the previous source's last subheading.
-    const plain = section.entries.get("");
-    if (plain) result.push(body(plain.paragraphs));
-    for (const entry of section.entries.values()) {
-      if (entry.title) result.push(entry.title, body(entry.paragraphs));
-    }
-  }
-  for (const entry of events.values()) result.push(entry.title, body(entry.paragraphs));
-  const warning = [period.warning, unlabelled.length && strips.size ? "Записи без заголовка смуги залишено перед смугами. Перевірте їх розташування." : ""].filter(Boolean).join(" ");
+  const result = [
+    options.intro?.trim() ?? "", sharedText(intro), period.text, sharedText(unlabelled),
+    renderGroups(strips), options.duty?.trim() ?? "", renderGroups(duties), renderGroups(events),
+  ];
+  const issues = Array.from(mismatches, ([record, count]) => count > 1 ? record + " (×" + count + ")" : record);
+  const warning = [
+    period.warning,
+    issues.length ? "Звірте дати в пункті 3.3. Інший звітний період у " + issues.join(", ") + "." : "",
+    unlabelled.length && strips.size ? "Записи без заголовка смуги залишено перед смугами. Перевірте їх розташування." : "",
+  ].filter(Boolean).join(" ");
   return { text: together(result), warning };
 }

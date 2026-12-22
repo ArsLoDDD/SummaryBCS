@@ -63,7 +63,12 @@
 .ps-link { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; background: none; border: none; font-size: 12px; font-weight: 600; color: var(--ps-blue); padding: 3px 0; }
 .ps-navigation .custom-select { min-width: 0; flex: 1; }
 .ps-warning { display: grid; gap: 7px; padding: 10px; border-radius: 6px; background: #fff6e2; font-size: 12px; line-height: 1.5; color: #834607; overflow-wrap: anywhere; }
-.ps-review { cursor: pointer; border: 0; font-weight: 600; border-radius: 0; }
+.ps-battalion { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--ps-line); border-radius: 8px; background: #f7faff; }
+.ps-battalion textarea { min-height: 62px; }
+.ps-controls .ps-confirm { display: flex; align-items: flex-start; gap: 9px; font-weight: 500; cursor: pointer; }
+.ps-controls .ps-confirm input { margin: 2px 0 0; padding: 0; width: 16px; height: 16px; flex-shrink: 0; accent-color: var(--ps-blue); }
+.ps-review span { font-weight: 400; }
+.ps-review { cursor: pointer; text-align: left; border: 0; font-weight: 600; border-radius: 0; }
 .ps-originals { border-top: 1px solid var(--ps-line); padding-top: 12px; }
 .ps-section summary { color: var(--ps-blue); cursor: pointer; font-weight: 600; font-size: 13px; }
 .ps-originals > div { margin-top: 14px; }

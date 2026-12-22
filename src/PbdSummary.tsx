@@ -10,7 +10,7 @@ import { notifyTransient } from "./notifications";
 import { PbdSummaryPreview } from "./PbdSummaryPreview";
 import {
   changeSources, editSection, generateParts, importPbdBatch, newPbdSummary, renameSource, roleTitle,
-  SUMMARY_FIELDS, summaryDocument, summaryFileName, summaryNumber, type PartResult, type PbdSummaryState, type SummaryHeader,
+  BATTALION_FIELDS, type BattalionKey, SUMMARY_FIELDS, summaryDocument, summaryFileName, summaryNumber, type PartResult, type PbdSummaryState, type SummaryHeader,
 } from "./pbdSummaryModel";
 import { nativeFileDropAction } from "./summaryFiles";
 import { useNativeFileDrop } from "./useNativeFileDrop";
@@ -39,8 +39,8 @@ function HeaderFields({ state, update, sign }: Props & { sign: boolean }) {
       <input maxLength={key === "shortName" ? 96 : 500} value={h[key]} placeholder={placeholder}
         onChange={(e) => {
           const header = { ...h, [key]: e.target.value };
-          const review = ["battalion", "shortName"].includes(key) && state.overrides["2"] !== undefined
-            ? [...new Set([...state.review, "2"])] : state.review;
+          const affected = key === "shortName" ? ["2", "3.3"] : key === "battalion" ? ["2"] : [];
+          const review = [...new Set([...state.review, ...affected.filter((id) => state.overrides[id] !== undefined)])];
           update({ ...state, header, review });
         }} />
     </label>;
@@ -59,6 +59,36 @@ function HeaderFields({ state, update, sign }: Props & { sign: boolean }) {
       <p className="ps-hint ps-wide">Дату взято із заголовків донесень. Назви автоматично підставляються у підписи, доки ви не вкажете власні посади.</p>
     </>}
   </div>;
+}
+
+function BattalionFields({ state, update, part }: Props & { part: PartResult }) {
+  const { periods, absentRows, id } = part;
+  const fields = (Object.keys(BATTALION_FIELDS) as BattalionKey[]).filter((key) => BATTALION_FIELDS[key][0] === id);
+  return <>
+    {!!fields.length && <div className="ps-battalion">
+      <h3>Дані батальйону</h3>
+      {fields.map((key) => {
+        const [, label, placeholder] = BATTALION_FIELDS[key];
+        return <label key={key}>{label}
+          <textarea rows={2} placeholder={placeholder} maxLength={200000} value={state.battalionData?.[key] ?? ""}
+            onChange={(e) => update({ ...state, battalionData: { ...state.battalionData, [key]: e.target.value } })}/>
+        </label>;
+      })}
+    </div>}
+    {periods.map(({ index, unit, original, expected, confirmed }) => <label key={index} className="ps-confirm">
+      <input type="checkbox" checked={confirmed} onChange={(e) => {
+        const sources = state.sources.map((s, i) => i === index
+          ? { ...s, confirmedPeriod: { ...s.confirmedPeriod, [id]: e.target.checked } } : s);
+        update({ ...state, sources });
+      }}/>
+      <span>{unit} · в оригіналі {original}. Підтверджую, що ці дані стосуються {expected}.</span>
+    </label>)}
+    {!!absentRows && <label className="ps-confirm">
+      <input type="checkbox" checked={!!state.zeroAbsent?.[id]} onChange={(e) =>
+        update({ ...state, zeroAbsent: { ...state.zeroAbsent, [id]: e.target.checked } })}/>
+      <span>Врахувати 0 за відсутні рядки окремих підрозділів ({absentRows}). Вказані числа збережуться.</span>
+    </label>}
+  </>;
 }
 
 function PartEditor({ state, update, parts, index, select, revert }: Props & {
@@ -81,12 +111,13 @@ function PartEditor({ state, update, parts, index, select, revert }: Props & {
           onChange={(e) => update({ ...state, introductions: { ...state.introductions, [id]: e.target.value } })}/>
       </label>}
       {review && <div className="ps-warning">Джерела змінилися. Зіставте ручну редакцію з новим текстом.
-        <details><summary>Оновлений текст з рот</summary><pre>{auto || "Немає тексту"}</pre></details>
+        <details><summary>Оновлений текст із підрозділів</summary><pre>{auto || "Немає тексту"}</pre></details>
         <button className="crew-button" onClick={() => update({ ...state, review: state.review.filter((key) => key !== id) })}><Check size={15}/>Залишити мою редакцію</button>
       </div>}
       {warning && !changed && <p className="ps-warning">{warning}</p>}
+      {!changed && <BattalionFields state={state} update={update} part={parts[index]}/>}
       <div className="ps-row">
-        <h3>{changed ? "Ручна редакція" : summed ? "Підсумовано за ротами" : id === "10" ? "Текст батальйону" : "Зведений текст"}</h3>
+        <h3>{changed ? "Ручна редакція" : summed ? "Підсумовано за підрозділами" : id === "10" ? "Текст батальйону" : "Зведений текст"}</h3>
         {changed && <button className="ps-link" onClick={revert}><RotateCcw size={14}/>Повернути автоматичний текст</button>}
       </div>
       <textarea className="ps-text" aria-label={`Текст ${id}. ${label}`} value={state.overrides[id] ?? auto}
@@ -94,12 +125,12 @@ function PartEditor({ state, update, parts, index, select, revert }: Props & {
         onChange={(e) => update(editSection(state, id, e.target.value === auto ? undefined : e.target.value))} />
       <label>Доповнення батальйону
         <textarea rows={4} aria-label={`Доповнення до пункту ${id}`} value={state.additions[id] ?? ""}
-          placeholder="Текст після відомостей рот" maxLength={200000}
+          placeholder="Текст після відомостей підрозділів" maxLength={200000}
           onChange={(e) => update({ ...state, additions: { ...state.additions, [id]: e.target.value } })} />
       </label>
       <p className="ps-hint">Доповнення збережеться, якщо додати або замінити файл. Після зміни основного тексту розділ переходить у ручний режим.</p>
-      {id !== "10" && <details className="ps-originals">
-        <summary>Текст із ротних донесень ({state.sources.length})</summary>
+      {(id !== "10" || state.sources.some((s) => s.sections["10"])) && <details className="ps-originals">
+        <summary>Текст із вихідних донесень ({state.sources.length})</summary>
         {state.sources.map((s) => <div key={s.fingerprint}><strong>{s.unit}</strong><pre>{s.sections[id] || "Немає тексту"}</pre></div>)}
       </details>}
     </div>
@@ -121,7 +152,7 @@ export default function PbdSummary({ active }: { active: boolean }) {
   const report = useMemo(() => summaryDocument(state, parts), [state, parts]);
   const ready = native && loaded && !busy;
   const date = sources[0]?.date;
-  const labels: Record<Tab, string> = { files: `Роти (${sources.length})`, details: "Реквізити", content: "Розділи", sign: "Підписи" };
+  const labels: Record<Tab, string> = { files: `Підрозділи (${sources.length})`, details: "Реквізити", content: "Розділи", sign: "Підписи" };
   const missing = missingSummaryFields(header);
   const issues = parts.filter((p) => p.warning && !Object.hasOwn(state.overrides, p.id));
   const hasContent = !!date || !!state.heldDate || !!header.number || !!Object.keys(state.overrides).length || Object.values(state.additions).some(Boolean);
@@ -135,7 +166,7 @@ export default function PbdSummary({ active }: { active: boolean }) {
   function add(paths?: string[], replace?: number) {
     run(async () => {
       const files = paths ?? await open({ directory: false, multiple: replace === undefined, filters: WORD_INPUT,
-        title: replace === undefined ? "Додати ротні ПБД за одну дату" : "Замінити ПБД роти" });
+        title: replace === undefined ? "Додати ПБД підрозділів за одну дату" : "Замінити ПБД підрозділу" });
       if (!files || !files.length) return;
       const next = await importPbdBatch(state, Array.isArray(files) ? files : [files],
         (path) => invoke("pbd_summary_import", { path }), replace);
@@ -196,8 +227,8 @@ export default function PbdSummary({ active }: { active: boolean }) {
     </header>
     {!date && !hasContent ? <div className="ps-empty">
       <FileText size={38} strokeWidth={1.6}/>
-      <h3>Додайте донесення рот за одну дату</h3>
-      <p>{!native ? "Робота з файлами доступна у встановленій програмі." : !loaded && status === "failed" ? "Не вдалося прочитати чернетку. Повторіть завантаження." : "Перетягніть сюди один або кілька файлів Word (.doc, .docx) з редактора. Інші роти можна додати пізніше."}</p>
+      <h3>Додайте донесення підрозділів за одну дату</h3>
+      <p>{!native ? "Робота з файлами доступна у встановленій програмі." : !loaded && status === "failed" ? "Не вдалося прочитати чернетку. Повторіть завантаження." : "Перетягніть сюди один або кілька файлів Word (.doc, .docx). Інші підрозділи можна додати пізніше."}</p>
       <button className="crew-button primary" disabled={!ready} onClick={() => add()}><FilePlus2 size={16}/>Вибрати файли</button>
     </div> : <div className="ps-body">
       <section className="ps-controls">
@@ -208,16 +239,16 @@ export default function PbdSummary({ active }: { active: boolean }) {
         <div className="ps-scroll" key={tab}>
           <fieldset disabled={!ready}>
             {tab === "files" && <>
-              <div className="ps-row"><h3>Донесення рот</h3><span className="ps-spacer"/><span className="ps-status">{date && displayCrewDate(date)}</span></div>
+              <div className="ps-row"><h3>Донесення підрозділів</h3><span className="ps-spacer"/><span className="ps-status">{date && displayCrewDate(date)}</span></div>
               {state.heldDate
                 ? <p className="ps-warning">Чернетка за {displayCrewDate(state.heldDate)}. Додайте файл за цю дату або натисніть «Нове зведення» для іншої дати.</p>
-                : <p className="ps-hint">Стрілки змінюють порядок рот у документі. Щоб подати уточнений файл за ту саму дату, замініть попередній.</p>}
+                : <p className="ps-hint">Стрілки змінюють порядок підрозділів у документі. Щоб подати уточнений файл за ту саму дату, замініть попередній.</p>}
               <ol className="ps-files">
                 {sources.map((s, i) => <li key={s.fingerprint}>
                   <div className="ps-row">
                     <span className="ps-num">{i + 1}</span>
                     <div className="ps-filename"><strong>{s.unit}</strong><small title={s.path}>{s.fileName}</small></div>
-                    <button className="crew-button icon" aria-label={`Перейменувати ${s.unit}`} title="Уточнити назву роти" onClick={() => { setName(s.unit); setDialog({ action: "rename", index: i }); }}><Pencil size={14}/></button>
+                    <button className="crew-button icon" aria-label={`Перейменувати ${s.unit}`} title="Уточнити назву підрозділу" onClick={() => { setName(s.unit); setDialog({ action: "rename", index: i }); }}><Pencil size={14}/></button>
                     <button className="crew-button icon" disabled={!i} aria-label={`Вище · ${s.unit}`} title="Вище" onClick={() => update(changeSources(state, moveUnit(sources, i, i - 1)))}><ArrowUp size={15}/></button>
                     <button className="crew-button icon" disabled={i === sources.length - 1} aria-label={`Нижче · ${s.unit}`} title="Нижче" onClick={() => update(changeSources(state, moveUnit(sources, i, i + 1)))}><ArrowDown size={15}/></button>
                     <button className="crew-button icon" aria-label={`Замінити ПБД · ${s.unit}`} title="Замінити файл" onClick={() => add(undefined, i)}><RefreshCw size={14}/></button>
@@ -231,9 +262,9 @@ export default function PbdSummary({ active }: { active: boolean }) {
                   <button className="crew-button" onClick={() => setTab("details")}>Реквізити</button>
                   <button className="crew-button primary" onClick={() => jump("8")}><Pencil size={15}/>Доповнити пункт 8</button>
                 </div>
-                {issues.filter((p) => ["2.2", "3.2", "3.3"].includes(p.id)).map((p) =>
+                {issues.filter((p) => !["1", "6.1", "6.2"].includes(p.id)).map((p) =>
                   <button key={p.id} className="ps-warning ps-review" onClick={() => jump(p.id)}>
-                    Перевірити {p.id}. {p.label}
+                    {p.id}. {p.label}<span>{p.warning}</span>
                   </button>)}
                 <h3>Числові поля</h3>
                 {parts.filter((p) => ["1", "6.1", "6.2"].includes(p.id)).map((p) => <button key={p.id} className="ps-result" onClick={() => jump(p.id)}>
@@ -248,7 +279,7 @@ export default function PbdSummary({ active }: { active: boolean }) {
       <PbdSummaryPreview report={report} native={native}/>
     </div>}
     {dialog && <EditorDialog
-      title={dialog === "reset" ? "Почати нове зведення?" : dialog === "check" ? "Перевірте перед експортом" : dialog === "revert" ? "Повернути автоматичний текст?" : dialog.action === "rename" ? "Назва роти" : "Прибрати донесення?"}
+      title={dialog === "reset" ? "Почати нове зведення?" : dialog === "check" ? "Перевірте перед експортом" : dialog === "revert" ? "Повернути автоматичний текст?" : dialog.action === "rename" ? "Назва підрозділу" : "Прибрати донесення?"}
       submitLabel={dialog === "reset" ? "Почати нове" : dialog === "check" ? "Зберегти як є" : dialog === "revert" ? "Повернути" : dialog.action === "rename" ? "Зберегти" : "Прибрати"}
       onSubmit={(event) => { event.preventDefault(); confirm(); }} onClose={() => setDialog(null)}
       destructive={dialog === "reset" || dialog === "revert" || typeof dialog === "object" && dialog.action === "remove"}>

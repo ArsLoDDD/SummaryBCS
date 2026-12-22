@@ -1,6 +1,8 @@
 import { displayCrewDate, validCrewDate } from "./crewRegister";
 import { mergeSummaryFilePaths } from "./summaryFiles";
 import { parsePbdSource, type ImportedPbdText, type PbdSummarySource } from "./pbdSummaryParse";
+import { mergeExpenses, mergeIssues } from "./pbdSummaryLists";
+import { periodReview } from "./pbdSummaryPeriods";
 import { totalFormLines } from "./pbdSummaryTotals";
 import { clean, equipmentNotes, isSharedCaption, mergeByCaption, mergeComposition, noChange, sharedText, type MergedSection } from "./pbdSummarySections";
 import { mergeSummaryTable } from "./pbdSummaryTable";
@@ -46,12 +48,25 @@ export const SUMMARY_FIELDS = {
   author: "Виконав і надрукував",
 };
 export type SummaryHeader = Record<keyof typeof SUMMARY_FIELDS, string>;
-export interface SummarySource extends PbdSummarySource { path: string }
+export const BATTALION_FIELDS = {
+  units: ["2", "Підрозділи у складі батальйону", "За замовчуванням — із завантажених ПБД"],
+  completeness: ["2.2", "Укомплектованість батальйону", "Вкажіть загальні показники батальйону"],
+  command: ["2.2", "Управління батальйоном", "Перед даними підрозділів"],
+  intro: ["3.3", "Вступ до пункту 3.3", "Загальний текст перед відомостями підрозділів"],
+  duty: ["3.3", "Чергування на КСП батальйону", "Після смуг, перед чергуваннями підрозділів"],
+} as const;
+export type BattalionKey = keyof typeof BATTALION_FIELDS;
+export interface SummarySource extends PbdSummarySource {
+  path: string;
+  confirmedPeriod?: Partial<Record<"6.1" | "6.2", boolean>>;
+}
 export interface PbdSummaryState {
   version: 1;
   header: SummaryHeader;
   sources: SummarySource[];
   heldDate?: string;
+  battalionData?: Partial<Record<BattalionKey, string>>;
+  zeroAbsent?: Partial<Record<string, boolean>>;
   introductions: Record<"7" | "8", string>;
   additions: Record<string, string>;
   overrides: Record<string, string>;
@@ -65,7 +80,7 @@ export function newPbdSummary(previous?: SummaryHeader): PbdSummaryState {
     version: 1, header: { ...fields, ...previous, number: "" }, sources: [], additions: {}, overrides: {}, review: [],
     introductions: {
       "7": "Відомості щодо витрат боєприпасів, інженерних та авіаційних засобів ураження:",
-      "8": "Доукомплектування особовим складом:",
+      "8": "",
     },
   };
 }
@@ -78,10 +93,13 @@ const validText = (v: unknown, length = 2_000_000): v is string => typeof v === 
   && !/[^\P{Cc}\t\n\r]/u.test(v);
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isParts = (v: unknown) => isMap(v) && Object.entries(v).every(([k, t]) => sectionKeys.has(k) && validText(t));
+const flagsValid = (v: unknown, keys: string[]) => v === undefined || (isMap(v)
+  && Object.entries(v).every(([k, value]) => keys.includes(k) && typeof value === "boolean"));
 function sourceValid(source: unknown): source is SummarySource {
   return isMap(source) && validText(source.fileName, 1000) && validText(source.path, 32768) && source.path.length > 0
     && validText(source.unit, 500) && !!unitKey(source.unit) && validText(source.date, 10) && validCrewDate(source.date)
     && validText(source.fingerprint, 128) && !!source.fingerprint && isParts(source.sections)
+    && flagsValid(source.confirmedPeriod, ["6.1", "6.2"])
     && Array.isArray(source.warnings) && source.warnings.every((warning) => validText(warning, 4000));
 }
 
@@ -95,6 +113,9 @@ function validateState(v: unknown): asserts v is PbdSummaryState {
   if (!isMap(v) || v.version !== 1 || !isMap(v.header)
     || !Object.keys(SUMMARY_FIELDS).every((k) => validText((v.header as Record<string, unknown>)[k], 1000))
     || !isMap(v.introductions) || !validText(v.introductions["7"], 500) || !validText(v.introductions["8"], 500)
+    || (v.battalionData !== undefined && (!isMap(v.battalionData)
+      || !Object.entries(v.battalionData).every(([k, value]) => Object.hasOwn(BATTALION_FIELDS, k) && validText(value, 200000))))
+    || !flagsValid(v.zeroAbsent, ["1", "6.1", "6.2"])
     || !isParts(v.additions) || !isParts(v.overrides) || !Array.isArray(v.review)
     || !v.review.every((key) => sectionKeys.has(key) && Object.hasOwn(v.overrides as object, key))
     || !Array.isArray(v.sources) || v.sources.length > maxSources || !v.sources.every(sourceValid)
@@ -114,11 +135,14 @@ export function restorePbdSummary(payload: string): PbdSummaryState {
 export function changeSources(state: PbdSummaryState, sources: SummarySource[]): PbdSummaryState {
   const changed = Object.keys(state.overrides).filter((id) => {
     const from = (all: SummarySource[]) => all.map((s) => [s.unit, s.date, s.sections[id]]);
-    return id !== "10" && JSON.stringify(from(state.sources)) !== JSON.stringify(from(sources));
+    return JSON.stringify(from(state.sources)) !== JSON.stringify(from(sources));
   });
   // Keep edits tied to their day even if the last source was removed before a replacement.
   const heldDate = sources.length ? undefined : state.sources[0]?.date ?? state.heldDate;
-  return { ...state, heldDate, sources, review: [...new Set([...state.review, ...changed])] };
+  // A confirmation for missing counters applies only to this exact set of reports.
+  const changedSet = state.sources.length !== sources.length
+    || state.sources.some((s) => !sources.some((item) => s.fingerprint === item.fingerprint));
+  return { ...state, ...(changedSet && state.zeroAbsent && { zeroAbsent: {} }), heldDate, sources, review: [...new Set([...state.review, ...changed])] };
 }
 export function editSection(state: PbdSummaryState, id: string, text: string | undefined): PbdSummaryState {
   const overrides = { ...state.overrides };
@@ -128,8 +152,8 @@ export function editSection(state: PbdSummaryState, id: string, text: string | u
 }
 export function renameSource(state: PbdSummaryState, index: number, unit: string): PbdSummaryState {
   const name = unit.trim();
-  if (!unitKey(name) || !validText(name, 500)) throw new Error("Вкажіть назву роти.");
-  if (state.sources.some((s, i) => i !== index && unitKey(s.unit) === unitKey(name))) throw new Error("Цю роту вже враховано.");
+  if (!unitKey(name) || !validText(name, 500)) throw new Error("Вкажіть назву підрозділу.");
+  if (state.sources.some((s, i) => i !== index && unitKey(s.unit) === unitKey(name))) throw new Error("Цей підрозділ уже враховано.");
   return changeSources(state, state.sources.map((s, i) => i === index ? { ...s, unit: name } : s));
 }
 
@@ -154,7 +178,7 @@ export async function importPbdBatch(
     if (next.some((s, i) => i !== replaceIndex && (s.fingerprint === source.fingerprint || mergeSummaryFilePaths([s.path], [path]).length === 1)))
       throw new Error(name + " — цей файл уже додано. Для оновлення скористайтеся заміною.");
     if (next.some((s, i) => i !== replaceIndex && unitKey(s.unit) === unitKey(source.unit)))
-      throw new Error(`Роту «${source.unit}» уже враховано. Замініть її ПБД або уточніть назву.`);
+      throw new Error(`Підрозділ «${source.unit}» уже враховано. Замініть його ПБД або уточніть назву.`);
     if (replaceIndex === undefined) next.push(source);
     else next[replaceIndex] = source;
     // Limit the whole batch before reading any more files. A failed batch changes nothing.
@@ -170,18 +194,37 @@ export async function importPbdBatch(
 
 export interface PartResult {
   id: string; label: string; title: string; auto: string; text: string; warning: string; summed: boolean;
+  absentRows?: number;
+  periods: { index: number; unit: string; original: string; expected: string; confirmed: boolean }[];
 }
-function mergeSection(id: string, sources: SummarySource[], values: string[], summed: boolean): MergedSection {
+function mergeSection(id: string, state: PbdSummaryState, values: string[], summed: boolean): MergedSection {
+  const { sources, battalionData = {}, header } = state;
+  const units = sources.map((s) => s.unit);
   const parts = values.map(clean);
   switch (id) {
-    case "2.2": return mergeComposition(parts, sources.map((s) => s.unit));
+    case "2.1": {
+      const details = parts.filter((part) => part && !noChange.test(part.trim()));
+      return { text: details.length ? details.join("\n") : parts.some(Boolean) ? "Без змін." : "" };
+    }
+    case "2.2": return mergeComposition(parts, units, battalionData);
     case "3.2": return mergeSummaryTable(parts);
-    case "3.3": return mergeByCaption(parts, sources[0]?.date ?? "");
+    case "3.3": return mergeByCaption(parts, sources[0]?.date ?? "", {
+      units, battalion: header.shortName.trim(), intro: battalionData.intro, duty: battalionData.duty,
+    });
     case "3.4":
     case "3.5":
-    case "5": return { text: sharedText(parts) };
+    case "4":
+    case "5": return { text: sharedText(parts, id) };
+    case "7": return mergeExpenses(parts);
+    case "8": return mergeIssues(parts);
+    case "9": return { text: parts.map((part, index) =>
+      !part || /^[-–—]?\s*відсутні[.;]?$/iu.test(part.trim()) ? "" : units[index] + ":\n" + part).filter(Boolean).join("\n\n") };
+    case "10": return { text: sharedText(parts) || "Згідно розвідувальних даних." };
     case "6.2":
-      if (summed) return { text: equipmentNotes(parts) };
+      if (summed) {
+        const notes = equipmentNotes(parts);
+        return { text: /^Втрати ОВТ за період [^\n]+:\n[-–—]?\s*відсутні[.;]?$/iu.test(notes) ? "" : notes };
+      }
       // Never collapse two unmatched numeric records just because their contents coincide.
       return { text: parts.some((p) => /\d/u.test(p)) ? parts.filter(Boolean).join("\n\n") : sharedText(parts) };
   }
@@ -193,21 +236,35 @@ export function generateParts(state: PbdSummaryState): PartResult[] {
   return SUMMARY_PARTS.map(([id, label, title]) => {
     const raw = sources.map((s) => s.sections[id] ?? "");
     const counts = ["1", "6.1", "6.2"].includes(id) && sources.length > 0;
-    const total = counts ? totalFormLines(id, raw, sources[0].date) : null;
-    const merged = mergeSection(id, sources, total?.extra ?? raw, !!total);
-    let auto = [total?.text, merged.text].filter(Boolean).join("\n");
+    const periods: PartResult["periods"] = [];
+    const inputs = raw.map((value, index) => {
+      if (id !== "6.1" && id !== "6.2") return value;
+      const source = sources[index];
+      const period = periodReview(id, value, source.date);
+      if (!period) return value;
+      const confirmed = !!source.confirmedPeriod?.[id];
+      periods.push({ index, unit: source.unit, original: period.original, expected: period.expected, confirmed });
+      return confirmed ? period.corrected : value;
+    });
+    const pending = periods.filter((period) => !period.confirmed);
+    const total = counts && !pending.length ? totalFormLines(id, inputs, sources[0].date, {
+      battalion: true, zeroAbsent: state.zeroAbsent?.[id],
+    }) : null;
+    const merged = mergeSection(id, state, total?.extra ?? inputs, !!total);
+    let auto = numberRecords(id, [total?.text, merged.text].filter(Boolean).join("\n"));
     let warning = "";
     if (id === "2" && sources.length) {
-      const units = sources.map((s) => s.unit).join(", ");
+      const units = state.battalionData?.units?.trim().replace(/[.;]+$/u, "") || sources.map((s) => s.unit).join(", ");
       auto = [`У складі ${header.battalion.trim() || header.shortName.trim() || "батальйону"}: ${units}.`, auto].filter(Boolean).join("\n");
     }
-    if (id === "10") auto = "Згідно розвідувальних даних.";
-    if (counts && !total) warning = "Форми різняться або бракує даних. Збережено вихідний текст без підсумовування.";
+    if (pending.length) warning = "Інший звітний період у " + pending.map((p) => p.unit + " (" + p.original + ")").join(", ")
+      + ". Підрахунок призупинено. Перевірте дати в цьому розділі.";
+    else if (counts && !total) warning = "Форми різняться або бракує даних. Збережено вихідний текст без підсумовування.";
     else if (total?.incomplete) warning = "Є незаповнені числа. Для цих полів залишено прочерк.";
     else if (raw.some((s) => /не заповнено/iu.test(s))) warning = "У вихідних ПБД є незаповнені поля. Перевірте текст.";
-    warning = [merged.warning, warning].filter(Boolean).join(" ");
+    warning = [merged.warning, warning, total?.inconsistent && "У вихідному ПБД загальна кількість ОВТ не дорівнює сумі складових."].filter(Boolean).join(" ");
     const text = [state.overrides[id] ?? auto, state.additions[id]].filter((t) => t?.trim()).join("\n");
-    return { id, label, title, auto, text, warning, summed: !!total };
+    return { id, label, title, auto, text, warning, summed: !!total, absentRows: total?.absentRows, periods };
   });
 }
 
@@ -223,10 +280,32 @@ export type SummaryLine = { kind: "mark" | "recipient" | "title" | "heading" | "
 // These are labels in the form. User-entered prose keeps the body style.
 const formCaptions = new Set([
   "Орієнтовні втрати противника протягом доби", "Склад та бойовий порядок:",
-  "Укомплектованість", "Управління підрозділами здійснюється:", "Положення підрозділів:",
+  "Укомплектованість", "Управління підрозділами здійснюється:", "Управління підрозділами здійснюється.", "Положення підрозділів:",
   "Противником нанесено:",
 ]);
 export interface SummaryDoc { lines: SummaryLine[] }
+// Word list numbers live outside w:t. Rebuild only recognizable automatic
+// lists in the output, never edit the source text or re-number manual prose.
+function numberRecords(id: string, text: string) {
+  if (id !== "3.3" && id !== "7") return text;
+  const record = id === "3.3"
+    ? /^\d{1,2}:\d{2}\s*\(\d{2}\.\d{2}\.\d{4}\)\s*,/u
+    : /\d\s*шт\.?\s*[.;]?$/iu;
+  let counter = 0;
+  return text.split("\n").map((line) => {
+    const ordinal = /^\s*(\d{1,3})[.)]\s+/u.exec(line);
+    if (ordinal) {
+      counter = Number(ordinal[1]);
+      return line;
+    }
+    if (!record.test(line.trim()) || line.includes("\t")) {
+      if (id === "3.3" && line.trim()) counter = 0;
+      return line;
+    }
+    return ++counter + (id === "3.3" ? ") " : ". ") + line.trimStart();
+  }).join("\n");
+}
+
 export function summaryDocument(state: PbdSummaryState, parts = generateParts(state)): SummaryDoc {
   const { header: h, sources } = state;
   const date = displayCrewDate(sources[0]?.date ?? state.heldDate ?? "");
@@ -244,6 +323,10 @@ export function summaryDocument(state: PbdSummaryState, parts = generateParts(st
     add(part.id.includes(".") ? "subheading" : "heading", part.id + suffix + part.title);
     if (part.id === "7" || part.id === "8") {
       const intro = state.introductions[part.id].trim();
+      if (intro && part.id === "7" && part.text.trim() === "Відсутні") {
+        add("body", intro + " Відсутні");
+        continue;
+      }
       if (intro && !part.text.trimStart().startsWith(intro)) add(part.id === "8" ? "lead" : "body", intro);
     }
     const paragraphs = part.text.split("\n");
@@ -253,6 +336,14 @@ export function summaryDocument(state: PbdSummaryState, parts = generateParts(st
         // paragraph for an entirely empty section.
         if (index > 0 && index < paragraphs.length - 1 && paragraphs[index - 1].trim()) add("body", "");
         continue;
+      }
+      if (part.id === "2.2") {
+        const prefix = line.slice(0, line.indexOf(":") + 1);
+        if (labels.has(prefix) && line.slice(prefix.length).trim()) {
+          add("unit", prefix);
+          add("body", line.slice(prefix.length).trimStart());
+          continue;
+        }
       }
       const caption = formCaptions.has(line.trim())
         || (index === 0 && part.id === "1" && line === "Згідно розвідувальних даних.")

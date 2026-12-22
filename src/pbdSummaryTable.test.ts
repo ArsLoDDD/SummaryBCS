@@ -11,6 +11,12 @@ const blank = "-\t-\t-\t-\t-\t-";
 const a = "1\tПн\tАркуш\tКанцелярія\t\t";
 const b = "2\tВт\tЗапит\t\tАвтор\tОгляд";
 const form = (body: string, ...rows: string[]) => [intro, body, caption, header, ...rows].join("\n");
+const shellingHeader = [
+  "п/п", "Час обстрілу", "Тип обстрілу", "Об’єкт нападу, населений пункт",
+  "Напрямок та характер обстрілу", "Вогонь у відповідь, втрати о/с та ОВТ",
+].join("\t");
+const none = "Противник за поточну добу не здійснював обстріли.";
+const standard = (body: string, row = blank) => form(body, row).replace(header, shellingHeader);
 function edited(values: string[], text = "Пояснення.") {
   const facts = createPbdSectionFacts();
   facts.active.enemy_actions = true;
@@ -20,6 +26,39 @@ function edited(values: string[], text = "Пояснення.") {
 }
 
 describe("section 3.2 document layout", () => {
+  it("formats compact counters and replaces standard all-dash tables with a single battalion statement", () => {
+    const body = edited(["0", "0", "0", "0", "0"]);
+    const compact = standard(body.replaceAll("; ", ";"));
+    const alternate = standard(body, blank.replaceAll("-", "–")).replace("’", "'").replace("п/п", "№ з/п");
+    const merged = [intro, body, none].join("\n");
+    expect(mergeSummaryTable([compact, alternate])).toEqual({ text: merged });
+    expect(mergeSummaryTable([merged, compact, merged])).toEqual({ text: merged });
+  });
+
+  it("preserves rows from other reports and handles compact conflicting counts", () => {
+    const first = edited(["1", "3", "1", "2", "0"]).replaceAll("; ", ";");
+    const second = edited(["1", "3", "2", "1", "0"]);
+    const result = mergeSummaryTable([standard(first), standard(second, a), none, standard(first, a)]);
+    expect(result.text).toBe(standard(edited(["1", "3", "—", "—", "0"]), a + "\n2" + a.slice(1)));
+    expect(result.warning).toContain("ВА (1 / 2), ША (2 / 1)");
+  });
+
+  it.each(["", standard("", "-\t-\t\t-\t-\t-"), standard("", "\t\t\t\t\t"), standard("", ""), caption])(
+    "does not infer a battalion-wide negative from an omitted or incomplete source %#", (other) => {
+      const result = mergeSummaryTable([standard("Пояснення."), other]);
+      expect(result.text).toContain(shellingHeader);
+      expect(result.text).not.toContain(none);
+      expect(result.warning).toMatch(/не всі підрозділи/u);
+    },
+  );
+
+  it("preserves contradictory evidence within one source for review", () => {
+    const conflicting = standard(none, a);
+    const result = mergeSummaryTable([conflicting]);
+    expect(result.text).toBe(conflicting);
+    expect(result.warning).toMatch(/супереч/u);
+  });
+
   it("shares both captions and the six-column header without dropping identical data rows", () => {
     const first = form("Запис А", a, b);
     const second = form("Запис Б", a).replace(/\n/gu, "\r\n");

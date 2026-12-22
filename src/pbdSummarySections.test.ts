@@ -4,7 +4,7 @@ import {
   changeSources, editSection, encodePbdSummary, generateParts, importPbdBatch, newPbdSummary,
   restorePbdSummary, summaryDocument, type PbdSummaryState,
 } from "./pbdSummaryModel";
-import { mergeByCaption, mergeComposition } from "./pbdSummarySections";
+import { isSharedCaption, mergeByCaption, mergeComposition, sharedText } from "./pbdSummarySections";
 import template from "./pbdTemplate.json";
 
 const date = "2026-12-17";
@@ -49,9 +49,79 @@ function report(n: number) {
 const batch = () => importPbdBatch(newPbdSummary(), ["2.docx", "1.docx"], async (path) => report(Number(path[0])));
 const part = (state: PbdSummaryState, id: string) => generateParts(state).find((p) => p.id === id)!;
 
+describe("company and battalion variants of the form", () => {
+  const units = ["Рота А", "Рота Б"];
+  const roles = "Управління підрозділами здійснюється:";
+  const parent = "Група В";
+  const companyEvent = (unit: string) => event.replace("було", unit + " " + parent + " було");
+
+  it("does not assign identical company rates to the battalion or repeat an inline company label", () => {
+    const composition = units.map((unit) =>
+      "Склад та бойовий порядок:\n" + unit + " : опис\nУкомплектованість\nо/с – 80%.\n" + roles + "\nКСП " + unit);
+    const empty = mergeComposition(composition, units, {});
+    expect(empty.text).toContain("Рота А:\nопис\nРота Б:\nопис\nУкомплектованість\n—");
+    expect(empty.text).not.toContain("80%");
+    expect(empty.warning).toContain("укомплектованість батальйону");
+    const result = mergeComposition(composition, units, { completeness: "о/с – 77%.", command: "КСП групи" });
+    expect(result.warning).toBe("");
+    expect(result.text).toContain("о/с – 77%.\n" + roles + "\nКСП групи\nКСП Рота А\nКСП Рота Б");
+  });
+
+  it("allows manual paragraphs even when company forms omit these fields", () => {
+    const result = mergeComposition([], [], { command: "Відомості\nДодатково.", completeness: "Чисельність." });
+    expect(result.text).toBe("Укомплектованість\nЧисельність.\n" + roles + "\nВідомості\nДодатково.");
+    expect(mergeByCaption(["Вступ роти"], date, { intro: "Вступ", duty: "Запис" }).text)
+      .toBe("Вступ\nВступ роти\nЗапис");
+  });
+
+  it("keeps mixed activity statements and inserts manual paragraphs before the matching company blocks", () => {
+    const one = "Вогневе ураження по противнику та виконання спланованих завдань А за період з 18:00 16.12.2026 по 18:00 17.12.2026 не здійснювалися.";
+    const two = period("Б", "3");
+    const office = "На КСП групи залучені:";
+    const guardTeam = "Позмінну охорону та оборону КСП групи здійснювали:";
+    const rotation = "Позмінне управління боєм здійснюють в період з 18:01 16.12.2026 по 18:00 17.12.2026 у складі:";
+    const alternate = companyEvent(units[1]).replace("В період", "У період").replaceAll(" год", "").replace("18:01", "18 :01");
+    expect([office, guardTeam, rotation].every(isSharedCaption)).toBe(true);
+    const merged = mergeByCaption([
+      [one, stripA, "А1", office, rotation, "Запис 1", guardTeam, "Запис 2", companyEvent(units[0]), "Подія А"].join("\n"),
+      [two, stripA, "А2", office.replace(":", "."), guardTeam, "Запис 3", alternate, "Подія Б"].join("\n"),
+    ], date, { units, battalion: parent, intro: "Вступ", duty: "Первинний запис" });
+    expect(merged.warning).toBe("");
+    expect(merged.text.split("\n")).toEqual([
+      "Вступ", one, two, stripA, "А1", "А2", "Первинний запис", office, rotation, "Запис 1", guardTeam,
+      "Запис 2", "Запис 3", event.replace("було", parent + " було"), "Рота А:", "Подія А", "Рота Б:", "Подія Б",
+    ]);
+  });
+
+  it("flags stale dates inside records and preserves separate periods without correction", () => {
+    const old = companyEvent(units[1]).replace("16.12", "15.12").replace("17.12", "16.12");
+    const issue = mergeByCaption([
+      [companyEvent(units[0]), "Перший"].join("\n"),
+      [stripB, old.replace("було проведено:", "без змін."), old, "Другий"].join("\n"),
+    ], date, { units });
+    expect(issue.warning).toContain("Рота Б");
+    expect(issue.warning).toContain("15.12.2026–16.12.2026 (×2)");
+    expect(issue.text.match(/було проведено:/gu)).toHaveLength(2);
+    expect(issue.text).toContain("16.12.2026 Група В було проведено:\nРота Б:\nДругий");
+    expect(issue.text).toContain("17.12.2026 Група В було проведено:\nРота А:\nПерший");
+    expect(mergeByCaption([companyEvent("Рота АБ")], date, { units }).text).toBe(companyEvent("Рота АБ"));
+  });
+
+  it("omits only the company defaults in 3.4 and 3.5, and keeps differing tasks in 5", () => {
+    const inactive = "В поточному періоді не працювали.";
+    const omitted = "Заходи з фортифікаційного обладнання не велись.";
+    expect(sharedText([inactive, inactive], "3.4")).toBe("");
+    expect(sharedText([omitted, omitted], "3.5")).toBe("");
+    expect(sharedText([inactive, "Інший текст."], "3.4")).toBe("Інший текст.");
+    expect(sharedText([omitted + "\nПримітка."], "3.5")).toBe(omitted + "\nПримітка.");
+    expect(sharedText(["Опис А", "Опис  А", "Опис Б"], "5")).toBe("Опис А\nОпис Б");
+  });
+});
+
 describe("consolidated report with two imported editor documents", () => {
   it("labels the composition in source order then emits one shared set of subsections", async () => {
     const state = await batch();
+    state.battalionData = { completeness: "100%" };
     const section = part(state, "2.2");
     expect(section.warning).toBe("");
     expect(section.text.split("\n")).toEqual([
@@ -153,7 +223,7 @@ describe("consolidated report with two imported editor documents", () => {
     expect(mergeByCaption([single, single], date).text).toBe(stripA + "\nЗапис\nЗапис\n" + event + "\nПримітка\nПримітка");
   });
 
-  it("keeps a single block in 3.4, 3.5, 5 and 6.2, retaining section 8 by company", async () => {
+  it("keeps single blocks in 3.4, 3.5, 5 and 6.2 and one shared list of issues in 8", async () => {
     const state = await batch();
     expect(part(state, "3.4").text).toBe("Абзац 1\nАбзац 2");
     expect(part(state, "3.5").text).toBe("Без змін.");
@@ -163,7 +233,7 @@ describe("consolidated report with two imported editor documents", () => {
     expect(result.text.match(/Всього: – 3 од\./gu)).toHaveLength(1);
     expect(result.text).toContain("Втрати ОВТ за період 18:01 год 16.12.2026 по 18:00 год 17.12.2026:\nДокумент 1\nДокумент 2");
     for (const id of ["3.2", "3.3", "3.4", "3.5", "5", "6.2"]) expect(part(state, id).text).not.toContain("РУБАК");
-    expect(part(state, "8").text).toContain("1 РУБАК:\nАрхів 1");
+    expect(part(state, "8").text).toBe("Архів 1\nАрхів 2");
   });
 
   it("preserves separate identical detail records under one validated 6.2 heading", async () => {
