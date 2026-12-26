@@ -1,4 +1,7 @@
 import BcsRankPanel from "./BcsRankPanel";
+import CrewBcsSheet from "./CrewBcsSheet";
+import { crewBcsModel, crewBcsName } from "./crewBcs";
+import { changeCrewDay, type CrewBcsDays } from "./crewBcsDays";
 import { bcsFileName } from "./bcsFileName";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -53,6 +56,7 @@ import {
   BCS_HEADERS,
   BLOCK_TYPES,
   CREW_STATUSES,
+  CREW_READINESS_OPTIONS,
   LOCATIONS,
   RANKS,
   STRUCTURE_TYPES,
@@ -221,6 +225,9 @@ function blockTableClass(kind: BlockKind): string {
   return "block-section";
 }
 
+// Extra editor column beside the status. The legacy Excel columns keep their original indices.
+const editorHeaders = [...BCS_HEADERS.slice(0, 8), "БГ", ...BCS_HEADERS.slice(8)];
+
 function BcsColGroup() {
   return (
     <colgroup>
@@ -232,6 +239,7 @@ function BcsColGroup() {
       <col className="bcs-col-actual" />
       <col className="bcs-col-official" />
       <col className="bcs-col-status" />
+      <col className="bcs-col-readiness" />
       <col className="bcs-col-uav-name" />
       <col className="bcs-col-uav-type" />
       <col className="bcs-col-position" />
@@ -323,6 +331,15 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   const { blocks, peopleBySlot, positions, positionByBlock } = editorData;
   const [editorTab, setEditorTab] = useState<"bcs" | "data">("bcs");
   const currentView = view ?? editorTab;
+  const [crewTab, setCrewTab] = useState(false);
+  const [crewBcsDays, setCrewBcsDays] = useState<CrewBcsDays>({});
+  const crewDay = crewBcsDays[reportDate];
+  const [crewUnit, setCrewUnit] = useState("");
+  const crewView = isEditor && currentView === "bcs" && crewTab;
+  const seniorUnitShortName = documentRequisites.seniorUnitShortName;
+  const crewSheet = useMemo(() => crewView && active
+    ? crewBcsModel({ unitName, seniorUnitShortName, reportDate, data: editorData, flightPlanByBlock, day: crewDay }, structureType === "battalion" ? crewUnit : "")
+    : null, [active, crewView, unitName, seniorUnitShortName, reportDate, editorData, flightPlanByBlock, structureType, crewUnit, crewDay]);
   const dataNavigation = useRef<BcsDataNavigation | null>(null);
   const [scrollMemory] = useState<EditorScrollMemory>(() => new Map());
   const [sheetUnit, setSheetUnit] = useState("management");
@@ -455,7 +472,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     ...(structureType === "battalion" ? { battalionTotal: true } : {}),
     ...(isEditor ? { followToday } : {}), paymentDataDate: core.paymentDataDate ?? null, paymentDataFingerprint: core.paymentDataFingerprint, paymentAccounting: core.paymentAccounting, structureType, authorizedStrength,
     blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock,
-  } satisfies WorkspaceDraft), [isEditor, followToday, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate, core.paymentDataDate, core.paymentDataFingerprint, core.paymentAccounting, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock]);
+    ...(Object.keys(crewBcsDays).length ? { crewBcsDays } : {}),
+  } satisfies WorkspaceDraft), [isEditor, followToday, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate, core.paymentDataDate, core.paymentDataFingerprint, core.paymentAccounting, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock, crewBcsDays]);
   latestDraftPayload.current = draftPayload;
   const paymentLiveSource = useMemo(() => isEditor ? paymentBcsLiveSource({ paymentDataDate: core.paymentDataDate, paymentLiveData: core.paymentLiveData }, draftReady, draftLoadBlocked) : undefined,
     [isEditor, core.paymentDataDate, core.paymentLiveData, draftReady, draftLoadBlocked]);
@@ -514,6 +532,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     setStructureType(draft.structureType);
     dataNavigation.current = null;
     scrollMemory.clear();
+    setCrewUnit("");
     setDataUnit(undefined);
     setSheetUnit(data.blocks.find((block) => block.battalionUnit && !block.battalionDisabled)?.battalionUnit ?? "management");
     setShowAll(false);
@@ -531,6 +550,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     setCore({ data: restored.data, commanderByBlock: reconcileCrewCommanders(data, restored.data, draft.commanderByBlock ?? {}), ...restored.binding, ...(!restored.binding.paymentMetadataPending ? { paymentRosterData: restored.data } : {}) });
     setImportWarnings(draft.importWarnings ?? []);
     setFlightPlanByBlock(draft.flightPlanByBlock ?? {});
+    setCrewBcsDays(draft.crewBcsDays ?? {});
   }, [applySettings, isEditor, scrollMemory]);
 
   function changeTableZoom(direction: -1 | 1) {
@@ -952,9 +972,10 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       setError("Для збереження Excel відкрийте настільну програму.");
       return;
     }
-    if (exportUnavailableReason) {
+    const reason = crewSheet?.issue ?? exportUnavailableReason;
+    if (reason) {
       setDonePath("");
-      setError(exportUnavailableReason);
+      setError(reason);
       return;
     }
 
@@ -975,12 +996,19 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       }
       stage = "відкрити вікно збереження Excel";
       const outputPath = await save({
-        title: isEditor ? "Зберегти заповнений БЧС" : "Зберегти шаблон БЧС",
-        defaultPath: bcsFileName("editor", unitName, exportedDate),
+        title: crewSheet ? "Зберегти БЧС екіпажів" : isEditor ? "Зберегти заповнений БЧС" : "Зберегти шаблон БЧС",
+        defaultPath: crewSheet ? crewBcsName(crewSheet.unitName, exportedDate) : bcsFileName("editor", unitName, exportedDate),
         filters: [{ name: "Excel", extensions: ["xlsx"] }],
       });
       if (!outputPath) return;
       stage = "зберегти Excel";
+      if (crewSheet) {
+        // Exporting crews must not confirm a personnel/payroll snapshot.
+        const request = { unitName: crewSheet.unitName, reportDate: exportedDate, sections: crewSheet.sections,
+          footerLabel: crewSheet.footerLabel, outputPath };
+        setDonePath(await invoke<string>("export_crew_bcs", { request }));
+        return;
+      }
       const baseRequest = {
         unitName: unitName.trim(), reportDate: formatReportDateForExport(exportedDate),
         structureType, authorizedStrength, blocks: exportBlocks, outputPath,
@@ -1056,7 +1084,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   if (isEditor) {
     return (
       <main className="app-shell workspace-shell editor-sheet-shell" data-view={currentView} onBlurCapture={(event) => {
-        if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) commitPaymentMetadata();
+        if (!crewSheet && (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) commitPaymentMetadata();
       }}>
         {transientFeedback}
         {recoveryDialogs}
@@ -1093,9 +1121,13 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
               <button type="button" className={editorTab === "bcs" ? "active" : ""} aria-pressed={editorTab === "bcs"} onClick={() => setEditorTab("bcs")}>БЧС</button>
               <button type="button" className={editorTab === "data" ? "active" : ""} aria-pressed={editorTab === "data"} onClick={() => setEditorTab("data")}>Дані</button>
             </>}
-            {currentView === "bcs" && <button type="button" className="bcs-import-button" disabled={busy || !draftReady || !tauriAvailable} title={!tauriAvailable ? "Для імпорту запустіть програму командою npm run app:editor" : "Заповнити редактор із готового Excel-файла БЧС"} onClick={() => void importWorkbook()}><Upload size={16} /> Імпортувати БЧС</button>}
+            {currentView === "bcs" && <>
+              <button type="button" className={"crew-bcs-switch" + (crewTab ? "" : " active")} aria-pressed={!crewTab} onClick={() => setCrewTab(false)}>БЧС ОС</button>
+              <button type="button" className={"crew-bcs-switch" + (crewTab ? " active" : "")} aria-pressed={crewTab} onClick={() => setCrewTab(true)}>БЧС Екіпажі</button>
+            </>}
+            {currentView === "bcs" && !crewView && <button type="button" className="bcs-import-button" disabled={busy || !draftReady || !tauriAvailable} title={!tauriAvailable ? "Для імпорту запустіть програму командою npm run app:editor" : "Заповнити редактор із готового Excel-файла БЧС"} onClick={() => void importWorkbook()}><Upload size={16} /> Імпортувати БЧС</button>}
           </nav>}
-          {currentView === "bcs" && <div className="bcs-main-fields">
+          {currentView === "bcs" && !crewView && <div className="bcs-main-fields">
             <label className="field bcs-unit-field">
               <span>Назва підрозділу</span>
               <input
@@ -1161,7 +1193,13 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
               onFlightPlanChange={setCrewFlightData}
               onCommanderChange={changeCommander}
             />
-          ) : <>
+          ) : crewSheet ? <CrewBcsSheet model={crewSheet} reportDate={reportDate} setReportDate={changeReportDate}
+            battalion={!!battalion} setUnit={setCrewUnit} disabled={busy || !draftReady || draftLoadBlocked || externalBusy}
+            onChange={(edit) => {
+              const working = "partner" in edit ? new Set(crewSheet.working.map((crew) => crew.id)) : undefined;
+              setCrewBcsDays((days) => changeCrewDay(days, reportDate, edit, working));
+            }} memory={scrollMemory} />
+            : <>
           {battalionControls}
           {rosterError && <div className="bcs-roster-conflict" role="alert">{rosterError}</div>}
           <div className="bcs-toolbar">
@@ -1244,7 +1282,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
               <BcsColGroup />
               <thead>
                 <tr className="bcs-sheet-title-row">
-                  <th colSpan={10}>
+                  <th colSpan={11}>
                     <div className="bcs-sheet-title">
                       <strong>БЧС</strong>
                       <div className="bcs-unit-title-line">
@@ -1261,15 +1299,15 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                   </th>
                   <th colSpan={6} aria-hidden="true" />
                 </tr>
-                <tr className="bcs-sheet-spacer-row"><th colSpan={16} aria-hidden="true" /></tr>
+                <tr className="bcs-sheet-spacer-row"><th colSpan={editorHeaders.length} aria-hidden="true" /></tr>
                 <tr className="bcs-sheet-header-row">
-                  {BCS_HEADERS.map((header) => <th key={header}>{header}</th>)}
+                  {editorHeaders.map((header) => <th key={header}>{header}</th>)}
                 </tr>
                 <tr className="bcs-sheet-unit-row">
-                  <th colSpan={16}>{unitName.trim() || "Підрозділ"}</th>
+                  <th colSpan={editorHeaders.length}>{unitName.trim() || "Підрозділ"}</th>
                 </tr>
               </thead>
-              {battalion && !tableBlocks.length && <tbody><tr><td className="battalion-placeholder" colSpan={16}>
+              {battalion && !tableBlocks.length && <tbody><tr><td className="battalion-placeholder" colSpan={editorHeaders.length}>
                 {showAll ? "У ввімкнених підрозділах ще немає людей." : "Щоб показати підрозділ, позначте «Включити до БЧС». Картки людей доступні у вкладці «Дані»."}
               </td></tr></tbody>}
               {visiblePage?.segments.map(({ block, start, count: rowCount }, segmentIndex) => {
@@ -1295,7 +1333,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                 return (
                   <tbody key={block.id} className={`bcs-block ${blockClass}`}>
                     {block.battalionUnit && block.battalionUnit !== visiblePage.segments[segmentIndex - 1]?.block.battalionUnit &&
-                      <tr className="bcs-sheet-unit-row battalion-band"><th colSpan={16} scope="rowgroup">{battalionNames.get(block.battalionUnit)}</th></tr>}
+                      <tr className="bcs-sheet-unit-row battalion-band"><th colSpan={editorHeaders.length} scope="rowgroup">{battalionNames.get(block.battalionUnit)}</th></tr>}
                     {Array.from({ length: rowCount }, (_, localIndex) => {
                       const rowIndex = start + localIndex;
                       const personIndex = orderedSlots[rowIndex];
@@ -1398,6 +1436,13 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                                   />
                                 ) : <span className="bcs-empty-value">—</span>}
                               </td>
+                              <td rowSpan={rowCount} className="bcs-block-cell bcs-status-cell">
+                                {block.kind === "crew" ? (
+                                  <CustomSelect portal ariaLabel={"БГ екіпажу " + block.name}
+                                    value={block.readiness ?? ""} options={CREW_READINESS_OPTIONS}
+                                    onChange={(value) => updateBlock(block.id, "readiness", value || undefined)} />
+                                ) : <span className="bcs-empty-value">—</span>}
+                              </td>
                               <td rowSpan={rowCount} className="bcs-block-cell">
                                 {block.kind === "crew" ? (
                                   <input
@@ -1462,12 +1507,12 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
             <table className="bcs-editor-table bcs-summary-table" aria-label="Підсумки БЧС">
               <BcsColGroup />
               <tbody>
-                <tr className="bcs-summary-gap"><td colSpan={16} /></tr>
+                <tr className="bcs-summary-gap"><td colSpan={editorHeaders.length} /></tr>
                 <tr className="bcs-summary-title-row">
                   <td colSpan={4} />
                   <td className="bcs-summary-title">БЧС {unitName.trim() || "Підрозділ"}:</td>
                   <td />
-                  <td colSpan={2} />
+                  <td colSpan={3} />
                   <td className="bcs-summary-title">БЧС по функціоналу:</td>
                   <td />
                   <td />
@@ -1484,7 +1529,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                         <td className="bcs-summary-cell">{sheetSummary.main[index][1]}</td>
                       </>
                     ) : <td colSpan={2} />}
-                    <td colSpan={2} />
+                    <td colSpan={3} />
                     {sheetSummary.functional[index] ? (
                       <>
                         <td className="bcs-summary-cell">{sheetSummary.functional[index][0]}</td>
@@ -1508,7 +1553,17 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
           </>}
         </section>
 
-        {currentView === "bcs" ? <footer className="export-bar">
+        {crewSheet ? <footer className="export-bar">
+          <div>
+            <b>{crewSheet.issue || "БЧС екіпажів готовий до експорту"}</b>
+            {tauriAvailable && persistenceState}
+          </div>
+          <button className="primary-button" type="button" onClick={exportWorkbook}
+            disabled={busy || externalBusy || !draftReady || draftLoadBlocked || !!crewSheet.issue} title={crewSheet.issue || undefined}>
+            {busy ? <LoaderCircle className="spin" size={18} /> : <Download size={18} />}
+            Зберегти БЧС екіпажів у XLSX
+          </button>
+        </footer> : currentView === "bcs" ? <footer className="export-bar">
           <div>
             <b>{exportUnavailableReason ? "Експорт недоступний" : "Готово до експорту"}</b>
             {exportUnavailableReason && <span className="count-warning">{exportUnavailableReason}</span>}

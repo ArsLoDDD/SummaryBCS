@@ -130,7 +130,7 @@ const STYLES: &str = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wor
 <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:kern w:val="2"/><w:sz w:val="26"/><w:szCs w:val="26"/><w:lang w:val="uk-UA"/></w:rPr>
 </w:style>
 <w:style w:type="paragraph" w:styleId="PageNumber"><w:name w:val="Page number"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>
-<w:style w:type="paragraph" w:styleId="Imprint"><w:name w:val="Imprint"/><w:basedOn w:val="Normal"/><w:pPr><w:pageBreakBefore/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="Imprint"><w:name w:val="Imprint"/><w:basedOn w:val="Normal"/><w:pPr><w:keepLines/></w:pPr></w:style>
 </w:styles>"#;
 const HEADER: &str = r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
 <w:p><w:pPr><w:pStyle w:val="PageNumber"/></w:pPr>
@@ -139,9 +139,13 @@ const HEADER: &str = r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordpr
 <w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
 </w:hdr>"#;
 const BODY_START: &str = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>"#;
-const BODY_END: &str = r#"<w:sectPr><w:headerReference w:type="default" r:id="rId2"/>
+const MAIN_SECTION: &str = r#"<w:sectPr><w:headerReference w:type="default" r:id="rId2"/>
 <w:pgSz w:w="11900" w:h="16840" w:orient="portrait"/><w:pgMar w:top="1134" w:right="567" w:bottom="1134" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/>
-<w:pgNumType w:start="1"/><w:titlePg/></w:sectPr></w:body></w:document>"#;
+<w:pgNumType w:start="1"/><w:titlePg/></w:sectPr>"#;
+// The unnumbered final page uses the same 20 mm lower margin as the report.
+const IMPRINT_SECTION: &str = r#"<w:sectPr><w:type w:val="nextPage"/>
+<w:pgSz w:w="11900" w:h="16840" w:orient="portrait"/><w:pgMar w:top="1134" w:right="567" w:bottom="1134" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/>
+<w:vAlign w:val="bottom"/><w:titlePg/></w:sectPr>"#;
 const FONT: &str =
     r#"<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>"#;
 
@@ -334,6 +338,7 @@ fn paragraph(
     section: &str,
     keep_next: bool,
     unit: Option<&Line>,
+    end_main_section: bool,
 ) {
     use Kind::*;
     let kind = source.kind;
@@ -351,22 +356,11 @@ fn paragraph(
             r#"<w:p><w:pPr><w:keepNext/><w:spacing w:line="233" w:lineRule="auto"/></w:pPr></w:p>"#,
         );
     }
-    if kind == Imprint {
-        // The template uses 52 blank lines before the final 8pt copy block.
-        // One fixed spacer preserves its baseline and allows for wrapped notes.
-        let rows: usize = text
-            .lines()
-            .map(|s| s.chars().count().max(1).div_ceil(86))
-            .sum();
-        let space = 12513usize
-            .saturating_sub(rows.saturating_sub(6) * 180)
-            .max(20);
-        let _ = write!(
-            out,
-            r#"<w:p><w:pPr><w:pStyle w:val="Imprint"/><w:keepNext/><w:spacing w:line="{space}" w:lineRule="exact"/></w:pPr></w:p>"#
-        );
-    }
     out.push_str("<w:p><w:pPr>");
+    if kind == Imprint {
+        out.push_str(r#"<w:pStyle w:val="Imprint"/>"#);
+        out.push_str(crate::pbd::IMPRINT_FRAME);
+    }
     if keep_next
         || matches!(
             kind,
@@ -452,6 +446,9 @@ fn paragraph(
     }
     if note {
         out.push_str(r#"<w:rPr><w:sz w:val="16"/><w:szCs w:val="16"/></w:rPr>"#);
+    }
+    if end_main_section {
+        out.push_str(MAIN_SECTION);
     }
     out.push_str("</w:pPr>");
     let size = if note { 16 } else { 26 };
@@ -550,8 +547,14 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
     let mut section = "";
     let mut unit = None;
     let mut previous_group = false;
+    let mut in_imprint = false;
     while let Some(line) = lines.next() {
         let kind = line.kind;
+        if in_imprint {
+            return Err("Після вихідних даних ПБД не може бути іншого тексту.".into());
+        }
+        in_imprint |= kind == Kind::Imprint;
+        let end_main_section = lines.peek().is_some_and(|l| l.kind == Kind::Imprint);
         let text = &line.text;
         if matches!(kind, Kind::Heading | Kind::Subheading) {
             section = text
@@ -604,6 +607,9 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
         previous_group = is_group(kind, section, text);
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if kind == Kind::Row {
+            if end_main_section {
+                return Err("Перед вихідними даними ПБД потрібен підпис.".into());
+            }
             table_row(&mut xml, line, &text, !in_table)?;
             in_table = true;
         } else {
@@ -626,6 +632,7 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
                                 l.kind == Kind::Row || (section == "10" && l.kind == Kind::Position)
                             }),
                         unit.take(),
+                        end_main_section && parts.peek().is_none(),
                     );
                 }
             } else {
@@ -633,7 +640,15 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
                 // final date independent from the imprint on the following page.
                 let next_signer =
                     kind == Kind::Date && lines.peek().is_some_and(|l| l.kind == Kind::Position);
-                paragraph(&mut xml, line, &text, section, next_signer, None);
+                paragraph(
+                    &mut xml,
+                    line,
+                    &text,
+                    section,
+                    next_signer,
+                    None,
+                    end_main_section,
+                );
             }
         }
         if xml.len() > 32 * 1024 * 1024 {
@@ -643,7 +658,12 @@ fn document_xml(document: SummaryDoc) -> Result<String, String> {
     if in_table {
         xml.push_str("</w:tbl><w:p/>");
     }
-    xml.push_str(BODY_END);
+    xml.push_str(if in_imprint {
+        IMPRINT_SECTION
+    } else {
+        MAIN_SECTION
+    });
+    xml.push_str("</w:body></w:document>");
     Ok(xml)
 }
 
@@ -741,8 +761,7 @@ mod tests {
             {"kind":"position","text":"Керівник відділу"},
             {"kind":"signature","text":"Посада\tІм’я ПРІЗВИЩЕ"},
             {"kind":"date","text":"16.12.2026"},
-            {"kind":"imprint","text":"Надруковано один примірник.\nПрим. № 1 — до справи №______"},
-            {"kind":"note","text":"16.12.2026"}
+            {"kind":"imprint","text":"Надруковано один примірник.\nПрим. № _____ – до справи №________\nПункт 1.1 Переліку відомостей ЗСУ, що становлять службову інформацію (ПСІ-2026)\nАРМ №____________________________\nВиконав і надрукував Макет ПРИКЛАД\n16.12.2026"}
         ]})).unwrap()
     }
 
@@ -788,7 +807,7 @@ mod tests {
         assert!(xml.contains(r#"<w:tab w:val="right" w:pos="9632"/>"#));
         assert!(xml.contains("<w:titlePg/>"));
         assert!(part(&bytes, "word/header1.xml").contains(" PAGE "));
-        assert!(part(&bytes, "word/styles.xml").contains("<w:pageBreakBefore/>"));
+        assert!(!part(&bytes, "word/styles.xml").contains("<w:pageBreakBefore/>"));
         assert!(!part(&bytes, "word/_rels/document.xml.rels").contains("External"));
         assert_eq!(xml.matches("<w:tbl>").count(), 1);
         assert_eq!(xml.matches("<w:tblHeader/>").count(), 1);
@@ -832,7 +851,40 @@ mod tests {
         assert!(!paragraphs("Перший абзац").contains("<w:b/>"));
         assert!(paragraphs("Надруковано").contains(r#"<w:sz w:val="16"/>"#));
         assert_eq!(xml.matches(r#"<w:pStyle w:val="Imprint"/>"#).count(), 1);
-        assert!(paragraphs(r#"w:val="Imprint""#).contains(r#"w:line="12513" w:lineRule="exact""#));
+        assert!(paragraphs(r#"w:val="Imprint""#).contains("Надруковано"));
+        assert!(!xml.contains(r#"w:line="12513""#));
+        assert_eq!(xml.matches("<w:sectPr>").count(), 2);
+        let (signers, final_page) = xml.split_once(MAIN_SECTION).unwrap();
+        assert!(signers.contains("Ім’я ПРІЗВИЩЕ"));
+        assert!(final_page.contains(IMPRINT_SECTION));
+        assert!(!final_page.contains("headerReference"));
+        assert!(final_page.contains(r#"<w:type w:val="nextPage"/>"#));
+        assert!(final_page.contains(r#"<w:vAlign w:val="bottom"/>"#));
+        assert!(final_page.contains(r#"w:bottom="1134""#));
+        assert_eq!(xml.matches(crate::pbd::IMPRINT_FRAME).count(), 1);
+        let (signed_date, imprint) = final_page.split_once("</w:p>").unwrap();
+        assert!(signed_date.contains("16.12.2026"));
+        assert!(imprint.starts_with(r#"<w:p><w:pPr><w:pStyle w:val="Imprint"/>"#));
+        assert!(!imprint.contains("Ім’я ПРІЗВИЩЕ"));
+        assert_eq!(imprint.matches("<w:p>").count(), 1);
+        assert_eq!(imprint.matches("<w:br/>").count(), 5);
+        assert!(imprint.contains(r#"w:vAnchor="margin""#));
+        assert!(imprint.contains(r#"w:yAlign="bottom""#));
+        assert!(imprint.contains("16.12.2026</w:t></w:r></w:p><w:sectPr>"));
+    }
+
+    #[test]
+    fn imprint_is_the_last_content_even_when_a_note_follows() {
+        for kind in [Kind::Body, Kind::Note, Kind::Imprint] {
+            let mut report = example();
+            report.lines.push(Line {
+                kind,
+                text: "Зайвий текст".into(),
+                runs: None,
+                align: None,
+            });
+            assert!(render(report).unwrap_err().contains("Після вихідних даних"));
+        }
     }
 
     #[test]

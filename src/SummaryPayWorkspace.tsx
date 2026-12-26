@@ -1,22 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
-import { AlertTriangle, ChevronLeft, ChevronRight, Files, FolderOpen, LoaderCircle, Plus, Settings2, UploadCloud } from "lucide-react";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { invoke } from "@tauri-apps/api/core";
+import { AlertTriangle, ChevronLeft, ChevronRight, FileSpreadsheet, Files, FolderOpen, LoaderCircle, Plus, Settings2, UploadCloud } from "lucide-react";
 import { notifyTransient } from "./notifications";
 import { currentBcsPaymentDate } from "./paymentSources";
 import { validPaymentMonth, shiftPaymentMonth, paymentMonthLabel } from "./paymentsModel";
 import { SummaryPayCard } from "./SummaryPayCard";
+import { SummaryPayReportDialog } from "./SummaryPayReportDialog";
+import { makeSummaryReport, saveReportSetup, summaryReportName, type ReportPreview, type ReportSection } from "./summaryPayReport";
 import { PayBatchDialog, PaySettingsDialog, PaySourcesDialog } from "./SummaryPayFiles";
 import { PayCellDialog, SummaryPayGrid } from "./SummaryPayGrid";
-import { changePayDays, indexPaySources, payDefaultStart, payMonthRows, setPayProfile } from "./summaryPayModel";
+import { changePayDays, indexPaySources, payDefaultStart, payMonthRows, savePayCard } from "./summaryPayModel";
 import { applyPayBatch, payReviewItems, readPayBatch, type PayImportItem } from "./summaryPayImport";
 import { paySourceKey } from "./summaryPayStorage";
-import type { PayCell, PayRow, SummaryPayState } from "./summaryPayTypes";
+import type { PayCell, PayReportHeader, PayReportSetup, PayRow, SummaryPayState } from "./summaryPayTypes";
 import { useNativeFileDrop } from "./useNativeFileDrop";
 import { useSummaryPayDraft } from "./useSummaryPayDraft";
 import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 import "./summaryPay.css";
 
-type Dialog = { kind: "sources" | "settings" } | { kind: "person"; id: string }
+type Dialog = { kind: "sources" | "settings" | "report" } | { kind: "person"; id: string; fromReport?: boolean }
   | { kind: "day"; id: string; date: string } | { kind: "batch"; items: PayImportItem[] };
 
 function failure(error: unknown) {
@@ -38,7 +41,8 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
   const [progress, setProgress] = useState<{ done: number; count: number }>();
   const controller = useRef<AbortController | null>(null);
   const [committing, setCommitting] = useState(false);
-  const busy = committing || !!progress;
+  const [exporting, setExporting] = useState(false);
+  const busy = committing || !!progress || exporting;
   const { files, month } = state;
   const [today, setToday] = useState(() => currentBcsPaymentDate());
   useEffect(() => {
@@ -60,7 +64,8 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
   const row = dialog && "id" in dialog ? rows.find((r) => r.id === dialog.id) : undefined;
   const cell = dialog?.kind === "day" && row?.cells.find((c) => c.date === dialog.date);
   useEffect(() => registerWorkspaceFlush(async () => { await pending.current; await flush(); }), [flush]);
-  function close() { setDialog(undefined); }
+  const editingReportPerson = dialog?.kind === "person" && dialog.fromReport;
+  function close() { setDialog(editingReportPerson ? { kind: "report" } : undefined); }
 
   function importFiles(dropped?: string[]) {
     if (!native || !loaded || dialog || pending.current || busy) return;
@@ -113,6 +118,31 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
       notifyTransient("success", notice);
     }).catch(failure).finally(() => setCommitting(false));
   }
+  function saveSetup(setup: PayReportSetup) {
+    if (busy || pending.current) return;
+    setExporting(true);
+    void trackWorkspaceOperation(pending, async () => {
+      update(saveReportSetup(state, setup));
+      await flush();
+      close();
+      notifyTransient("success", "Параметри рапорту збережено.");
+    }).catch(failure).finally(() => setExporting(false));
+  }
+  function exportReport(setup: PayReportSetup, header: PayReportHeader, sections: ReportSection[], preview: ReportPreview) {
+    if (!native || busy || pending.current) return;
+    setExporting(true);
+    void trackWorkspaceOperation(pending, async () => {
+      const report = makeSummaryReport(month, header, sections, preview, setup.approvals);
+      update(saveReportSetup(state, setup));
+      await flush();
+      const selected = await save({ title: "Зберегти рапорт на ДВ", defaultPath: summaryReportName(month, header, sections),
+        filters: [{ name: "Excel", extensions: ["xlsx"] }] });
+      if (!selected) return;
+      const outputPath = /\.xlsx$/iu.test(selected) ? selected : selected + ".xlsx";
+      const path = await invoke<string>("payments_export_report", { report, outputPath });
+      notifyTransient("success", "Рапорт збережено · " + path);
+    }).catch(failure).finally(() => setExporting(false));
+  }
   function moveMonth(value: string) {
     if (!validPaymentMonth(value) || busy) return;
     change(() => ({ ...state, month: value }));
@@ -135,6 +165,9 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
       <button className="sp-btn" disabled={busy || !files.length} onClick={() => setDialog({ kind: "sources" })}>
         <Files size={16} />Джерела · {files.length}{!!notices && <span className="sp-warning-number"><AlertTriangle size={13} />{notices}</span>}
       </button>
+      {!!rows.length && <button className="sp-btn" disabled={!loaded || busy} onClick={() => setDialog({ kind: "report" })}>
+        <FileSpreadsheet size={16} />Рапорт на ДВ
+      </button>}
       <button className="sp-btn sp-primary" disabled={busy || !loaded || !native} onClick={() => importFiles()}><Plus size={17} />Додати файли</button>
     </div>
     {error && <div className="sp-failure" role="alert">{error}<button className="sp-btn" onClick={retry}>Повторити</button></div>}
@@ -153,7 +186,7 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
       <SummaryPayGrid month={month} rows={rows} units={units} unit={unit} setUnit={setGroup} sources={sources}
         onPerson={openPerson} onCell={openDay} />
     </>}
-    {active && busy && <div className="sp-overlay" role="status"><LoaderCircle className="spin" size={22} />
+    {active && busy && !exporting && <div className="sp-overlay" role="status"><LoaderCircle className="spin" size={22} />
       {progress ? <>Опрацьовано {progress.done} з {progress.count}
         <progress aria-label="Опрацьовано файлів" value={progress.done} max={progress.count} />
         <button className="sp-btn" onClick={() => controller.current?.abort()}>Скасувати</button></> : "Збереження змін…"}
@@ -167,8 +200,12 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
       onSave={(value) => change(() => ({ ...state, defaultStart: value }))} />}
     {active && dialog?.kind === "sources" && <PaySourcesDialog files={files} index={index} onClose={close}
       onRemove={(file) => replaceFiles(() => ({ ...state, files: files.filter((f) => f !== file) }), "Джерело вилучено з обліку.")} />}
+    {active && (dialog?.kind === "report" || editingReportPerson) && <SummaryPayReportDialog state={state} rows={rows} units={units}
+      onPerson={(id) => setDialog({ kind: "person", id, fromReport: true })}
+      index={index} filter={unit} native={native} busy={exporting} onSave={saveSetup} onClose={close} onExport={exportReport} />}
     {active && dialog?.kind === "person" && row && <SummaryPayCard key={row.id} row={row} defaultStart={start} profile={state.profiles[row.id]}
-      units={units} onClose={close} onSave={(value) => change(() => setPayProfile(state, row.id, value))} />}
+      reportPerson={state.reportPeople?.[row.id]} units={units} onClose={close}
+      onSave={(value, person) => change(() => savePayCard(state, row.id, value, person))} />}
     {active && dialog?.kind === "day" && row && cell && <PayCellDialog row={row} cell={cell} unit={unit} onClose={close}
       onPerson={() => setDialog({ kind: "person", id: row.id })}
       onSave={(from, through, value) => change(() => changePayDays(state, row.id, from, through, value, unit, index))} />}

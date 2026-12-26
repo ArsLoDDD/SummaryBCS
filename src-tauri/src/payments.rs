@@ -9,6 +9,8 @@ use std::{
 };
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
+mod summary;
+
 const DUTY_REPORT_TEMPLATE: &[u8] =
     include_bytes!("../resources/payments-duty-report-template.xlsx");
 const TEN_K_REPORT_TEMPLATE: &[u8] =
@@ -21,6 +23,7 @@ const MAX_RENDERED_BYTES: usize = 32 * 1024 * 1024;
 pub enum PaymentReportKind {
     Duty,
     TenK,
+    Summary,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -63,11 +66,28 @@ pub struct PaymentPerson {
     pub discipline: String,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct PaymentApproval {
+    pub text: String,
+    pub position: String,
+    pub rank: String,
+    pub full_name: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PaymentReport {
     pub month: String,
     pub kind: PaymentReportKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub petition: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ten_basis: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<PaymentApproval>,
     pub unit_short_name: String,
     pub military_unit: String,
     #[serde(default)]
@@ -186,11 +206,16 @@ fn validate_text(text: &str, total: &mut usize) -> Result<(), String> {
 
 fn validate_report(report: &PaymentReport) -> Result<(), String> {
     validate_month(&report.month)?;
+    let mut total = 0;
+    if report.kind == PaymentReportKind::Summary {
+        summary::validate(report, &mut total)?;
+    } else if !report.sections.is_empty() {
+        return Err("Вибір розділів доступний лише для зведеного рапорту.".into());
+    }
     if report.people.len() > 5000 || report.parameters.combat_areas.len() > 1000 {
         return Err("Забагато людей або районів у рапорті виплат.".into());
     }
     let p = &report.parameters;
-    let mut total = 0;
     for text in [
         &report.unit_short_name,
         &report.military_unit,
@@ -219,7 +244,9 @@ fn validate_report(report: &PaymentReport) -> Result<(), String> {
                 "Повторний або некоректний ідентифікатор військовослужбовця у виплатах.".into(),
             );
         }
-        if person.days.len() > 31 || !matches!(person.discipline.as_str(), "" | "АЛКО" | "СЗЧ")
+        if person.days.len() > 31
+            || (report.kind != PaymentReportKind::Summary
+                && !matches!(person.discipline.as_str(), "" | "АЛКО" | "СЗЧ"))
         {
             return Err("Некоректні дні або дисциплінарна позначка виплат.".into());
         }
@@ -248,10 +275,26 @@ fn validate_report(report: &PaymentReport) -> Result<(), String> {
 }
 
 fn person_month(person: &PaymentPerson, month: &str) -> Result<PersonMonth, String> {
+    resolve_person_month(person, month, false)
+}
+
+fn resolve_person_month(
+    person: &PaymentPerson,
+    month: &str,
+    summary: bool,
+) -> Result<PersonMonth, String> {
     let mut statuses = BTreeMap::new();
-    if person.discipline.is_empty() {
+    if summary || person.discipline.is_empty() {
         for (date, status) in &person.days {
             let code = match status.as_str() {
+                "БР" if summary
+                    && matches!(
+                        person.category,
+                        PaymentPersonCategory::Attached | PaymentPersonCategory::Operational
+                    ) =>
+                {
+                    "III"
+                }
                 "БР" => "100",
                 "БР30" | "30" => "30",
                 "30Б" => "30У",
@@ -297,12 +340,16 @@ fn periods_for(person: &PersonMonth, code: &str) -> Vec<(ReportDate, ReportDate)
     if code != "Д" && code != "500" && has_disciplinary {
         return Vec::new();
     }
-    let mut dates = person
+    let dates = person
         .statuses
         .iter()
         .filter_map(|(date, status)| (status.report_code == code).then_some(*date))
         .collect::<Vec<_>>();
-    dates.sort_unstable();
+    contiguous_periods(dates)
+}
+
+// Input comes from ordered date maps in both the editor and Summary.
+fn contiguous_periods(dates: Vec<ReportDate>) -> Vec<(ReportDate, ReportDate)> {
     let mut periods: Vec<(ReportDate, ReportDate)> = Vec::new();
     for date in dates {
         if let Some((_, end)) = periods.last_mut() {
@@ -725,25 +772,33 @@ fn duty_report_text_rows(
     month: &str,
     unit_code: &str,
     parameters: &DutyReportParameters,
+    summary: bool,
 ) -> Result<BTreeMap<usize, String>, String> {
     let (year, month_number) = validate_month(month)?;
     let month_genitive = ukrainian_month_genitive(month_number)?;
-    let combat_areas = parameters.combat_areas.join(", ");
+    let combat_areas = parameters
+        .combat_areas
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !summary || !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut ending = String::new();
+    if !summary || !combat_areas.is_empty() {
+        ending.push_str(&format!(", а саме: {combat_areas}"));
+    }
+    if !summary || !parameters.corps_unit_code.trim().is_empty() {
+        ending.push_str(&format!(" у складі військової частини {unit_code} військової частини {} Угруповання об’єднаних сил", parameters.corps_unit_code));
+    }
     let section_one = format!(
-        "I. Доповідаю, що нижчепойменовані військовослужбовці {} військової частини {}, які приймали безпосередню участь у бойових діях або забезпечували здійснення заходів з національної безпеки і оборони, відсічі і стримування збройної агресії, перебували безпосередньо в районах їх ведення (здійснення), зокрема на тимчасово окупованій російською федерацією території України, на території між позиціями сил оборони та позиціями військ держави-агресора, у період здійснення зазначених заходів та виконували бойові (спеціальні) завдання під час ведення бойових (спеціальних) дій на лінії бойового зіткнення з противником на глибину виконання бойових (спеціальних) завдань військовою частиною (підрозділом, у тому числі зведеним) першого ешелону оборони або наступу (контрнаступу, контратаки) до батальйону включно, а саме: {} у складі військової частини {} військової частини {} Угруповання об’єднаних сил.",
+        "I. Доповідаю, що нижчепойменовані військовослужбовці {} військової частини {}, які приймали безпосередню участь у бойових діях або забезпечували здійснення заходів з національної безпеки і оборони, відсічі і стримування збройної агресії, перебували безпосередньо в районах їх ведення (здійснення), зокрема на тимчасово окупованій російською федерацією території України, на території між позиціями сил оборони та позиціями військ держави-агресора, у період здійснення зазначених заходів та виконували бойові (спеціальні) завдання під час ведення бойових (спеціальних) дій на лінії бойового зіткнення з противником на глибину виконання бойових (спеціальних) завдань військовою частиною (підрозділом, у тому числі зведеним) першого ешелону оборони або наступу (контрнаступу, контратаки) до батальйону включно{ending}.",
         parameters.unit_full_name_genitive,
         unit_code,
-        combat_areas,
-        unit_code,
-        parameters.corps_unit_code,
     );
     let section_three = format!(
-        "IІІ. Доповідаю, що нижчепойменовані підпорядковані військовослужбовці командиру {} військової частини {}, які приймали безпосередню участь у бойових діях або забезпечували здійснення заходів з національної безпеки і оборони, відсічі і стримування збройної агресії, перебували безпосередньо в районах їх ведення (здійснення), зокрема на тимчасово окупованій російською федерацією території України, на території між позиціями сил оборони та позиціями військ держави-агресора, у період здійснення зазначених заходів та виконували бойові (спеціальні) завдання під час ведення бойових (спеціальних) дій на лінії бойового зіткнення з противником на глибину виконання бойових (спеціальних) завдань військовою частиною (підрозділом, у тому числі зведеним) першого ешелону оборони або наступу (контрнаступу, контратаки) до батальйону включно, а саме: {} у складі військової частини {} військової частини {} Угруповання об’єднаних сил.",
+        "IІІ. Доповідаю, що нижчепойменовані підпорядковані військовослужбовці командиру {} військової частини {}, які приймали безпосередню участь у бойових діях або забезпечували здійснення заходів з національної безпеки і оборони, відсічі і стримування збройної агресії, перебували безпосередньо в районах їх ведення (здійснення), зокрема на тимчасово окупованій російською федерацією території України, на території між позиціями сил оборони та позиціями військ держави-агресора, у період здійснення зазначених заходів та виконували бойові (спеціальні) завдання під час ведення бойових (спеціальних) дій на лінії бойового зіткнення з противником на глибину виконання бойових (спеціальних) завдань військовою частиною (підрозділом, у тому числі зведеним) першого ешелону оборони або наступу (контрнаступу, контратаки) до батальйону включно{ending}.",
         parameters.unit_full_name_genitive,
         unit_code,
-        combat_areas,
-        unit_code,
-        parameters.corps_unit_code,
     );
     Ok(BTreeMap::from([
         (5, section_one),
@@ -1096,7 +1151,10 @@ pub fn render_report(report: PaymentReport) -> Result<Vec<u8>, String> {
         .iter()
         .filter(|person| person.included_in_report)
     {
-        if report.kind == PaymentReportKind::Duty
+        // The summary has its own dated sanctions. Never expand them to a month.
+        if report.kind == PaymentReportKind::Summary {
+            people.push(resolve_person_month(person, &report.month, true)?);
+        } else if report.kind == PaymentReportKind::Duty
             && matches!(
                 person.category,
                 PaymentPersonCategory::Attached | PaymentPersonCategory::Operational
@@ -1110,14 +1168,20 @@ pub fn render_report(report: PaymentReport) -> Result<Vec<u8>, String> {
         }
     }
     let template = match report.kind {
-        PaymentReportKind::Duty => DUTY_REPORT_TEMPLATE,
+        PaymentReportKind::Summary if summary::ten_only(&report) => TEN_K_REPORT_TEMPLATE,
+        PaymentReportKind::Duty | PaymentReportKind::Summary => DUTY_REPORT_TEMPLATE,
         PaymentReportKind::TenK => TEN_K_REPORT_TEMPLATE,
     };
     let source_sheet = template_text(template, "xl/worksheets/sheet1.xml")?;
     let (sheet, last_row) = match report.kind {
+        PaymentReportKind::Summary => summary::sheet(&source_sheet, &report, &people)?,
         PaymentReportKind::Duty => {
-            let text_rows =
-                duty_report_text_rows(&report.month, &report.military_unit, &report.parameters)?;
+            let text_rows = duty_report_text_rows(
+                &report.month,
+                &report.military_unit,
+                &report.parameters,
+                false,
+            )?;
             let sheet = duty_sheet(&source_sheet, &people, &attached, &text_rows)?;
             let last = 64
                 + report_lines(&people, "100").len().saturating_sub(1)
@@ -1162,6 +1226,9 @@ pub fn render_report(report: PaymentReport) -> Result<Vec<u8>, String> {
         let rendered = match name.as_str() {
             "xl/worksheets/sheet1.xml" => sheet.as_bytes().to_vec(),
             "xl/workbook.xml" => workbook.as_bytes().to_vec(),
+            _ if report.kind == PaymentReportKind::Summary => {
+                summary::clean_part(&name).map_or(bytes, |part| part.as_bytes().to_vec())
+            }
             "xl/sharedStrings.xml" => replace_shared_placeholders(
                 &String::from_utf8(bytes).map_err(|_| "Пошкоджено тексти шаблону виплат.")?,
                 &report,

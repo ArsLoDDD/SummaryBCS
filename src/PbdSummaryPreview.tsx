@@ -5,6 +5,7 @@ import type { SummaryDoc } from "./pbdSummaryModel";
 import { locatePreviewRow, type PreviewRequest } from "./pbdSummaryNavigation";
 import { notifyTransient } from "./notifications";
 import { errorText } from "./usePbdSummaryDraft";
+import { alignPbdImprint, pbdPreviewOptions, PbdTextPages } from "./PbdPreviewPages";
 import { wordPreviews } from "./wordPreviewQueue";
 
 export function PbdSummaryPreview({ report, native, focus }: { report: SummaryDoc; native: boolean; focus?: PreviewRequest }) {
@@ -27,10 +28,9 @@ export function PbdSummaryPreview({ report, native, focus }: { report: SummaryDo
         const { renderAsync } = await import("docx-preview");
         const staging = document.createElement("div");
         if (disposed) return;
-        await renderAsync(new Blob([new Uint8Array(bytes)]), staging, staging, {
-          inWrapper: true, breakPages: true, renderHeaders: true, renderFooters: true, renderAltChunks: false, useBase64URL: true,
-        });
+        await renderAsync(new Blob([new Uint8Array(bytes)]), staging, staging, pbdPreviewOptions);
         if (disposed || !target.current) return;
+        alignPbdImprint(staging);
         const top = viewport.current?.scrollTop ?? 0;
         const left = viewport.current?.scrollLeft ?? 0;
         target.current.replaceChildren(...staging.childNodes);
@@ -81,14 +81,21 @@ export function PbdSummaryPreview({ report, native, focus }: { report: SummaryDo
     {error && <p className="ps-warning">Не вдалося оновити Word-перегляд. {error}</p>}
     <div className="ps-paper" ref={viewport}>
       <div hidden={!!error || !native} className="ps-word" ref={target} style={{ zoom: zoom / 100 } as CSSProperties} />
-      {(!native || error) && <pre style={{ fontSize: zoom / 5 }}>{report.lines.map((line, i) =>
-        <span key={i} style={{ display: "block", textAlign: line.align === "both" ? "justify" : line.align,
-          fontWeight: ["unit", "lead", "heading", "subheading"].includes(line.kind) ? "bold" : "normal" }}>
-          {line.runs?.map((run, j) => <span key={j} style={{
-            fontWeight: run.bold === undefined ? undefined : run.bold ? "bold" : "normal",
-            fontStyle: run.italic ? "italic" : undefined, textDecoration: run.underline ? "underline" : undefined,
-          }}>{run.text}</span>) ?? (line.text || "\u00a0")}
-        </span>)}</pre>}
+      {(!native || error) && <SummaryTextPages report={report} zoom={zoom} />}
     </div>
   </section>;
+}
+
+function SummaryTextPages({ report, zoom }: { report: SummaryDoc; zoom: number }) {
+  const imprint = report.lines.findIndex((line) => line.kind === "imprint");
+  const rows = report.lines.map((line, i) => (
+    <span key={i} style={{ display: "block", textAlign: line.align === "both" ? "justify" : line.align,
+      fontWeight: ["unit", "lead", "heading", "subheading"].includes(line.kind) ? "bold" : "normal" }}>
+      {line.runs?.map((run, j) => <span key={j} style={{
+        fontWeight: run.bold === undefined ? undefined : run.bold ? "bold" : "normal",
+        fontStyle: run.italic ? "italic" : undefined, textDecoration: run.underline ? "underline" : undefined,
+      }}>{run.text}</span>) ?? (line.text || "\u00a0")}
+    </span>
+  ));
+  return <PbdTextPages fontSize={zoom / 5} pages={imprint < 0 ? [rows, null] : [rows.slice(0, imprint), rows.slice(imprint)]} />;
 }

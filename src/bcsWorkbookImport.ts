@@ -100,10 +100,12 @@ export function readWorkbook(raw: Record<string, unknown>, parents: string[] = [
 
 // A single company file can refer to one of several management blocks previously
 // imported under the same parent. Use the original label, never their row order.
-function matchingBlocks(current: BcsEditorData, incoming: Workbook, target?: string) {
+function matchingBlocks(current: BcsEditorData, incoming: Workbook, currentDate: string, target?: string) {
   const key = (unit: string | undefined, name: string) => JSON.stringify([unit, rosterNameKey(name)]);
   const names = new Set(current.blocks.filter((b) => b.kind === "independent").map((b) => key(b.battalionUnit, b.name)));
   const blocks = incoming.data.blocks.map((block) => {
+    // An earlier roster can correct personnel history, never present-day readiness.
+    if (block.readiness && incoming.draft.reportDate < currentDate) return { ...block, readiness: undefined };
     if (!isSingletonBlockKind(block.kind)) return block;
     const name = (incoming.sourceNames?.get(block.id) ?? incoming.draft.unitName) + " · " + block.name;
     return names.has(key(target ?? block.battalionUnit, name)) ? { ...block, kind: "independent" as const, name } : block;
@@ -158,11 +160,12 @@ export function planWorkbookImport(current: RestoredWorkspace, incoming: Workboo
     if (!keys.length) throw new Error("У файлі не знайдено ПІБ з поточного батальйону.");
   } else if (update) {
     const parent = useStructure ? undefined : options.target;
-    const plan = planBattalionMerge(current.data, matchingBlocks(current.data, incoming, parent), parent, options.approved);
+    const incomingBlocks = matchingBlocks(current.data, incoming, current.draft.reportDate, parent);
+    const plan = planBattalionMerge(current.data, incomingBlocks, parent, options.approved, options.enableUnits);
     data = plan.data;
     keys = plan.touchedKeys;
     rows.push(...plan.rows);
-    if (!options.enableUnits) warnings.push(...plan.warnings);
+    warnings.push(...plan.warnings);
   } else {
     keys = Array.from(file.values(), (entry) => entry.key);
   }

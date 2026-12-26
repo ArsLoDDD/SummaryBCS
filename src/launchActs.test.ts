@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import LaunchActsWorkspace from "./LaunchActsWorkspace";
+import { actStatus, LaunchActCard, LaunchSources } from "./LaunchActPanel";
+import LaunchActsWorkspace, { filterLaunchActs } from "./LaunchActsWorkspace";
 import { actFileName, addPrevious, buildActs, decodeActs, emptyActs, encodeActs, putAssets, recordExport, removeReport, retire,
   type Asset, type LaunchState } from "./launchActs";
 import type { LaunchEntry, LaunchReport } from "./launchReport";
@@ -23,12 +24,48 @@ describe("Launch act workspace", () => {
     for (const active of [false, true]) {
       const html = renderToStaticMarkup(createElement(LaunchActsWorkspace, { active, currentPbd: { current: null } }));
       if (active) {
-        expect(html).toContain("Додати ПБД");
+        expect(html).toContain("Вибрати документи");
         expect(html).toContain("З поточного ПБД");
-        expect(html).toContain("Списані · 0");
+        expect(html.replace(/<[^>]+>/gu, "")).toContain("Списані 0");
         expect(html).not.toContain("SN-");
       } else expect(html).toBe("");
     }
+  });
+  it("distinguishes pending, saved, retired and conflicting acts and keeps excluded records accessible", () => {
+    const state = setup(line, { ...line, excluded: true });
+    const group = buildActs(state)[0];
+    const saved = recordExport(state, group, "file.docx");
+    const recorded = buildActs(saved)[0];
+    const spent = buildActs(retire(saved, recorded))[0];
+    const conflict = buildActs({ ...state, inventory: [] })[0];
+    expect([group, recorded, spent, conflict].map(actStatus)).toEqual(["ready", "saved", "spent", "issues"]);
+    const noop = () => undefined;
+    const card = (item: typeof group) => renderToStaticMarkup(createElement(LaunchActCard, {
+      group: item, open: noop, save: noop, skip: noop, toggle: noop,
+    }));
+    expect(card(conflict)).toContain("Потрібна перевірка");
+    expect(card(conflict)).not.toContain("Списати ·");
+    expect(card(recorded)).toContain("Списати · 1");
+    expect(card(spent)).toContain("Списано");
+    const sources = renderToStaticMarkup(createElement(LaunchSources, {
+      reports: state.reports, active: "", open: noop, select: noop, restore: noop, review: noop, settings: noop,
+    }));
+    expect(sources).toContain("Повернути");
+    expect(sources).toContain("Пропущено · 1");
+  });
+  it("only saves visible acts and never broadens the selection after excluding the last record of a day", () => {
+    const tomorrow = "2026-12-21";
+    const state = setup(line, { ...line, date: tomorrow, serial: second.serial });
+    state.reports.push(report([{ ...line, serial: "missing", unit: "Інший" }], "2"));
+    const all = buildActs(state);
+    expect(filterLaunchActs(all, "", "", "ready").selected).toHaveLength(2);
+    expect(filterLaunchActs(all, "1", line.date, "issues").groups).toEqual([]);
+    expect(filterLaunchActs(all, "1", line.date, "all").selected).toHaveLength(1);
+    state.reports[0].entries[0] = { ...line, excluded: true };
+    const filtered = filterLaunchActs(buildActs(state), "1", line.date, "all");
+    expect(filtered.dates).toEqual([line.date, tomorrow]);
+    expect(filtered.groups).toEqual([]);
+    expect(filtered.selected).toEqual([]);
   });
   it("uses the actual day for each unit and preserves the report date and DSK reference", () => {
     const state = setup(line, { ...line, unit: "Підрозділ Б", serial: second.serial },

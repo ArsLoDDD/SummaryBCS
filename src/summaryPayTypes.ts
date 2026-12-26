@@ -1,4 +1,18 @@
-import type { PaymentDayChoice } from "./paymentsModel";
+import type { PaymentDayChoice, PaymentParameters } from "./paymentsModel";
+import type { PayReportPerson } from "./summaryPayPerson";
+
+export type PayReportHeader = Pick<PaymentParameters, "unitShortName" | "unitFullNameGenitive" | "militaryUnit" |
+  "signerPosition" | "signerRank" | "signerFullName" | "basisSecond"> &
+  Partial<Record<typeof reportTextKeys[number], string>>;
+export const reportTextKeys = ["corpsUnitCode", "areaText", "corpsOrderReference", "unitOrderReference", "basisThird",
+  "petition", "tenBasis", "sectionThreeFirst", "sectionThreeSecond", "sectionThreeThird"] as const;
+export interface PayApproval { text: string; position: string; rank: string; fullName: string }
+export interface PayReportSetup {
+  /** Units with their own signer. The battalion reports all remaining units. */
+  independent: string[];
+  headers: Record<string, PayReportHeader>;
+  approvals?: PayApproval[];
+}
 
 export interface PayBcsPerson {
   fullName: string;
@@ -40,6 +54,8 @@ export interface SummaryPayState {
   /** Analysed alternatives still awaiting a choice. Never used to calculate days. */
   review?: PayFile[];
   profiles: Record<string, PayProfile>;
+  reportPeople?: Record<string, PayReportPerson>;
+  reportMonths?: Record<string, PayReportSetup>;
   edits: Record<string, Record<string, PaymentDayChoice>>;
 }
 export interface PayCell {
@@ -67,6 +83,7 @@ export interface PayRow {
   cells: PayCell[];
   placementByUnit?: Map<string, PayPlacement>;
   servicePeriods?: PayPeriod[];
+  sanction?: { order: string; unit: string; from?: string; through?: string };
   firstSeen: string;
   lastSeen: string;
 }

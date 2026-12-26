@@ -29,6 +29,7 @@ export interface StructureBlock {
   positionName: string;
   slots: number;
   status: string;
+  readiness?: "БГ" | "Не БГ";
   uavType: string;
   bro: string;
   workSector: string;
@@ -130,6 +131,16 @@ export const SINGLETON_BLOCK_KINDS: ReadonlyArray<BlockKind> = [
 ];
 
 export const CREW_STATUSES = ["Працюючий", "Формується", "Не активний"] as const;
+
+export const CREW_READINESS_OPTIONS = [
+  { value: "", label: "—" },
+  { value: "БГ", label: "БГ" },
+  { value: "Не БГ", label: "Не БГ" },
+] as const;
+
+export function isCrewReadiness(value: unknown): value is NonNullable<StructureBlock["readiness"]> {
+  return value === "БГ" || value === "Не БГ";
+}
 
 export const UAV_TYPES = [
   "ФПВ",

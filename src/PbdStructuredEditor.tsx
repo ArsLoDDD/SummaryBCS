@@ -4,7 +4,7 @@ import CustomSelect from "./CustomSelect";
 import { EditorDialog } from "./EditorDialog";
 import { isEditorKsp, type BcsEditorData, type BcsPosition } from "./bcsEditorData";
 import type { SharedEditorBridge } from "./editorShared";
-import type { PbdDay, PbdParticipant } from "./pbdModel";
+import { PBD_SECTIONS, PBD_TEXT_LIMIT, type PbdDay, type PbdParticipant } from "./pbdModel";
 import PbdReferenceDialog from "./PbdReferenceDialog";
 import { PBD_KSP_KEYS, refreshPbdKspReferences } from "./PbdKspReference";
 import {
@@ -270,7 +270,16 @@ export default function PbdStructuredEditor({ day, data: suppliedData, participa
     }
     setReferenceEdit(null);
   }
-  const legacy = (block: PbdStructuredBlock, title: string) => <LegacyBlock block={block} title={title} day={day} value={value} disabled={disabled} onReplace={() => applyCatalog(value, [block])} />;
+  const legacy = (block: PbdStructuredBlock, title: string) => {
+    if (day.importedWord && value.modes[block] !== "structured") {
+      const label = PBD_SECTIONS.flatMap((section) => section.fields).find((field) => field.key === block)?.label ?? title;
+      return <label className="pbd-field pbd-field-wide"><span>{label}</span>
+        <textarea aria-label={label} rows={block === "flight_operations" ? 9 : 4} maxLength={PBD_TEXT_LIMIT}
+          value={day.values[block] ?? ""} disabled={disabled} onChange={(event) => onValue(block, event.target.value)} />
+      </label>;
+    }
+    return <LegacyBlock block={block} title={title} day={day} value={value} disabled={disabled} onReplace={() => applyCatalog(value, [block])} />;
+  };
   const allCrews = data?.blocks.filter((block) => block.kind === "crew") ?? [];
   const selectedEventKsp = selectedEvent?.kind === "kspCommand" || selectedEvent?.kind === "kspGuard";
   const selectedEventCrew = selectedEvent?.kind === "arrival" || selectedEvent?.kind === "departure";
@@ -281,8 +290,10 @@ export default function PbdStructuredEditor({ day, data: suppliedData, participa
   return <>
     {!data && <div className="pbd-legacy-reference">Довідники недоступні. Збережені записи донесення залишено без змін; нові смуги, позиції й екіпажі додаються тільки з Даних.</div>}
     <details className="pbd-section"><summary>2.2. Склад та бойовий порядок</summary><div className="pbd-section-content pbd-structured-stack">{legacy("force_composition", "Склад та бойовий порядок")}<p className="pbd-snapshot-help">Кількість, типи екіпажів, БРО та смуги формуються з вибраних нижче екіпажів. Реквізити можна доповнювати й редагувати тут.</p></div></details>
-    <details ref={crewsRef} className="pbd-section" open><summary>3.3. Позиції та екіпажі по смугах · {value.strips.length}</summary><div className="pbd-section-content pbd-structured-stack">
-      <small className="pbd-snapshot-help">{value.strips.length ? "Натисніть назву екіпажу або додайте його до смуги." : "Додайте смугу й оберіть екіпаж."} У картці екіпажу позначте учасників, періоди участі та наявність вильотів.</small>
+    <details ref={crewsRef} className="pbd-section" open><summary>3.3. Позиції та екіпажі по смугах · {day.importedWord && value.modes.flight_operations !== "structured" ? "текст із Word" : value.strips.length}</summary><div className="pbd-section-content pbd-structured-stack">
+      <small className="pbd-snapshot-help">{day.importedWord && value.modes.flight_operations !== "structured"
+        ? "Текст із Word можна редагувати тут. Додавання смуги перемкне відповідні блоки на дані конструктора."
+        : value.strips.length ? "Натисніть назву екіпажу або додайте його до смуги." : "Додайте смугу й оберіть екіпаж."} У картці екіпажу позначте учасників, періоди участі та наявність вильотів.</small>
       {legacy("positions", "Положення підрозділів")}{legacy("flight_operations", "Виконання завдань екіпажами")}
       {value.strips.map((strip, stripIndex) => {
         const positions = positionsFor(strip.name);

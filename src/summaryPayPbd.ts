@@ -6,11 +6,11 @@ import { rosterNameKey } from "./rosterIdentity";
 import type { PayPbdFact, PayPbdFile } from "./summaryPayTypes";
 
 type Period = { start: string; end: string };
-type Member = { fullName: string; period: Period };
+type Member = { fullName: string; period: Period; lineIndex: number };
 type Zone = boolean | undefined;
 type Crew = { guard: boolean; zone: Zone; members: Member[] };
 
-const clean = (text: string) => text.replace(/[\u00ad\u200b\ufeff]/gu, "").replace(/\s+/gu, " ").trim();
+export const cleanPbdPayLine = (text: string) => text.replace(/[\u00ad\u200b\ufeff]/gu, "").replace(/\s+/gu, " ").trim();
 const iso = (value: string) => value.split(".").reverse().join("-");
 const time = /^([01]\d|2[0-3]):[0-5]\d$/u;
 const during = (stamp: string, period: Period) => stamp >= period.start && stamp <= period.end;
@@ -72,7 +72,7 @@ function zone(text: string): Zone {
 function section(input: ImportedPbdText) {
   if (!input.fileName || !/\.docx?$/iu.test(input.fileName) || !Array.isArray(input.paragraphs)
     || input.paragraphs.some((line) => typeof line !== "string")) throw new Error("Оберіть зведений ПБД у форматі DOC або DOCX.");
-  const lines = input.paragraphs.flatMap((p) => p.split(/\r\n?|\n/u)).map(clean).filter(Boolean);
+  const lines = input.paragraphs.flatMap((p) => p.split(/\r\n?|\n/u)).map(cleanPbdPayLine).filter(Boolean);
   // Legacy Word may break the header across paragraphs. Do not take a date
   // from a duty period or a signature if the header itself is undated.
   const title = /^ПІДСУМКОВЕ БОЙОВЕ ДОНЕСЕННЯ(?: |$)/iu;
@@ -103,72 +103,92 @@ function section(input: ImportedPbdText) {
 
 export function parsePayPbd(input: ImportedPbdText): PayPbdFile {
   const { date, lines } = section(input);
-  const { startDate, startTime, endTime } = pbdPeriodBounds(date);
-  const bounds = { start: startDate + "T" + startTime, end: date + "T" + endTime };
   const warnings = new Set<string>();
   const facts = new Map<string, PayPbdFact>();
-  const names = new Map<string, Period[]>();
   const fileName = input.fileName.split(/[\\/]/u).at(-1) ?? input.fileName;
   const fileDate = /^(\d\d)_(\d\d)_(\d\d)_/u.exec(fileName);
   if (fileDate && fileDate.slice(1).join(".") !== [date.slice(8), date.slice(5, 7), date.slice(2, 4)].join(".")) {
     warnings.add("Дата в назві файла відрізняється від заголовка. Використано дату ПБД.");
   }
 
-  // Each personal period covers at most two calendar dates. Retain an
+  // Only the payment importer combines people across records. Retain an
   // unresolved reason separately even when another entry confirms a rate.
-  function add(member: Member, label: string, status: PayPbdFact["status"], flights: string[] = []) {
-    const { fullName, period } = member;
-    const name = rosterNameKey(fullName);
-    const prior = names.get(name) ?? [];
-    if (prior.some((p) => p.start <= period.end && p.end >= period.start)) {
-      warnings.add(fullName + " — періоди участі в ПБД перетинаються. Перевірте записи за день.");
+  scanPbdParticipation(date, lines, (_, fact) => {
+    const key = JSON.stringify([rosterNameKey(fact.fullName), fact.date, fact.status === null]);
+    const previous = facts.get(key);
+    if (!previous || previous.status === "БР30" && fact.status === "БР") {
+      facts.set(key, { ...fact, reason: "ПБД за " + displayCrewDate(date) + ", п. 3.3. " + fact.reason + "." });
     }
-    prior.push(period);
-    names.set(name, prior);
-    for (const day of [startDate, date]) {
-      if (day < period.start.slice(0, 10) || day > period.end.slice(0, 10)) continue;
-      const flight = flights.find((stamp) => stamp.startsWith(day) && during(stamp, period));
-      const rate = flight ? "БР" : status;
-      const reason = flight ? "Підтверджений виліт о " + flight.slice(11) + " під час особистої участі" : label;
-      const key = JSON.stringify([name, day, rate === null]);
-      const previous = facts.get(key);
-      if (!previous || previous.status === "БР30" && rate === "БР") {
-        facts.set(key, { fullName, date: day, status: rate, reason: "ПБД за " + displayCrewDate(date) + ", п. 3.3. " + reason + "." });
-      }
-    }
-  }
+  }, { warnings });
+  if (!facts.size) warnings.add("Пункт 3.3 не містить розпізнаних фактичних періодів участі. Перевірте донесення вручну.");
+  return { kind: "pbd", date, fileName, facts: [...facts.values()], warnings: [...warnings] };
+}
 
-  function addDuty(member: Member, label: string, inBro: Zone, flights?: string[]) {
-    const context = inBro === undefined ? "потрібно уточнити БРО" : inBro ? "у БРО" : "поза БРО";
-    add(member, label + ", " + context, inBro === undefined ? null : inBro ? "БР" : "БР30", flights);
+// A personal interval in one report covers at most two calendar dates.
+// A flight can confirm only the calendar day and interval it actually falls in.
+export function pbdParticipationFacts(
+  fullName: string, period: Period, duty: string | null, inBro: Zone, flights: readonly string[] = [],
+): PayPbdFact[] {
+  const context = inBro === undefined ? "потрібно уточнити БРО" : inBro ? "у БРО" : "поза БРО";
+  const reason = duty === null ? "Присутність на позиції без підтвердженого особистого вильоту за день" : duty + ", " + context;
+  const status = duty === null ? "БР30" : inBro === undefined ? null : inBro ? "БР" : "БР30";
+  const dates = new Set([period.start.slice(0, 10), period.end.slice(0, 10)]);
+  return [...dates].map((date) => {
+    const flight = flights.find((stamp) => stamp.startsWith(date) && during(stamp, period));
+    return { fullName, date, status: flight ? "БР" : status,
+      reason: flight ? "Підтверджений виліт о " + flight.slice(11) + " під час особистої участі" : reason };
+  });
+}
+
+// Lines are normalized and empty lines removed. The caller maps the identity
+// index back to the source so repeated names never share evidence in preview.
+export function scanPbdParticipation(
+  date: string, lines: readonly string[], onFact: (lineIndex: number, fact: PayPbdFact) => void,
+  options: { warnings?: Set<string>; isSummaryCaption?: (line: string) => boolean },
+) {
+  const { warnings, isSummaryCaption } = options;
+  const { startDate, startTime, endTime } = pbdPeriodBounds(date);
+  const bounds = { start: startDate + "T" + startTime, end: date + "T" + endTime };
+  const names = new Map<string, Period[]>();
+  function add(member: Member, duty: string | null, inBro: Zone, flights?: string[]) {
+    const { fullName, period, lineIndex } = member;
+    if (warnings) {
+      const name = rosterNameKey(fullName);
+      const prior = names.get(name) ?? [];
+      if (prior.some((p) => p.start <= period.end && p.end >= period.start)) {
+        warnings.add(fullName + " — періоди участі в ПБД перетинаються. Перевірте записи за день.");
+      }
+      prior.push(period);
+      names.set(name, prior);
+    }
+    for (const fact of pbdParticipationFacts(fullName, period, duty, inBro, flights)) onFact(lineIndex, fact);
   }
 
   let crew: Crew | undefined;
   let crewZone: Zone;
   let kspZone: Zone;
   let duty = "";
-  let event: { label: string; zone: Zone; start: string; end: string; person?: string } | undefined;
+  let event: { label: string; zone: Zone; start: string; end: string; person?: { fullName: string; lineIndex: number } } | undefined;
   function finishCrew(result?: string) {
     if (!crew) return;
     const flights = result ? readFlights(result, bounds) : undefined;
-    if (!crew.members.length) warnings.add("Для екіпажу у п. 3.3 немає розпізнаних поіменних періодів.");
-    if (!flights && (!crew.guard || result)) warnings.add("У п. 3.3 відсутнє підтвердження вильотів або перелік неповний. Перевірте час і кількість.");
+    if (!crew.members.length) warnings?.add("Для екіпажу у п. 3.3 немає розпізнаних поіменних періодів.");
+    if (!flights && (!crew.guard || result)) warnings?.add("У п. 3.3 відсутнє підтвердження вильотів або перелік неповний. Перевірте час і кількість.");
     for (const member of crew.members) {
-      if (crew.guard) addDuty(member, "Охорона майна", crew.zone, flights);
-      else add(member, "Присутність на позиції без підтвердженого особистого вильоту за день", "БР30", flights);
+      add(member, crew.guard ? "Охорона майна" : null, crew.zone, flights);
     }
     crew = undefined;
   }
 
   for (const [index, line] of lines.entries()) {
-    const review = () => warnings.add("Пункт 3.3, рядок " + (index + 1) + " — перевірте ПІБ, підставу та період участі.");
+    const review = () => warnings?.add("Пункт 3.3, рядок " + (index + 1) + " — перевірте ПІБ, підставу та період участі.");
     if (crew) {
       const member = /^(.{1,350}?)\s+[-–—]\s+((?:із|з|період) .+)$/iu.exec(line);
       if (member) {
         const fullName = nameFrom(member[1]);
         const period = readPeriod(member[2], bounds);
         if (!fullName || !period || period.tail) review();
-        else crew.members.push({ fullName, period });
+        else crew.members.push({ fullName, period, lineIndex: index });
         continue;
       }
       if (/^[ВУ] період з /iu.test(line) && /вил[ьі]/iu.test(line)) {
@@ -196,14 +216,18 @@ export function parsePayPbd(input: ImportedPbdText): PayPbdFile {
       continue;
     }
     crewZone = undefined;
-    if (/^На КСП .+ залучені:$/iu.test(line)) {
+    // The preview also accepts older Summary headings. Keep the existing
+    // import grammar unchanged for saved and newly imported pay documents.
+    const caption = /^(?:На КСП |(?:Позмінн[еуа] )?(?:управління боєм|охорон[ау]))/iu.test(line) && isSummaryCaption?.(line);
+    if (/^На КСП .+ залучені:$/iu.test(line) || caption && /^На КСП /iu.test(line)) {
       kspZone = zone(line);
       event = undefined;
       duty = "";
       continue;
     }
-    if (/^(?:(?:Позмінне )?управління боєм здійснюють|Позмінна охорона та оборона КСП у складі)[:.]$/iu.test(line)) {
-      duty = /охорона/iu.test(line) ? "Охорона КСП" : "Управління боєм";
+    if (/^(?:(?:Позмінне )?управління боєм здійснюють|Позмінна охорона та оборона КСП у складі)[:.]$/iu.test(line) || caption) {
+      if (caption && /охорон[ау] та оборон[ау] КСП (?![ув] складі)/iu.test(line)) kspZone = zone(line);
+      duty = /охорон[ау]/iu.test(line) ? "Охорона КСП" : "Управління боєм";
       event = undefined;
       continue;
     }
@@ -214,7 +238,7 @@ export function parsePayPbd(input: ImportedPbdText): PayPbdFile {
       if (!fullName) { review(); continue; }
       for (const part of shift[2].replace(/;$/u, "").split(/;\s*/u)) {
         const period = readPeriod(part, bounds);
-        if (period && !period.tail) addDuty({ fullName, period }, duty, place ? zone(place) : kspZone);
+        if (period && !period.tail) add({ fullName, period, lineIndex: index }, duty, place ? zone(place) : kspZone);
         else review();
       }
       continue;
@@ -232,15 +256,16 @@ export function parsePayPbd(input: ImportedPbdText): PayPbdFile {
       continue;
     }
     if (event && line.endsWith(":")) {
-      event.person = nameFrom(line.slice(0, -1));
-      if (!event.person) { event = undefined; review(); }
+      const fullName = nameFrom(line.slice(0, -1));
+      if (fullName) event.person = { fullName, lineIndex: index };
+      else { event = undefined; review(); }
       continue;
     }
     if (event?.person && /^[-–—]?[ву] період /iu.test(line)) {
       const period = readPeriod(line.replace(/^[-–—]?[ву] період /iu, ""), event);
       const activity = event.label === "Рекогностування" ? "рекогностування" : "дооблаштування позиції";
       if (period && [`здійснював ${activity}`, "здійснював охорону та оборону, прикриття військовослужбовців, залучених до даного завдання"].includes(period.tail.toLocaleLowerCase("uk"))) {
-        addDuty({ fullName: event.person, period }, event.label, event.zone);
+        add({ ...event.person, period }, event.label, event.zone);
       } else review();
       continue;
     }
@@ -251,6 +276,4 @@ export function parsePayPbd(input: ImportedPbdText): PayPbdFile {
     if (/(?:вильот|виліт|період|заступи[вл]|складі:|(?:із|з) \d\d:\d\d)/iu.test(line)) review();
   }
   finishCrew();
-  if (!facts.size) warnings.add("Пункт 3.3 не містить розпізнаних фактичних періодів участі. Перевірте донесення вручну.");
-  return { kind: "pbd", date, fileName, facts: [...facts.values()], warnings: [...warnings] };
 }

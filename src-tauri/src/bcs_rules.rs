@@ -182,6 +182,11 @@ pub(crate) fn battalion_order_for_name(name: &str) -> Option<usize> {
     battalion_unit(by_alias).map(|v| v.0)
 }
 
+// Q:AI already hold hidden editor metadata, formulas and the rank lookup.
+// AJ is the next visible column after A:P without shifting those addresses.
+pub(crate) const CREW_READINESS_COLUMN: usize = 35;
+pub(crate) const CREW_READINESS: [&str; 2] = ["БГ", "Не БГ"];
+
 /// Only column Z of a body row denotes a parent heading. Q1 is reserved for
 /// the separate title setting in ordinary files as well as battalion files.
 pub(crate) const BATTALION_HEADING_MARKER: &str = "__BCS_BATTALION_HEADING_V1";

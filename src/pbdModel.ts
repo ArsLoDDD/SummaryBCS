@@ -1,3 +1,4 @@
+import { recoverPbdImportNotes } from "./pbdImportNotes";
 import { journalDate } from "./documentDate";
 import { restoreReportFragments, type ReportFragment } from "./reportFragments";
 import { pbdSignerDefaults } from "./documentSigner";
@@ -16,7 +17,7 @@ export interface PbdSection { id: string; title: string; fields: PbdField[] }
 export interface PbdParticipant { id: string; fullName: string; rank: string; position: string; callsign: string; unitName: string; category?: PaymentCategory }
 export interface PbdEvent { fragments?: ReportFragment[]; id: string; date: string; time: string; text: string; included: boolean; participants: PbdParticipant[] }
 export interface PbdShelling { id: string; time: string; shellingType: string; target: string; direction: string; response: string }
-export interface PbdDay { date: string; values: Record<string, string>; events: PbdEvent[]; shellings: PbdShelling[]; structured?: PbdStructured; facts?: PbdSectionFacts; kspPositionId?: string; pendingCountDefaults?: boolean }
+export interface PbdDay { date: string; values: Record<string, string>; events: PbdEvent[]; shellings: PbdShelling[]; structured?: PbdStructured; facts?: PbdSectionFacts; kspPositionId?: string; importedWord?: boolean; importNotes?: string; pendingCountDefaults?: boolean }
 export interface PbdWorkspaceState { version: 1; selectedDate: string; days: Record<string, PbdDay>; zeroNewCounts?: boolean }
 export interface PbdBlockLine { text: string; kind: "paragraph" | "item" | "continuation"; bold?: boolean; runs?: { text: string; bold?: boolean }[] }
 export interface PbdDocument {
@@ -215,6 +216,7 @@ export function restorePbdWorkspace(value: unknown): PbdWorkspaceState {
   for (const [date, stored] of Object.entries(storedDays)) {
     const day = record(stored); const storedValues = record(day?.values);
     if (!validCrewDate(date) || !day || day.date !== date || !storedValues
+      || day.importedWord !== undefined && typeof day.importedWord !== "boolean"
       || day.pendingCountDefaults !== undefined && typeof day.pendingCountDefaults !== "boolean"
       || !Array.isArray(day.events) || day.events.length > maxEvents
       || !Array.isArray(day.shellings) || day.shellings.length > maxEvents) return invalid();
@@ -242,6 +244,9 @@ export function restorePbdWorkspace(value: unknown): PbdWorkspaceState {
       return { id: text(row.id), time: text(row.time), shellingType: text(row.shellingType), target: text(row.target), direction: text(row.direction), response: text(row.response) };
     }));
     days[date] = { date, values, events, shellings, ...(day.structured === undefined ? {} : { structured: restorePbdStructured(day.structured, text, invalid) }), ...(day.facts === undefined ? {} : { facts: restorePbdSectionFacts(day.facts, text, invalid) }), ...(day.kspPositionId === undefined ? {} : { kspPositionId: text(day.kspPositionId) }) };
+    if (day.importedWord !== undefined) days[date].importedWord = day.importedWord;
+    if (day.importNotes !== undefined) days[date].importNotes = text(day.importNotes);
+    if (day.importedWord && day.importNotes === undefined) recoverPbdImportNotes(days[date]);
     if (day.pendingCountDefaults !== undefined) days[date].pendingCountDefaults = day.pendingCountDefaults;
   }
   if (!days[raw.selectedDate]) return invalid();
@@ -287,6 +292,8 @@ export function buildPbdDocument(storedDay: PbdDay): PbdDocument {
     if (key !== "shelling_rows") values[key] = day.values[key]?.trim() || (fieldByKey.get(key)?.numeric ? "—" : "не заповнено");
   }
   values.report_date = pbdDisplayDate(day.date);
+  const workstation = day.values.arm_number?.trim().replace(/^№\s*/u, "");
+  values.arm_number = workstation || "____________________________";
   const period = pbdPeriod(day.date);
   values.period_start_date = pbdDisplayDate(period.startDate);
   values.period_end_date = pbdDisplayDate(period.endDate);
@@ -346,10 +353,19 @@ export function pbdFileName(day: PbdDay): string {
   return "Підсумкове бойове донесення_" + unit + "_" + pbdDisplayDate(day.date) + ".docx";
 }
 /** Plain text of the same template for copy/browser fallback, not a fake Word preview. */
-export function pbdDocumentText(day: PbdDay): string {
+const imprintIndex = template.paragraphs.findIndex((p) => p.trim() === "Надруковано один примірник.");
+export function pbdDocumentPages(day: PbdDay): [string, string] {
   const document = buildPbdDocument(day);
-  const values = { ...document.values, shelling_rows: document.shellingRows.map((row, index) => [String(index + 1), row.time, row.shellingType, row.target, row.direction, row.response].join("\t")).join("\n") };
-  return template.paragraphs.map((paragraph) => paragraph.replace(/\{\{([a-z_]+)\}\}/gu, (_, key: string) => values[key as keyof typeof values] ?? "")).join("\n");
+  const values: Record<string, string> = { ...document.values, shelling_rows: document.shellingRows.map((row, index) => [String(index + 1), row.time, row.shellingType, row.target, row.direction, row.response].join("\t")).join("\n") };
+  // Split the fixed template, never the user's text, which may quote the imprint.
+  const lines = template.paragraphs.map((paragraph) => {
+    if (paragraph === "АРМ № {{arm_number}}" && /^_+$/u.test(values.arm_number)) return "АРМ №" + values.arm_number;
+    return paragraph.replace(/\{\{([a-z_]+)\}\}/gu, (_, key: string) => values[key] ?? "");
+  });
+  return [lines.slice(0, imprintIndex).join("\n"), lines.slice(imprintIndex).join("\n")];
+}
+export function pbdDocumentText(day: PbdDay): string {
+  return pbdDocumentPages(day).join("\n");
 }
 
 /** Every real placeholder must be owned by a form field or a derived document value. */

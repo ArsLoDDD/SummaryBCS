@@ -60,6 +60,28 @@ const payroll = (workspace: RestoredWorkspace, date: string) => snapshotBcsPayme
 ).people.map((p) => [p.fullName, p.location]);
 
 describe("Зведений БЧС у редакторі", () => {
+  it("brings readiness into the battalion for new and matched crews without reverting it on older, blank or history-only imports", () => {
+    function crewFile(reportDate: string, readiness?: "БГ" | "Не БГ") {
+      const { people } = group("crew-1", [[names[0], "ПУ"]]);
+      const crew = { ...createBlock("crew"), id: "crew-1", slots: 1, name: "Макет А", readiness };
+      return readWorkbook({ version: 1, reportDate, structureType: "company", unitName: "Макет", authorizedStrength: 10,
+        blocks: [crew], peopleBySlot: people });
+    }
+    const ready = (value: RestoredWorkspace) => value.data.blocks.find((b) => b.kind === "crew")?.readiness;
+    const first = reopen(planWorkbookImport(initial(), crewFile(day, "БГ"), company));
+    expect(ready(first)).toBe("БГ");
+    const update = planWorkbookImport(first, crewFile(next, "Не БГ"), { ...company, enableUnits: true });
+    expect(update.warnings.join(" ")).toContain("Зміна готовності");
+    const second = reopen(update);
+    expect(ready(second)).toBe("Не БГ");
+    expect(ready(first)).toBe("БГ");
+    expect(ready(reopen(planWorkbookImport(second, crewFile(next), company)))).toBe("Не БГ");
+    expect(ready(reopen(planWorkbookImport(second, crewFile(next, "БГ"), { ...company, historyOnly: true })))).toBe("Не БГ");
+    expect(() => planWorkbookImport(first, crewFile(prior, "Не БГ"), company)).toThrow(/новіші статуси/);
+    const later = { ...first, draft: { ...first.draft, reportDate: next } };
+    expect(ready(reopen(planWorkbookImport(later, crewFile(day, "Не БГ"), company)))).toBe("БГ");
+  });
+
   it("requires a valid mapping for all groups and rejects duplicates and damaged dates before import", () => {
     const file = summary();
     expect(summaryGroups(file)).toEqual(file.summaryUnits);

@@ -65,7 +65,10 @@
 .sp-grid .sp-person { position: sticky; left: 0; z-index: 2; width: 244px; min-width: 244px; max-width: 244px; text-align: left; border-right-color: #c2cede; }
 .sp-grid thead .sp-person { z-index: 6; padding-left: 12px; }
 .sp-grid .sp-total { position: sticky; right: 0; min-width: 38px; width: 38px; max-width: 38px; background: #f2f6fc; font-weight: 700; z-index: 2; }
-.sp-grid .sp-total.sp-high { right: 38px; color: #08634e; border-left: 1px solid #c0d0e1; background: #edf8f4; }
+.sp-grid .sp-total.sp-standard { right: 38px; }
+.sp-grid .sp-person .sp-sanction { color: #a33120; font-weight: bold; }
+.sp-grid .sp-excluded td.sp-sanction-day { background-color: #f4f4f5; color: #6b7280; text-decoration: line-through; }
+.sp-grid .sp-total.sp-high { right: 76px; color: #08634e; border-left: 1px solid #c0d0e1; background: #edf8f4; }
 .sp-grid thead .sp-total { z-index: 6; }
 .sp-grid .sp-group th { background: #e7effc; color: #254879; text-align: left; }
 .sp-group span { display: inline-flex; align-items: center; gap: 7px; position: sticky; left: 0; max-width: min(80vw, 600px); padding: 7px 12px; }
@@ -132,3 +135,37 @@
 
 .sp-grid .sp-section th { background: #f2f6fb; color: #405475; text-align: left; }
 .sp-section span { display: inline-block; position: sticky; left: 0; max-width: min(80vw, 600px); overflow-wrap: anywhere; padding: 5px 12px 5px 33px; }
+
+.sp-dialog.sp-report { width: min(790px, 100%); }
+.sp-report fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; min-width: 0; padding: 0; margin: 0; border: 0; }
+.sp-report summary { color: #254f93; font-weight: 600; }
+.sp-report p, .sp-report-checks { font-size: 13px; }
+.sp-report-target, .sp-report-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+.sp-report-target { background: #f0f5fc; border-radius: 8px; padding: 12px; align-items: center; font-size: 13px; }
+.sp-report-target .custom-select-trigger { background: white; }
+.sp-report-fields { border-top: 1px solid #d9e2ed; padding-top: 13px; }
+.sp-report-fields > :is(:nth-child(3), :nth-child(4)) { grid-column: 1 / -1; }
+.sp-report-modes { display: flex; flex-wrap: wrap; gap: 8px; }
+.sp-report-text > div { display: grid; gap: 10px; margin-top: 10px; padding: 12px; font-size: 13px; border: 1px solid #d9e2ed; border-radius: 8px; }
+.sp-report-text textarea { resize: vertical; height: auto; min-height: 62px; line-height: 1.45; }
+.sp-report-assignment > div { display: flex; flex-wrap: wrap; gap: 9px 16px; margin-top: 10px; }
+.sp-report-assignment p { margin-top: 8px; }
+.sp-report-sections { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.sp-report-sections label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 5px 8px;
+  cursor: pointer; border: 1px solid #ccd7e4; padding: 10px; border-radius: 7px; }
+.sp-report-sections label:has(:checked) { color: #234e91; background: #f4f8ff; border-color: #8faedc; }
+.sp-report-sections input { margin: 0; }
+.sp-report-sections small { grid-column: 1 / -1; color: #485e7c; }
+.sp-report-people { max-height: 230px; overflow: auto; margin-top: 8px; font-size: 13px; }
+.sp-report-people > div { display: grid; grid-template-columns: 40% 1fr; border-top: 1px solid #e3e9f1; gap: 12px; padding: 7px 0; }
+.sp-report-people button { text-align: left; color: #224d91; background: none; padding: 0; border: none; font: inherit; align-self: start; }
+.sp-report-people button:hover { text-decoration: underline; }
+.sp-report-people span span { display: block; font-variant-numeric: tabular-nums; }
+.sp-report-checks { display: grid; gap: 10px; padding: 10px; border-radius: 7px; background: #fff6e8; }
+.sp-report-checks summary { color: inherit; }
+.sp-report .sp-check { cursor: pointer; }
+@media (max-width: 650px) {
+  .sp-report-fields, .sp-report-target, .sp-report-people > div { grid-template-columns: minmax(0, 1fr); }
+  .sp-report-sections { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sp-report .bcs-data-modal-actions { flex-wrap: wrap; }
+}

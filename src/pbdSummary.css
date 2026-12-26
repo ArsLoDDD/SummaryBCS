@@ -113,9 +113,7 @@
 .ps-originals { border-top: 1px solid var(--ps-line); padding-top: 12px; }
 .ps-section summary { color: var(--ps-blue); cursor: pointer; font-weight: 600; font-size: 13px; }
 .ps-originals > div { margin-top: 14px; }
-.ps-section pre, .ps-paper > pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; margin: 6px 0; }
-.ps-section pre { font-size: 13px; }
-.ps-paper > pre { margin: 14px; background: white; padding: 24px; font-family: "Times New Roman", serif; }
+.ps-section pre { font: inherit; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; margin: 6px 0; }
 .ps-preview-actions output { text-align: center; min-width: 40px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .ps-paper { min-height: 0; flex: 1; overflow: auto; background: #e9edf3; overscroll-behavior: contain; }
 .ps-word { width: max-content; min-width: 100%; }

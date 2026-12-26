@@ -1,4 +1,5 @@
 import { validCrewDate } from "./crewRegister";
+import { recoverSummaryImportNotes } from "./pbdImportNotes";
 import template from "./pbdTemplate.json";
 
 export interface ImportedPbdText {
@@ -13,6 +14,10 @@ export interface PbdSummarySource {
   unit: string;
   date: string;
   sections: Record<string, string>;
+  kspName?: string;
+  signerName?: string;
+  signerRank?: string;
+  author?: string;
   warnings: string[];
 }
 
@@ -62,7 +67,7 @@ export function pbdHeadingNumber(line: string) {
   return heading(line)?.id;
 }
 
-function metadata(header: string, fileName: string, paragraphs: string[], warnings: string[]) {
+function metadata(header: string, fileName: string, paragraphs: string[], warnings: string[], forEditor: boolean) {
   const normalized = compact(header);
   const start = /ПІДСУМКОВЕ БОЙОВЕ ДОНЕСЕННЯ /iu.exec(normalized);
   const title = start && normalized.slice(start.index).split(/ Карта \d+:/iu, 1)[0].match(/ КОМАНДИРА (.+)/iu)?.[1];
@@ -94,8 +99,13 @@ function metadata(header: string, fileName: string, paragraphs: string[], warnin
   const label = composition >= 0 ? compact(paragraphs.slice(composition + 1).find((p) => p.trim()) ?? "")
     .match(/^([^:]{1,100}):/u)?.[1]?.trim() : "";
   const code = /^(?:ПІДР-ТЕСТ-\d+|\d+\s*РУБАК)(?=\s|$)/iu.exec(longName)?.[0];
-  if (label && matchesTitle(label)) shortName = label;
-  else if (code) shortName = code;
+  // The summary groups by company code. The editor needs the original short
+  // name when a second caption confirms the boundary with its parent unit.
+  const confirmed = forEditor && shortName && paragraphs.some((line) => compact(line).startsWith("Втрати ОВТ " + shortName + " за період "));
+  if (!confirmed) {
+    if (label && matchesTitle(label)) shortName = label;
+    else if (code) shortName = code;
+  }
   // An anonymized filename contains a sequence number, not the unit name.
   const fromName = /^ТЕСТ_\d+$/iu.test(nameInFile?.[1] ?? "") ? "" : compact(nameInFile?.[1] ?? "");
   const unit = shortName || (matchesTitle(fromName) ? longName.slice(0, fromName.length) : longName);
@@ -150,6 +160,39 @@ function content(lines: string[]) {
 }
 
 export function parsePbdSource(input: ImportedPbdText): PbdSummarySource {
+  return parseCompanyPbd(input, "summary").source;
+}
+
+export function pbdSignatureRow(row: string) {
+  const cells = row.split(/\t+/u);
+  const plain = /^(.+?) (\p{Lu}[\p{L}’ʼ'.-]*(?: \p{Lu}[\p{L}’ʼ'.-]*)? \p{Lu}[\p{Lu}’ʼ'.\d-]+)$/u.exec(compact(row));
+  const rank = cells.length === 2 ? cells[0] : plain?.[1];
+  const name = compact(cells.length === 2 ? cells[1] : plain?.[2] ?? "");
+  return { rank, name };
+}
+
+// Keep only the labels needed for the source overview. The raw header and
+// footer, including the workstation and file number, stay out of the draft.
+function overviewLabels(header: string, footer: string[], source: PbdSummarySource) {
+  const ksp = /КСП\s*[«“"]([^»”"]+)[»”"]/iu.exec(header)?.[1].trim();
+  const usable = (value: string | undefined): value is string =>
+    !!value && value.length <= 1000 && !/не заповнено|не вказано/iu.test(value);
+  if (usable(ksp)) source.kspName = ksp;
+  const lines = footer.map((line) => line.trim()).filter(Boolean);
+  const split = lines.findIndex((line) => /^(?:Надруковано один примірник|Прим\.|Виконав і надрукував|АРМ №)/iu.test(line));
+  const signature = lines.slice(0, split < 0 ? lines.length : split);
+  if (signature.at(-1) === "\\") signature.pop();
+  if (/^\d{2,4}[.-]\d{2}[.-]\d{2,4}/u.test(signature.at(-1) ?? "")) signature.pop();
+  const { name, rank } = pbdSignatureRow(signature.at(-1) ?? "");
+  if (usable(name) && usable(rank)) {
+    source.signerName = name;
+    source.signerRank = compact(rank);
+  }
+  const author = lines.find((line) => /^Виконав і надрукував/iu.test(line))?.replace(/^Виконав і надрукував[:\s]+/iu, "");
+  if (usable(author) && folded(author) !== folded(name)) source.author = compact(author);
+}
+
+export function parseCompanyPbd(input: ImportedPbdText, mode: "editor" | "summary") {
   const { fileName, fingerprint, paragraphs } = input;
   if (!fileName?.trim() || !/\.docx?$/iu.test(fileName) || !fingerprint?.trim()
     || !Array.isArray(paragraphs) || !paragraphs.length || paragraphs.some((p) => typeof p !== "string")) {
@@ -165,7 +208,9 @@ export function parsePbdSource(input: ImportedPbdText): PbdSummarySource {
   let ninthListItem = false;
   const end = bodyEnd(paragraphs);
   const signature = compact(paragraphs[end] ?? "");
-  const summaryError = "Зведений ПБД не можна додавати як ротний. Оберіть вихідні ПБД підрозділів.";
+  const summaryError = mode === "editor"
+    ? "Зведений ПБД має іншу структуру. Для редагування в цій вкладці перетягніть ротний ПБД. Зведення формується в Summary."
+    : "Зведений ПБД не можна додавати як ротний. Оберіть вихідні ПБД підрозділів.";
   for (const paragraph of paragraphs.slice(0, end)) {
     const lines = paragraph.split(/\r\n?|\n/u);
     for (let i = 0; i < lines.length; i++) {
@@ -209,12 +254,15 @@ export function parsePbdSource(input: ImportedPbdText): PbdSummarySource {
       && paragraphs.some((p) => /^Начальник штабу /iu.test(compact(p))))) {
     throw new Error(summaryError);
   }
-  const { unit, date } = metadata(address, fileName, paragraphs, warnings);
+  const { unit, date } = metadata(address, fileName, paragraphs, warnings, mode === "editor");
   const sections: Record<string, string> = {};
+  const problemParts: string[] = [];
   for (const [key, lines] of groups) {
     const body = content(lines);
+    if (key === "8") problemParts.push(body);
     if (subProblems.has(key)) {
       if (body && !/^не заповнено\.?$/iu.test(body.trim())) {
+        problemParts.push(key + ". " + body);
         const caption = template.paragraphs.find((p) => p.startsWith(key + "."));
         sections["8"] = [sections["8"], caption, body].filter(Boolean).join("\n");
       }
@@ -223,5 +271,14 @@ export function parsePbdSource(input: ImportedPbdText): PbdSummarySource {
   if (!Object.keys(sections).length) throw new Error("Не знайдено розділів ротного ПБД.");
   const missing = [...headings.keys()].filter((id) => !subProblems.has(id) && !(id in sections));
   if (missing.length) warnings.push(`Не розпізнано розділи: ${missing.join(", ")}. Перевірте текст перед експортом.`);
-  return { fileName, fingerprint, unit, date, sections, warnings };
+  const source: PbdSummarySource = { fileName, fingerprint, unit, date, sections, warnings };
+  // New exports keep the imprint in a single bottom-anchored paragraph.
+  // Split only that paragraph, leaving multiline signatory roles intact.
+  const footer = paragraphs.slice(end).flatMap((p) =>
+    /^Надруковано один примірник/iu.test(compact(p)) ? p.split(/\r\n?|\n/u) : [p]);
+  if (mode === "summary") {
+    recoverSummaryImportNotes(source);
+    overviewLabels(address, footer, source);
+  }
+  return { source, header, footer, problemParts };
 }

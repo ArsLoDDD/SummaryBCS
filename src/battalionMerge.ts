@@ -2,7 +2,7 @@ import { battalionNames } from "./battalion";
 import type { BcsEditorData } from "./bcsEditorData";
 import { rosterConflict, rosterIndex, rosterNameKey } from "./rosterIdentity";
 import {
-  BLOCK_TYPES, CREW_STATUSES, UAV_TYPES, emptyPerson, isBattalionUnit, isSingletonBlockKind,
+  BLOCK_TYPES, CREW_STATUSES, UAV_TYPES, emptyPerson, isBattalionUnit, isCrewReadiness, isSingletonBlockKind,
   personHasAnyData, personKey, sortBlocksByBcsOrder, totalSlots, type PersonInput, type StructureBlock,
 } from "./structure";
 
@@ -141,6 +141,7 @@ function updateCard(blockId: string, person: PersonInput, local?: PersonInput) {
 /** Pure preview. Re-run with approved row keys to allow specific transfers between parents. */
 export function planBattalionMerge(
   current: BcsEditorData, incoming: BcsEditorData, targetUnit?: string, approvedTransfers?: ReadonlySet<string>,
+  enableUnits = false,
 ): BattalionMergePlan {
   if (targetUnit !== undefined && !isBattalionUnit(targetUnit)) throw new Error("Оберіть основний підрозділ.");
   const local = checkedRoster(current, false);
@@ -184,6 +185,7 @@ export function planBattalionMerge(
   const peopleBySlot = { ...current.peopleBySlot };
   const additions: StructureBlock[] = [];
   const warnings = new Set<string>();
+  const readinessChanges = new Map<string, NonNullable<StructureBlock["readiness"]>>();
   const departed = new Set<string>();
   let serial = 0;
   // Release departures first so two full blocks can exchange people safely.
@@ -198,7 +200,11 @@ export function planBattalionMerge(
     }
     const target = matches.get(source)!;
     row.to = label(target);
-    if (target.battalionDisabled) {
+    if (target.kind === "crew" && isCrewReadiness(source.readiness) && target.readiness !== source.readiness) {
+      readinessChanges.set(target.id, source.readiness);
+      if (target.readiness) warnings.add(`«${row.to}». Зміна готовності з «${target.readiness}» на «${source.readiness}».`);
+    }
+    if (target.battalionDisabled && !enableUnits) {
       warnings.add("«" + battalionNames.get(unit) + "» вимкнено. Картки збережуться, але до БЧС не потраплять.");
     }
     if (oldKey && previous !== target) {
@@ -233,12 +239,14 @@ export function planBattalionMerge(
   }
 
   let data = current;
-  if (entries.some(({ row }) => row.kind !== "unchanged")) {
+  if (readinessChanges.size || entries.some(({ row }) => row.kind !== "unchanged")) {
     const all = additions.length ? sortBlocksByBcsOrder([...current.blocks, ...additions]) : current.blocks;
     const blocks = all.map((block) => {
       let slots = Math.max(block.slots, nextVacancy.get(block.id) ?? 0);
       // Trim only vacated tail slots. Retain local vacancies, ordering and keys.
       while (slots > 1 && departed.has(personKey(block.id, slots - 1)) && !peopleBySlot[personKey(block.id, slots - 1)]) slots--;
+      const readiness = readinessChanges.get(block.id);
+      if (readiness) return { ...block, slots, readiness };
       return slots === block.slots ? block : { ...block, slots };
     });
     if (blocks.length > 2_000 || totalSlots(blocks) > 20_000) {

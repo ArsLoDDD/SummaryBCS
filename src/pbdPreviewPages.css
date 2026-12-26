@@ -1,0 +1,25 @@
+.pbd-text-page {
+  margin: 14px;
+  padding: 24px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #fff;
+  color: #172033;
+  font-family: "Times New Roman", serif;
+  line-height: 1.5;
+  box-shadow: 0 1px 5px #11182718;
+}
+
+.pbd-text-imprint {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  break-before: page;
+  break-inside: avoid;
+  aspect-ratio: 210 / 297;
+  min-height: min-content;
+  width: calc(100% - 28px);
+  /* 20 mm lower margin scaled to the width of this A4 sheet. */
+  padding-bottom: calc((100% - 28px) * 20 / 210);
+  line-height: 1.25;
+}

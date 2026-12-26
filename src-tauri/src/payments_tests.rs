@@ -42,6 +42,10 @@ fn fixture() -> PaymentReport {
     PaymentReport {
         month: "2026-11".into(),
         kind: PaymentReportKind::Duty,
+        sections: Vec::new(),
+        approvals: Vec::new(),
+        petition: String::new(),
+        ten_basis: String::new(),
         unit_short_name: "1 РУБпАК".into(),
         military_unit: "А0000".into(),
         signer_position: "Командир роти".into(),
@@ -90,6 +94,364 @@ fn cell(sheet: &str, reference: &str) -> String {
         .map(|offset| start + offset + 4)
         .unwrap_or_else(|| start + sheet[start..].find("/>").unwrap() + 2);
     sheet[start..end].to_string()
+}
+
+fn summary_fixture() -> PaymentReport {
+    let mut report = fixture();
+    report.kind = PaymentReportKind::Summary;
+    report.petition = "Прошу врахувати подані відомості.".into();
+    report.approvals = (1..=5)
+        .map(|i| PaymentApproval {
+            text: format!("Текст {i}"),
+            position: format!("Посада {i}"),
+            rank: format!("Звання {i}"),
+            full_name: format!("Назва{i} Ім’я"),
+        })
+        .collect();
+    let days = &mut report.people[0].days;
+    days.insert("2026-11-04".into(), "30".into());
+    days.insert("2026-11-08".into(), "30".into());
+    let sanction = &mut report.people[1];
+    sanction.discipline = "Догана & № 7 від 19.11.2026".into();
+    sanction.days = [11, 12, 13, 16]
+        .into_iter()
+        .map(|d| (format!("2026-11-{d}"), "ПУСТО".into()))
+        .collect();
+    report
+}
+
+#[test]
+fn summary_uses_effective_periods_and_independent_dated_sanctions() {
+    let original = summary_fixture();
+    let json = serde_json::to_value(&original).unwrap();
+    assert_eq!(json["kind"], "summary");
+    let report: PaymentReport = serde_json::from_value(json).unwrap();
+    let bytes = render_report(report).unwrap();
+    let sheet = sheet(&bytes);
+    for (reference, text) in [
+        ("D1", "А0000"),
+        ("A5", "I. Доповідаю"),
+        ("A5", &original.parameters.unit_full_name_genitive),
+        ("A5", "Умовний район 1, Умовний район 2"),
+        ("C8", "ОСОБА_main"),
+        ("D8", "0012345678"),
+        ("D8", "t=\"inlineStr\""),
+        ("E8", "01.11.2026"),
+        ("F8", "02.11.2026"),
+        ("C9", "ОСОБА_temporary"),
+        ("A10", "ІІ. Доповідаю"),
+        ("A10", "листопада 2026 року"),
+        ("A13", ">1<"),
+        ("E13", "03.11.2026\n08.11.2026"),
+        ("F13", "05.11.2026\n08.11.2026"),
+        ("A14", "10 000 грн"),
+        ("E17", "06.11.2026"),
+        ("C18", "ОСОБА_attached"),
+        ("A19", "Підстава:\n1. Бойове розпорядження"),
+        ("A19", "2. Друга підстава\n3. Третя підстава"),
+        ("A19", &original.petition),
+        ("A20", "Разом з тим повідомляю"),
+        (
+            "E22",
+            "з 11.11.2026\nпо 13.11.2026\nз 16.11.2026\nпо 16.11.2026",
+        ),
+        ("F22", "Догана &amp; № 7 від 19.11.2026"),
+        ("A24", "IІІ. Доповідаю"),
+        ("C27", "ОСОБА_attached"),
+        ("D27", "0012345678"),
+        ("E27", "01.11.2026"),
+        ("F27", "01.11.2026"),
+        ("A28", "Текст після III один"),
+        ("A29", "Текст після III два"),
+        ("A30", "Текст після III три"),
+        ("A32", "Командир роти"),
+        ("A33", "капітан"),
+        ("E33", "Іван ТЕСТЕНКО"),
+        ("A35", "ПОГОДЖЕНО:"),
+        ("A36", "Текст 1"),
+        ("A38", "Посада 1"),
+        ("A39", "Звання 1"),
+        ("E39", "Ім’я НАЗВА1"),
+        ("E47", "Ім’я НАЗВА2"),
+        ("E54", "Ім’я НАЗВА3"),
+        ("E61", "Ім’я НАЗВА4"),
+        ("E69", "Ім’я НАЗВА5"),
+    ] {
+        assert!(
+            cell(&sheet, reference).contains(text),
+            "{reference} missing {text}"
+        );
+    }
+    assert_eq!(sheet.matches("ОСОБА_discipline").count(), 1);
+    assert_eq!(sheet.matches("ПОГОДЖЕНО:").count(), 1);
+    for range in [
+        "A1:F73", "A6:A7", "E11:F11", "A24:F24", "E33:F33", "E69:F69",
+    ] {
+        assert!(sheet.contains(&format!("ref=\"{range}\"")), "{range}");
+    }
+    assert!(xml(&bytes, "xl/workbook.xml").contains("$A$1:$F$73"));
+    assert_eq!(
+        part(&bytes, "xl/styles.xml"),
+        part(DUTY_REPORT_TEMPLATE, "xl/styles.xml")
+    );
+    assert!(!sheet.contains("<rowBreaks"));
+    assert!(!sheet.contains(" t=\"s\""));
+    assert!(!sheet.contains("ОСОБА_excluded"));
+    assert!(!sheet.contains("ОСОБА_operational"));
+    assert!(!xml(&bytes, "xl/sharedStrings.xml").contains("<si>"));
+    assert!(!xml(&bytes, "docProps/core.xml").contains("creator"));
+}
+
+#[test]
+fn summary_main_form_inserts_37_and_53_lines_without_shifting_the_wrong_block() {
+    let mut input = summary_fixture();
+    input.sections = vec!["100".into(), "30".into(), "sanctions".into()];
+    let mut rows: Vec<_> = (0..53)
+        .map(|i| {
+            let mut entry = person(&format!("test{i}"), PaymentPersonCategory::Regular);
+            if i < 37 {
+                for day in [1, 3, 5, 7] {
+                    entry.days.insert(format!("2026-11-{day:02}"), "БР".into());
+                }
+            }
+            entry.days.insert("2026-11-09".into(), "30".into());
+            entry.days.insert("2026-11-10".into(), "БР30".into());
+            entry
+        })
+        .collect();
+    rows.push(input.people[1].clone());
+    let mut subordinate = input.people[3].clone();
+    subordinate.category = PaymentPersonCategory::Operational;
+    rows.push(subordinate);
+    input.people = rows;
+    let bytes = render_report(input).unwrap();
+    let output = sheet(&bytes);
+    for (address, expected) in [
+        ("A44", ">37<"),
+        ("C44", "ОСОБА_test36"),
+        ("A45", "ІІ. Доповідаю"),
+        ("A48", ">1<"),
+        ("A100", ">53<"),
+        ("C100", "ОСОБА_test52"),
+        ("E100", "09.11.2026"),
+        ("F100", "10.11.2026"),
+        ("A101", "Підстава:"),
+        ("A102", "Разом з тим"),
+        ("F104", "Догана"),
+        ("A106", "IІІ. Доповідаю"),
+        ("C109", "ОСОБА_attached"),
+        ("F109", "01.11.2026"),
+        ("A112", "Текст після III три"),
+        ("E115", "Іван ТЕСТЕНКО"),
+        ("A117", "ПОГОДЖЕНО:"),
+        ("E151", "Ім’я НАЗВА5"),
+    ] {
+        assert!(
+            cell(&output, address).contains(expected),
+            "{address} missing {expected}"
+        );
+    }
+    assert_eq!(output.matches("ОСОБА_attached").count(), 1);
+    assert_eq!(cell(&output, "E44").matches("11.2026").count(), 4);
+    assert!(!output.contains("10 000 грн"));
+    assert!(xml(&bytes, "xl/workbook.xml").contains("$A$1:$F$155"));
+}
+
+#[test]
+fn summary_long_signatures_have_space_without_widening_the_table() {
+    for section in ["30", "10"] {
+        let mut input = summary_fixture();
+        input.sections = vec![section.into()];
+        input.signer_position = "Начальник відділення ".repeat(7);
+        input.signer_full_name = "ЗРАЗОК-ПЕРЕВІРОЧНИЙ Перевірка".into();
+        input.approvals[0].full_name = input.signer_full_name.clone();
+        let output = sheet(&render_report(input).unwrap());
+        let rows = sheet_rows(&output, usize::MAX).unwrap();
+        let mut names = 0;
+        for (index, row) in rows {
+            if row.contains("Перевірка ЗРАЗОК-ПЕРЕВІРОЧНИЙ") {
+                assert!(output.contains(&format!("ref=\"D{index}:F{index}\"")));
+                names += 1;
+            }
+            if row.contains("Начальник відділення") {
+                assert_eq!(row.matches("Начальник відділення").count(), 7);
+                assert_eq!(xml_attribute(&row, "ht"), Some("38"));
+            }
+        }
+        assert_eq!(names, if section == "10" { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn summary_empty_optional_parameters_do_not_render_fake_orders_or_dangling_punctuation() {
+    let mut input = summary_fixture();
+    input.parameters = DutyReportParameters {
+        unit_full_name_genitive: "підрозділу".into(),
+        combat_areas: vec!["".into(), "  ".into()],
+        basis_second: "Єдина підстава".into(),
+        ..Default::default()
+    };
+    input.petition = "Абзац\n".repeat(26);
+    input.people.truncate(1);
+    let output = sheet(&render_report(input).unwrap());
+    assert!(!output.contains("а саме:"));
+    assert!(!output.contains("Бойове розпорядження командира"));
+    assert!(output.contains("1. Єдина підстава"));
+    assert!(!output.contains("\n2. "));
+    assert_eq!(output.matches("Абзац").count(), 26);
+    assert!(!output.contains("06.09.2026"));
+    assert!(!output.contains("{{"));
+    assert!(!output.contains(">IІІ. Доповідаю"));
+}
+
+#[test]
+fn summary_does_not_claim_absent_sanctions_or_other_empty_categories() {
+    let mut report = summary_fixture();
+    report.people = vec![report.people[2].clone()];
+    let regular = sheet(&render_report(report.clone()).unwrap());
+    assert!(regular.contains(">I. Доповідаю"));
+    assert!(!regular.contains(">ІІ. Доповідаю"));
+    assert!(!regular.contains(">IІІ. Доповідаю"));
+    assert!(!regular.contains("Дисциплінарне стягнення"));
+    assert!(!regular.contains("були застосовані"));
+    assert!(!regular.contains("10 000 грн"));
+    assert!(!regular.contains(&report.petition));
+    assert!(regular.contains(&report.parameters.section_three_third));
+    report.people[0].category = PaymentPersonCategory::Attached;
+    let external = sheet(&render_report(report.clone()).unwrap());
+    assert!(external.contains(">IІІ. Доповідаю"));
+    assert!(!external.contains(">I. Доповідаю"));
+    assert!(external.contains(&report.parameters.section_three_third));
+    report.people[0]
+        .days
+        .insert("2026-11-05".into(), "30".into());
+    let external = sheet(&render_report(report.clone()).unwrap());
+    assert!(external.contains(">ІІ. Доповідаю"));
+    assert!(external.contains(&report.petition));
+    assert_eq!(external.matches("ОСОБА_temporary").count(), 2);
+    report.sections = vec!["sanctions".into()];
+    assert!(render_report(report).is_err());
+}
+
+#[test]
+fn summary_all_nonempty_section_selections_only_include_their_own_rows() {
+    let keys = ["100", "30", "10", "sanctions"];
+    let titles = [
+        ">I. Доповідаю",
+        ">ІІ. Доповідаю",
+        "10 000 грн",
+        "Разом з тим повідомляю",
+    ];
+    for mask in 1..16 {
+        let selected = |i: usize| mask & (1 << i) != 0;
+        let mut report = summary_fixture();
+        report.ten_basis = "Окрема підстава для десяти".into();
+        report.sections = (0..4)
+            .rev()
+            .filter(|&i| selected(i))
+            .map(|i| keys[i].into())
+            .collect();
+        let bytes = render_report(report).unwrap();
+        let sheet = sheet(&bytes);
+        let mut previous = 0;
+        for (i, title) in titles.iter().enumerate() {
+            let pos = sheet.find(title);
+            assert_eq!(pos.is_some(), selected(i), "mask {mask}, {title}");
+            if let Some(pos) = pos {
+                assert!(pos > previous);
+                previous = pos;
+            }
+        }
+        assert_eq!(sheet.contains("Окрема підстава для десяти"), selected(2));
+        assert_eq!(sheet.contains("Третя підстава"), selected(1));
+        assert_eq!(sheet.contains("ОСОБА_temporary"), selected(0));
+        assert_eq!(sheet.contains(">IІІ. Доповідаю"), selected(0));
+        assert_eq!(sheet.contains("Текст після III"), selected(0));
+        assert_eq!(sheet.contains("ОСОБА_discipline"), selected(3));
+        assert_eq!(sheet.contains("Догана"), selected(3));
+        assert_eq!(
+            sheet.matches("ОСОБА_main").count(),
+            (0..3).filter(|&i| selected(i)).count()
+        );
+        let last = sheet_rows(&sheet, usize::MAX).unwrap().last().unwrap().0;
+        let sign = last - if mask == 4 { 4 } else { 40 };
+        assert!(cell(&sheet, &format!("E{sign}")).contains("Іван ТЕСТЕНКО"));
+        if mask == 4 {
+            assert!(cell(&sheet, "A3").contains("РАПОРТ"));
+            assert!(cell(&sheet, "C9").contains("ОСОБА_main"));
+            assert_eq!(
+                part(&bytes, "xl/styles.xml"),
+                part(TEN_K_REPORT_TEMPLATE, "xl/styles.xml")
+            );
+        }
+        assert!(xml(&bytes, "xl/workbook.xml").contains(&format!("$A$1:$F${last}")));
+    }
+}
+
+#[test]
+fn summary_large_export_keeps_contiguous_rows_and_well_formed_xml() {
+    let mut report = summary_fixture();
+    let main = &report.people[0];
+    report.people = (0..300)
+        .map(|i| PaymentPerson {
+            id: i.to_string(),
+            full_name: format!("ОСОБА_{i} <&>"),
+            ..main.clone()
+        })
+        .collect();
+    let bytes = render_report(report).unwrap();
+    let output = sheet(&bytes);
+    let rows = sheet_rows(&output, usize::MAX).unwrap();
+    assert_eq!(rows.len(), 958);
+    for (i, (n, _)) in rows.iter().take(rows.len() - 1).enumerate() {
+        assert_eq!(*n, i + 1);
+    }
+    assert_eq!(output.matches("ОСОБА_299 &lt;&amp;&gt;").count(), 3);
+    assert!(cell(&output, "E920").contains("Іван ТЕСТЕНКО"));
+    assert!(xml(&bytes, "xl/workbook.xml").contains("$A$1:$F$960"));
+    let archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    for path in archive.file_names().filter(|name| name.ends_with(".xml")) {
+        let text = xml(&bytes, path);
+        let mut reader = quick_xml::Reader::from_str(&text);
+        while reader.read_event().unwrap() != quick_xml::events::Event::Eof {}
+    }
+}
+
+#[test]
+fn summary_keeps_payment_days_outside_explicit_sanctions_and_preserves_editor_rules() {
+    for sections in [vec!["missing".into()], vec!["30".into(), "30".into()]] {
+        let mut report = summary_fixture();
+        report.sections = sections;
+        assert!(render_report(report).is_err());
+    }
+    let mut report = summary_fixture();
+    report.people[1]
+        .days
+        .insert("2026-11-16".into(), "БР".into());
+    let partial = sheet(&render_report(report.clone()).unwrap());
+    assert_eq!(partial.matches("ОСОБА_discipline").count(), 2);
+    assert!(cell(&partial, "E9").contains("16.11.2026"));
+    assert!(cell(&partial, "E23").contains("по 13.11.2026"));
+    assert!(!cell(&partial, "E23").contains("16.11.2026"));
+    report.people[1].days.retain(|_, code| code == "БР");
+    assert!(render_report(report).is_err());
+    let mut editor = fixture();
+    for kind in [PaymentReportKind::Duty, PaymentReportKind::TenK] {
+        editor.kind = kind;
+        let legacy_json = serde_json::to_value(&editor).unwrap();
+        assert!(legacy_json.get("sections").is_none());
+        let legacy = serde_json::from_value(legacy_json).unwrap();
+        let before = render_report(legacy).unwrap();
+        render_report(summary_fixture()).unwrap();
+        let after = render_report(editor.clone()).unwrap();
+        for name in [
+            "xl/worksheets/sheet1.xml",
+            "xl/sharedStrings.xml",
+            "xl/workbook.xml",
+        ] {
+            assert_eq!(part(&before, name), part(&after, name));
+        }
+    }
 }
 
 #[test]

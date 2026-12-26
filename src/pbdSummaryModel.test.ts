@@ -89,6 +89,19 @@ describe("PBD source batch", () => {
     expect(restorePbdSummary(encodePbdSummary(state)).sources[0].sections["8"]).toBe("Папір.");
   });
 
+  it("cleans legacy source fragments on reopening without touching edits to section 9", async () => {
+    const state = editSection(await batch(), "9", "Уточнення редактора [6.2]");
+    const source = state.sources[0];
+    const caption = "Втрати ОВТ Рота 2 за період 18:01 год 10.12.2026 по 18:00 год 11.12.2026:";
+    source.sections["6.2"] = caption + "\n-Відсутні.";
+    source.sections["9"] += "\n[Заголовок]\nКомандиру відділу (через групу бойового управління штабу)\n[6.2]\n" + caption + "\n-Відсутні.";
+    const restored = restorePbdSummary(encodePbdSummary(state));
+    expect(restored.sources[0].sections["9"]).toBe("Перевірка бланків.");
+    expect(restored.sources[0].sections["6.2"]).toBe(source.sections["6.2"]);
+    expect(section(restored, "9").text).toBe("Уточнення редактора [6.2]");
+    expect(restorePbdSummary(encodePbdSummary(restored))).toEqual(restored);
+  });
+
   it("rejects temporary files, other extensions and invalid replacements before invoking Word", async () => {
     const read = vi.fn(async () => a);
     for (const path of ["~$a.docx", "~$звід.doc", "інший.docm", "таблиця.xlsx"]) {

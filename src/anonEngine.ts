@@ -5,13 +5,14 @@ import { isAmount, type AmmunitionIndex } from "./anonExpenses";
 import { sectionMatcher, type ReportLine } from "./anonSections";
 import { assetMatcher, zeroMoney } from "./anonAssets";
 import { columnMatcher } from "./anonColumns";
+import { crewFooter, crewHeader } from "./anonCrewColumns";
 import { findPeople, personKey, personParts } from "./anonPeople";
 import { findTerms } from "./anonTerms";
 import { safeWords, standardHeading } from "./anonVocabulary";
 import { explicitFieldPriority, type AnonKind, type AnonResult, type Change, type Hit, type MaskedFile, type Rule, type SourceFile } from "./anonTypes";
 
 type Mark = Hit & { rule?: number; issue?: string };
-type Line = { text: string; direct: Mark[]; report?: ReportLine };
+type Line = { text: string; direct: Mark[]; report?: ReportLine; fixed?: boolean };
 const canonical = (text: string) => text.replace(/[’‘ʼ`]/gu, "'").replace(/[‐‑–—]/gu, "-");
 const upper = (text: string) => canonical(text).toUpperCase();
 const keyOf = (text: string) => upper(text).trim().replace(/\s+/gu, " ");
@@ -235,7 +236,8 @@ export function anonymize(files: SourceFile[], rules: Rule[], progress?: (done: 
   const prepared = files.map((file, index) => {
     const sheets = file.sheets.map((sheet, sheetIndex) => {
       const meta = file.source?.format === "xlsx" && sheetIndex === file.sheets.length - 1;
-      let columns = columnMatcher();
+      const crew = !meta && file.kind === "table" && sheet.some(crewHeader);
+      let columns = columnMatcher(crew);
       const assets = assetMatcher(ammunition);
       const sections = sectionMatcher(file.kind, ammunition);
       const flights = flightMatcher();
@@ -248,7 +250,15 @@ export function anonymize(files: SourceFile[], rules: Rule[], progress?: (done: 
         // A Word paragraph is never a column heading for later paragraphs.
         const paragraph = file.kind !== "table" && cells.length <= 1;
         if (paragraph) columns = columnMatcher();
-        const labels = paragraph || meta ? [] : columns(cells, offsets);
+        // A model or callsign may coincide with a word in a heading.
+        // Only explicit user rules apply to the template and total rows.
+        if (crew && crewFooter(cells)) {
+          columns = columnMatcher(crew);
+          return { text, direct: [], fixed: true };
+        }
+        const header = crew && crewHeader(cells);
+        const labels = paragraph || meta ? [] : columns(cells, offsets, header);
+        if (header) return { text, direct: [], fixed: true };
         const report = meta ? undefined : sections(text);
         if (!meta) labels.push(...flights(text), ...assets(cells, paragraph));
         const cacheable = !labels.length && !report?.issues.length;
@@ -291,9 +301,9 @@ export function anonymize(files: SourceFile[], rules: Rule[], progress?: (done: 
     const counts: MaskedFile["counts"] = {};
     const original = files[index];
     const edits: Change[] = [];
-    const clean = sheets.map((sheet, s) => sheet.map(({ text, direct, report }, r) => {
+    const clean = sheets.map((sheet, s) => sheet.map(({ text, direct, report, fixed }, r) => {
       const expenses = report?.regions.flatMap((area) => area.index.lookup(text, area)) ?? [];
-      const found = standardHeading(text) ? manual(text) : [...direct, ...expenses, ...dictionary.lookup(text), ...manual(text)];
+      const found = fixed || standardHeading(text) ? manual(text) : [...direct, ...expenses, ...dictionary.lookup(text), ...manual(text)];
       const hits = joinHits([...outsideRanges(found, report?.issues), ...(report?.issues ?? [])]);
       const row = original.sheets[s][r];
       if (!hits.length) return row;

@@ -3,6 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import PbdWorkspace, { PbdEventFromCatalog, PbdFields, filterPbdParticipants, readPbdWorkspace } from "./PbdWorkspace";
 import { buildPbdDocument, createPbdEvent, createPbdWorkspace, openPbdDate, type PbdEvent, type PbdParticipant } from "./pbdModel";
+import PbdStructuredEditor from "./PbdStructuredEditor";
+import { PBD_STRUCTURED_BLOCKS } from "./pbdStructured";
+import { readEditorWord } from "./PbdWordImport";
 import type { SharedEditorBridge } from "./editorShared";
 
 function source(): SharedEditorBridge {
@@ -15,6 +18,26 @@ function source(): SharedEditorBridge {
 }
 
 describe("PBD draft reads", () => {
+  it("rejects batches, non-Word files and Office locks before invoking the reader", async () => {
+    const read = vi.fn();
+    for (const paths of [[], ["a.docx", "b.doc"], ["a.xlsx"], ["b.docm"], ["/tmp/~$a.docx"], ["C:\\Звіти\\~$a.doc"]]) {
+      await expect(readEditorWord(paths, read)).rejects.toThrow(/один файл|документ Word/u);
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("keeps all imported text blocks editable even after clearing them", () => {
+    const day = createPbdWorkspace("2026-12-08", "Група А").days["2026-12-08"];
+    day.importedWord = true;
+    for (const value of ["Попередній текст", ""]) {
+      for (const key of PBD_STRUCTURED_BLOCKS) day.values[key] = value;
+      const html = renderToStaticMarkup(createElement(PbdStructuredEditor, {
+        day, data: source().data, participants: [], disabled: false, onChange: vi.fn(), onValue: vi.fn(),
+      }));
+      expect(html.match(/<textarea /gu)).toHaveLength(PBD_STRUCTURED_BLOCKS.length);
+      expect(html).not.toContain("Цей збережений текст не редагується");
+      if (value) expect(html.match(/Попередній текст<\/textarea>/gu)).toHaveLength(PBD_STRUCTURED_BLOCKS.length);
+    }
+  });
   it("creates a blank dated report only when there is no saved draft", async () => {
     const state = await readPbdWorkspace(async () => null, "ТЕСТОВА РОТА", "2026-12-08");
     expect(state.selectedDate).toBe("2026-12-08");

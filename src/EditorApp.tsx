@@ -101,7 +101,7 @@ export default function EditorApp() {
         <SharedCrewRegister source={source} active={tab === "crew-register"} onOpenData={() => setTab("data")} />
       </div>
       <div className="editor-document-body" role="tabpanel" hidden={tab !== "pbd"}>
-        <PbdWorkspace source={source} onOpenSignerSettings={openSettings} active={tab === "pbd"} onOpenData={() => setTab("data")} onSharedState={setPbdSource}
+        <PbdWorkspace source={source} onOpenImported={transfer ? undefined : () => setTab("pbd")} onOpenSignerSettings={openSettings} active={tab === "pbd"} onOpenData={() => setTab("data")} onSharedState={setPbdSource}
           linkedDate={reportLink} onLinkHandled={clearReportLink} onCreateJournalEntry={(pbdDate) => openJournal({ pbdDate })} />
       </div>
       <div className="editor-document-body" role="tabpanel" hidden={tab !== "br" && tab !== "jbd"}>

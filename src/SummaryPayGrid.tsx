@@ -4,6 +4,7 @@ import CustomSelect from "./CustomSelect";
 import { displayCrewDate } from "./crewRegister";
 import { EditorDialog } from "./EditorDialog";
 import { PAYMENT_DAY_MARKERS, PAYMENT_OPTIONS, isPaymentDayMarker, paymentDays, type PaymentDayChoice } from "./paymentsModel";
+import { sanctionCovers } from "./summaryPayPeriods";
 import { payChoiceLabel } from "./summaryPayModel";
 import { rosterNameKey } from "./rosterIdentity";
 import type { PayCell, PayRow } from "./summaryPayTypes";
@@ -78,7 +79,7 @@ function serviceDates(row: PayRow) {
   return "з " + displayCrewDate(from) + (through ? " до " + displayCrewDate(through) : "");
 }
 function countsFor(row: PayRow, unit: string, sources: Set<string>) {
-  let high = 0, standard = 0, count = 0;
+  let high = 0, standard = 0, ten = 0, count = 0;
   let check = false, gap = false, edited = false;
   let seen = "", moved = false, missing = false;
   for (const cell of row.cells) {
@@ -93,10 +94,12 @@ function countsFor(row: PayRow, unit: string, sources: Set<string>) {
     count++;
     if (!cell.choice) gap = true;
     if (cell.manual) edited = true;
+    if (sanctionCovers(row.sanction, cell.date)) continue;
+    if (cell.choice === "30Б") ten++;
     if (cell.choice === "БР") high++;
     if (cell.choice === "БР30" || cell.choice === "30") standard++;
   }
-  return { high, standard, count, check, gap, edited, staff: moved || (!!seen && missing), all: true };
+  return { high, standard, ten, count, check, gap, edited, staff: moved || (!!seen && missing), all: true };
 }
 
 export const SummaryPayGrid = memo(function SummaryPayGrid({ month, rows, units, unit, setUnit, sources, onPerson, onCell }: {
@@ -167,7 +170,8 @@ export const SummaryPayGrid = memo(function SummaryPayGrid({ month, rows, units,
             {date.slice(-2)}<small className="sp-headcount">{sources.has("bcs:" + date) ? bcsCounts.get(date) ?? 0 : "·"}</small>
             <span className="sp-dots"><i className={sources.has("bcs:" + date) ? "bcs" : ""} /><i className={sources.has("pbd:" + date) ? "pbd" : ""} /></span>
           </th>)}
-          <th scope="col" className="sp-total sp-high" title="Днів із позначкою 100">100</th><th scope="col" className="sp-total" title="Днів із позначками 30 і БР 30">30</th>
+          <th scope="col" className="sp-total sp-high" title="Днів із позначкою 100">100</th><th scope="col" className="sp-total sp-standard" title="Днів із позначками 30 і БР 30">30</th>
+          <th scope="col" className="sp-total" title="Днів із позначкою 10">10</th>
         </tr></thead>
         <tbody>{visible.map(({ row, group, placement, counts }, i) => {
           const firstInGroup = !i || group !== visible[i - 1].group;
@@ -175,30 +179,32 @@ export const SummaryPayGrid = memo(function SummaryPayGrid({ month, rows, units,
           const split = row.cells.some((cell) => cell.active && cell.unit && cell.unit !== row.unit);
           return <Fragment key={row.id}>
             {firstInGroup && <tr className="sp-group">
-              <th scope="rowgroup" colSpan={dates.length + 3}><span><UsersRound size={14} />{group} · {groupCounts.get(group)}</span></th>
+              <th scope="rowgroup" colSpan={dates.length + 4}><span><UsersRound size={14} />{group} · {groupCounts.get(group)}</span></th>
             </tr>}
             {firstInBlock && detailed.has(group) && <tr className="sp-section">
-              <th scope="rowgroup" colSpan={dates.length + 3}><span>
+              <th scope="rowgroup" colSpan={dates.length + 4}><span>
                 {placement?.section ? placement.section + " · " + sectionCounts.get(placement.sectionOrder)
                   : placement ? "БЧС без назви групи" : "За періодом у картці"}
               </span></th>
             </tr>}
-            <tr>
+            <tr className={row.sanction ? "sp-excluded" : undefined}>
               <th className="sp-person" scope="row"><button type="button" onClick={() => onPerson(row)} aria-label={"Картка " + row.fullName} title={row.fullName}>
-                <strong>{row.fullName}</strong><small>{[counts.count === 0 ? "Поза штатом" : "", split ? "Зміна підрозділу" : "", serviceDates(row), row.rank].filter(Boolean).join(" · ")}</small>
+                <strong>{row.fullName}</strong>{row.sanction && <small className="sp-sanction" title={row.sanction.order}>
+                  Стягнення · {displayCrewDate(row.sanction.from ?? dates[0])} – {displayCrewDate(row.sanction.through ?? dates[dates.length - 1])}</small>}<small>{[counts.count === 0 ? "Поза штатом" : "", split ? "Зміна підрозділу" : "", serviceDates(row), row.rank].filter(Boolean).join(" · ")}</small>
               </button></th>
               {row.cells.map((cell) => {
                 const other = !eligible(cell, unit);
                 const locked = !cell.active || other;
-                const title = locked ? [displayCrewDate(cell.date), other ? "Інший підрозділ" : "Поза штатом", cell.unit, cell.issue].filter(Boolean).join(" · ") : describe(cell);
+                const excluded = cell.active && sanctionCovers(row.sanction, cell.date);
+                const title = locked ? [displayCrewDate(cell.date), other ? "Інший підрозділ" : "Поза штатом", cell.unit, cell.issue].filter(Boolean).join(" · ") : describe(cell) + (excluded ? " · Стягнення, без нарахування" : "");
                 const switched = !unit && cell.unit && cell.unit !== row.unit;
                 return <td key={cell.date} title={title} className={[(locked ? "sp-locked" : "sp-tone-" + tone(locations ? undefined : cell.choice)),
-                  cell.issue && !other ? "sp-issue" : "", cell.manual && !locked ? "sp-manual" : "", switched && !locked ? "sp-switched" : ""].join(" ")}>
+                  excluded ? "sp-sanction-day" : "", cell.issue && !other ? "sp-issue" : "", cell.manual && !locked ? "sp-manual" : "", switched && !locked ? "sp-switched" : ""].join(" ")}>
                   <button type="button" aria-label={row.fullName + " · " + title} disabled={locked}
                     onClick={() => onCell(row, cell)}>{locked ? "" : label(cell, locations)}</button>
                 </td>;
               })}
-              <td className="sp-total sp-high">{counts.high}</td><td className="sp-total">{counts.standard}</td>
+              <td className="sp-total sp-high">{counts.high}</td><td className="sp-total sp-standard">{counts.standard}</td><td className="sp-total">{counts.ten}</td>
             </tr>
           </Fragment>;
         })}</tbody>
@@ -209,6 +215,7 @@ export const SummaryPayGrid = memo(function SummaryPayGrid({ month, rows, units,
       <span className="sp-key-check">Потрібна перевірка</span><span className="sp-key-manual">Вручну</span>
       <span className="sp-key-unit">Інший підрозділ у цей день</span>
       <span>Підсумки у днях · 30 включає БР 30</span>
+      {rows.some((row) => row.sanction) && <span>Стягнення · сірі дні не включено до виплат</span>}
       {pages > 1 && <nav aria-label="Сторінки виплат"><button type="button" className="sp-btn" aria-label="Попередні люди" disabled={!page} onClick={() => setPage(page - 1)}><ChevronLeft size={16} /></button>
         {page + 1} / {pages}
         <button type="button" className="sp-btn" aria-label="Наступні люди" disabled={page + 1 === pages} onClick={() => setPage(page + 1)}><ChevronRight size={16} /></button></nav>}

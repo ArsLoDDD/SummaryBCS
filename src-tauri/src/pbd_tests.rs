@@ -160,7 +160,11 @@ fn generated_word_parts_strip_yellow_marks_but_source_template_and_other_parts_s
     let marked_before = marked_template.clone();
     let rendered = render_template(&marked_template, complete_document()).unwrap();
     for (name, original) in expected_parts {
-        let actual = part(&rendered, &name);
+        let mut actual = part(&rendered, &name);
+        if name == "word/styles.xml" {
+            let styles = String::from_utf8(actual).unwrap();
+            actual = styles.replacen(IMPRINT_STYLE, "", 1).into_bytes();
+        }
         if name == "word/document.xml" {
             let text = String::from_utf8(actual).unwrap();
             assert!(!text.contains("<w:highlight w:val=\"yellow\"/>"));
@@ -219,7 +223,8 @@ fn equipment_heading_starts_after_the_unchanged_section_break_without_spacer_pag
         .map(|range| &output[range])
         .collect::<Vec<_>>();
     assert_eq!(original_sections.len(), 2);
-    assert_eq!(output_sections, original_sections);
+    assert_eq!(output_sections.len(), 3);
+    assert_eq!(&output_sections[..2], original_sections);
     let heading_position = output.find("6.2. ВТРАТИ ОВТ").unwrap();
     let heading = containing_element(&output, heading_position, "w:p").unwrap();
     let first_section = output.find("<w:sectPr>").unwrap();
@@ -236,6 +241,50 @@ fn equipment_heading_starts_after_the_unchanged_section_break_without_spacer_pag
         containing_element(&original, original.find("<w:sectPr>").unwrap(), "w:p").unwrap();
     assert!(original_heading.end < original_section.start);
     assert_eq!(&output[section_paragraph], &original[original_section]);
+}
+
+#[test]
+fn only_the_imprint_is_anchored_to_the_last_pages_lower_margin() {
+    let mut document = complete_document();
+    // This is ordinary body text and must not be used as the page boundary.
+    document
+        .values
+        .insert("other_issues".into(), "Надруковано один примірник.".into());
+    let rendered = render_document(document).unwrap();
+    let xml = body(&rendered);
+    let style = r#"<w:pStyle w:val="PbdImprint"/>"#;
+    assert_eq!(xml.matches(style).count(), 1);
+    assert!(!xml.contains("<w:pageBreakBefore/>"));
+    assert!(!IMPRINT_STYLE.contains("pageBreakBefore"));
+    assert_eq!(xml.matches(IMPRINT_FRAME).count(), 1);
+    let first = containing_element(&xml, xml.find(style).unwrap(), "w:p").unwrap();
+    let signed = containing_element(
+        &xml,
+        xml[..first.start].rfind("VALUE_report_date").unwrap(),
+        "w:p",
+    )
+    .unwrap();
+    assert_eq!(signed.end, first.start);
+    assert!(xml[signed].contains("<w:sectPr>"));
+    assert!(xml[first.clone()].contains("Надруковано"));
+    let last_page = &xml[first.start..];
+    assert_eq!(xml_element_ranges(last_page, "w:p").len(), 1);
+    assert_eq!(last_page.matches("<w:br/>").count(), 5);
+    assert!(last_page.contains("<w:keepLines/>"));
+    assert!(last_page.contains(r#"w:vAnchor="margin""#));
+    assert!(last_page.contains(r#"w:yAlign="bottom""#));
+    assert!(last_page.contains(r#"<w:type w:val="nextPage"/>"#));
+    assert!(last_page.contains(r#"<w:vAlign w:val="bottom"/>"#));
+    assert!(last_page.contains(r#"w:bottom="1134""#));
+    assert!(last_page.contains("<w:titlePg/>"));
+    assert!(!last_page.contains("headerReference"));
+    assert!(last_page.ends_with("</w:sectPr></w:body></w:document>"));
+    assert!(last_page.contains("VALUE_report_date</w:t></w:r></w:p><w:sectPr>"));
+    assert_eq!(last_page.matches("VALUE_report_date").count(), 1);
+    assert!(!last_page.contains("VALUE_signer_rank"));
+    assert!(!last_page.contains("VALUE_signer_position"));
+    assert!(last_page.contains("VALUE_signer_surname"));
+    assert!(last_page.contains("VALUE_arm_number"));
 }
 
 #[test]
@@ -315,8 +364,13 @@ fn contextual_bro_and_sector_headings_stay_with_crew_but_participant_rows_do_not
 #[test]
 fn source_styles_headers_page_fields_and_metadata_remain_byte_identical() {
     let bytes = render_document(complete_document()).unwrap();
+    let styles = String::from_utf8(part(&bytes, "word/styles.xml")).unwrap();
+    assert_eq!(styles.matches(IMPRINT_STYLE).count(), 1);
+    assert_eq!(
+        styles.replacen(IMPRINT_STYLE, "", 1).as_bytes(),
+        part(TEMPLATE, "word/styles.xml"),
+    );
     for name in [
-        "word/styles.xml",
         "word/numbering.xml",
         "word/theme/theme1.xml",
         "word/header1.xml",
@@ -340,6 +394,7 @@ fn source_styles_headers_page_fields_and_metadata_remain_byte_identical() {
             .collect::<Vec<_>>(),
         xml_element_ranges(&output, "w:sectPr")
             .into_iter()
+            .take(2)
             .map(|range| output[range].to_string())
             .collect::<Vec<_>>()
     );

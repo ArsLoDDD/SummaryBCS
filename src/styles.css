@@ -351,31 +351,54 @@ button:disabled {
 .spin { animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+.summary-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding: 0 12px 12px;
+}
+
+@media (max-width: 700px) {
+  .summary-shell { padding-inline: 0; }
+}
+
+.summary-panel:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.summary-bcs-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
 .summary-tabs {
   display: flex;
-  gap: 4px;
-  padding: 4px;
-  background: #e9edf2;
-  border-radius: 9px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid #d9dde3;
+  background: #fff;
 }
 
 .summary-tabs button {
-  min-height: 42px;
-  flex: 1 1 0;
-  padding: 0 18px;
-  color: #667085;
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  font-weight: 700;
+  padding: 7px 12px;
+  color: #344054;
+  background: #fff;
+  border: 1px solid #cbd2dc;
+  border-radius: 5px;
   cursor: pointer;
 }
 
-.summary-tabs button:hover { color: #344054; }
-.summary-tabs button.active {
-  color: #111827;
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(16, 24, 40, .12);
+.summary-tabs button:hover { background: #f5f8fd; }
+.summary-tabs button[aria-selected="true"] {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border-color: #2563eb;
 }
 
 .comparison-workflow,
@@ -1031,7 +1054,6 @@ button:disabled {
 .autosave-error { color: #b42318 !important; }
 .export-bar .primary-button { margin: 0; }
 
-.summary-shell,
 .editor-sheet-shell { width: calc(100% - 28px); }
 
 .editor-sheet-shell[data-view="data"] { max-width: 1680px; }
@@ -1200,7 +1222,7 @@ button:disabled {
 
 .bcs-editor-table {
   width: 100%;
-  min-width: 3232px;
+  min-width: 3324px;
   table-layout: fixed;
   border-collapse: collapse;
   border-spacing: 0;
@@ -1217,6 +1239,7 @@ button:disabled {
 .bcs-editor-table .bcs-col-actual { width: 107px; }
 .bcs-editor-table .bcs-col-official { width: 107px; }
 .bcs-editor-table .bcs-col-status { width: 107px; }
+.bcs-editor-table .bcs-col-readiness { width: 92px; }
 .bcs-editor-table .bcs-col-uav-name { width: 275px; }
 .bcs-editor-table .bcs-col-uav-type { width: 109px; }
 .bcs-editor-table .bcs-col-position { width: 212px; }

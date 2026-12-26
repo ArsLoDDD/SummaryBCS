@@ -115,6 +115,17 @@ describe("large data tables", () => {
       onChange={() => undefined} onError={() => undefined} onAddBlock={() => undefined} />);
   }
 
+  it("shows crew readiness and work status separately in the directory", () => {
+    const a = createBlock("crew"), b = createBlock("crew");
+    const data = normalizeEditorData([{ ...a, readiness: "БГ" }, { ...b, readiness: "Не БГ" }, createBlock("crew")], {});
+    const html = panel(data, "blocks");
+    expect(html).toContain('scope="col">БГ екіпажу</th>');
+    expect(html.match(/>Працюючий<\/span>/gu)).toHaveLength(3);
+    expect(html.match(/>БГ<\/span>/gu)).toHaveLength(1);
+    expect(html.match(/>Не БГ<\/span>/gu)).toHaveLength(1);
+    expect(html).toContain('>Працюючий</span></td><td><span class="bcs-data-empty">—</span>');
+  });
+
   it("reopens the filtered page with fresh data and a separate search per tab", () => {
     const block = { ...createBlock("independent"), id: "first", name: "Відділ", slots: 151 };
     const people = Object.fromEntries(Array.from({ length: block.slots }, (_, index) => [

@@ -2,6 +2,7 @@ import { editorPersonnelRows, normalizeEditorData, type BcsEditorData, type BcsP
 import { crewFlightData, FLIGHT_DATA_LABELS, LEGACY_FLIGHT_STRING_FIELDS, validFlightAircraftList, type FlightPlanByBlock } from "./flightPlan";
 import { FLIGHT_WEATHER_FIELDS } from "./flightWeather";
 import { validCrewDate } from "./crewRegister";
+import { restoreCrewBcsDays, type CrewBcsDays } from "./crewBcsDays";
 import { serviceFields } from "./serviceHistory";
 import { paymentBcsFingerprint, validPaymentBcsFingerprint } from "./paymentBcsLive";
 import { validPaymentBcsAccounting, type PaymentBcsAccounting } from "./paymentBcsAccounting";
@@ -9,7 +10,7 @@ import { restoreAttendancePeriods, type AttendancePeriod } from "./attendancePer
 import { DEFAULT_BATTALION_HEADING, validBattalionHeading } from "./bcsSettings";
 import { isConfiguredBattalionHeading, restoreDocumentRequisites, validDocumentRequisites, type DocumentRequisites } from "./documentRequisites";
 import {
-  BLOCK_TYPES, CREW_STATUSES, STRUCTURE_TYPES, UAV_TYPES, defaultBlockName,
+  BLOCK_TYPES, CREW_STATUSES, isCrewReadiness, STRUCTURE_TYPES, UAV_TYPES, defaultBlockName,
   isBattalionUnit, singletonKey, isSingletonBlockKind, isValidAttachedFrom, normalizeLegacyBlockName, reconcileBlocksForStructure,
   type BlockKind, type PersonInput, type StructureBlock, type StructureType,
 } from "./structure";
@@ -39,6 +40,7 @@ export interface WorkspaceDraft {
   importWarnings?: string[];
   commanderByBlock?: Record<string, string>;
   flightPlanByBlock?: FlightPlanByBlock;
+  crewBcsDays?: CrewBcsDays;
 }
 
 export interface RestoredWorkspace {
@@ -83,6 +85,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
       || typeof block.kind !== "string" || !knownKinds.has(block.kind as BlockKind)) return null;
     seenIds.add(block.id);
     const kind = block.kind as BlockKind;
+    if (block.readiness !== undefined && block.readiness !== null && block.readiness !== "" && !isCrewReadiness(block.readiness)) return null;
     const slots = typeof block.slots === "number" ? block.slots : 1;
     if (!Number.isInteger(slots) || slots < 1 || slots > 2_000) return null;
     slotsTotal += slots;
@@ -101,6 +104,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     } else if (block.battalionUnit !== undefined || block.battalionDisabled !== undefined || block.battalionStrength !== undefined) return null;
     blocks.push({
       id: block.id, kind, ...battalion,
+      ...(kind === "crew" && isCrewReadiness(block.readiness) ? { readiness: block.readiness } : {}),
       name: normalizeLegacyBlockName(kind, stringValue(block.name), battalion.battalionUnit) || defaultBlockName(kind),
       positionName: stringValue(block.positionName), slots,
       status: typeof block.status === "string" ? block.status : kind === "crew" ? CREW_STATUSES[0] : "",
@@ -172,6 +176,8 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
   if (data.blocks.length > 2_000 || data.blocks.some((block) => block.slots > 2_000)
     || data.blocks.reduce((count, block) => count + block.slots, 0) > 20_000) return null;
   const crewIds = new Set(data.blocks.filter((block) => block.kind === "crew").map((block) => block.id));
+  const crewBcsDays = restoreCrewBcsDays(raw.crewBcsDays, crewIds);
+  if (!crewBcsDays) return null;
   const commanderByBlock: Record<string, string> = {};
   if (raw.commanderByBlock !== undefined) {
     const selections = record(raw.commanderByBlock);
@@ -214,6 +220,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     paymentDataFingerprint: raw.paymentDataFingerprint ?? paymentBcsFingerprint(data),
     ...(raw.paymentAccounting === undefined ? {} : { paymentAccounting: structuredClone(raw.paymentAccounting) }),
     authorizedStrength: raw.authorizedStrength, ...data, importWarnings, commanderByBlock, flightPlanByBlock,
+    ...(Object.keys(crewBcsDays).length ? { crewBcsDays } : {}),
   };
   return { draft, data };
 }

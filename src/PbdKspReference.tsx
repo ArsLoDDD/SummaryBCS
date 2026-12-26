@@ -34,8 +34,8 @@ export default function PbdKspReference({ day, source, disabled, onChange }: {
     <h4>КСП</h4><label className="pbd-field"><span>КСП підрозділу</span><CustomSelect portal ariaLabel="КСП підрозділу з Даних" value={day.kspPositionId ?? ""} options={options} disabled={disabled || !available} onChange={(id) => {
       const position = positions.find((item) => item.id === id); if (position) onChange(snapshotPbdKsp(day, position));
     }} /></label>
-    {!positions.length && available && <p className="pbd-snapshot-help">КСП ще немає. Додайте його тут і заповніть реквізити позиції.</p>}
-    {(selected || day.values.ksp_name) && <dl className="pbd-reference-summary">{FIELDS.map(([, label, key]) => <div key={key}><dt>{label}</dt><dd>{day.values[key] || "Не заповнено"}</dd></div>)}{selected && <div><dt>В БРО</dt><dd>{editorPositionInBro(selected) ? "Так" : "Ні"}</dd></div>}</dl>}
+    {!day.importedWord && !positions.length && available && <p className="pbd-snapshot-help">КСП ще немає. Додайте його тут і заповніть реквізити позиції.</p>}
+    {(selected || day.values.ksp_name) && (!day.importedWord || day.kspPositionId) && <dl className="pbd-reference-summary">{FIELDS.map(([, label, key]) => <div key={key}><dt>{label}</dt><dd>{day.values[key] || "Не заповнено"}</dd></div>)}{selected && <div><dt>В БРО</dt><dd>{editorPositionInBro(selected) ? "Так" : "Ні"}</dd></div>}</dl>}
     <div className="pbd-inline-actions">
       <button type="button" className="crew-button" disabled={!canWrite} onClick={() => setEditing("new")}>Додати КСП</button>
       {selected && <button type="button" className="crew-button" disabled={!canWrite} onClick={() => setEditing(selected)}>Редагувати реквізити</button>}

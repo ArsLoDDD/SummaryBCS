@@ -108,7 +108,7 @@ fn xml_unescape(value: &str) -> String {
         .replace("&amp;", "&")
 }
 
-fn attribute(fragment: &str, name: &str) -> Option<String> {
+pub(crate) fn attribute(fragment: &str, name: &str) -> Option<String> {
     fragment
         .split_once(&format!("{name}=\""))?
         .1
@@ -271,6 +271,16 @@ pub fn read_sheet_bounded<R: Read + Seek>(
     max_rows: usize,
     max_columns: usize,
 ) -> Result<Vec<SheetRow>, String> {
+    read_sheet_bounded_with_xml(archive, expected_name, max_rows, max_columns).map(|(rows, _)| rows)
+}
+
+/// Return XML from the same resolved sheet so callers can inspect merge ranges.
+pub(crate) fn read_sheet_bounded_with_xml<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    expected_name: &str,
+    max_rows: usize,
+    max_columns: usize,
+) -> Result<(Vec<SheetRow>, String), String> {
     let shared = shared_strings(archive)?;
     let path = worksheet_path(archive, expected_name)?;
     let xml = read_text(archive, &path)?
@@ -279,6 +289,7 @@ pub fn read_sheet_bounded<R: Read + Seek>(
     if xml.split("<row ").skip(1).take(max_rows + 1).count() > max_rows {
         return Err("Аркуш містить забагато рядків.".into());
     }
+    let mut text_budget = MAX_XML_BYTES as usize;
     for raw in xml.split("<c ").skip(1) {
         let opening = raw
             .split_once('>')
@@ -290,11 +301,18 @@ pub fn read_sheet_bounded<R: Read + Seek>(
             .ok_or_else(|| "Некоректна адреса комірки XLSX.".to_string())?;
         if index >= max_columns {
             return Err(format!(
-                "План польотів має містити не більше {max_columns} колонок."
+                "Аркуш має містити не більше {max_columns} колонок."
             ));
         }
+        // A small sheet can reference the same long shared string many times.
+        if opening.contains(r#"t="s""#) {
+            let value = cell_value(raw.split_once("</c>").map_or("", |(cell, _)| cell), &shared);
+            text_budget = text_budget
+                .checked_sub(value.len())
+                .ok_or("Завеликий обсяг тексту на аркуші Excel.")?;
+        }
     }
-    Ok(worksheet_rows(&xml, &shared))
+    Ok((worksheet_rows(&xml, &shared), xml))
 }
 
 fn esc(value: &str) -> String {

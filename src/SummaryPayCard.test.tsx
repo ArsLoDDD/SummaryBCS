@@ -2,7 +2,13 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { SummaryPayCard } from "./SummaryPayCard";
+import type { PayReportPerson } from "./summaryPayPerson";
 import type { PayCell, PayProfile, PayRow } from "./summaryPayTypes";
+
+vi.mock("react", async (original) => {
+  const actual = await original<typeof import("react")>();
+  return { ...actual, useLayoutEffect: actual.useEffect };
+});
 
 vi.mock("./EditorDialog", () => ({
   EditorDialog: ({ title, children, submitDisabled }: { title: string; children: ReactNode; submitDisabled: boolean }) =>
@@ -18,14 +24,14 @@ const row: PayRow = {
   id: "test", fullName: "ПРИКЛАД Олена", rank: "сержант", unit, firstSeen: date(2), lastSeen: date(7), cells,
 };
 
-function render(profile?: PayProfile, person = row) {
+function render(profile?: PayProfile, person = row, reportPerson?: PayReportPerson) {
   const onSave = vi.fn();
-  const before = JSON.stringify({ profile, person });
+  const before = JSON.stringify({ profile, person, reportPerson });
   const html = renderToStaticMarkup(<SummaryPayCard
-    row={person} profile={profile} units={[unit, "Група Б"]} defaultStart={date(1)}
+    row={person} profile={profile} reportPerson={reportPerson} units={[unit, "Група Б"]} defaultStart={date(1)}
     onSave={onSave} onClose={vi.fn()} />);
   expect(onSave).not.toHaveBeenCalled();
-  expect(JSON.stringify({ profile, person })).toBe(before);
+  expect(JSON.stringify({ profile, person, reportPerson })).toBe(before);
   return html;
 }
 
@@ -82,5 +88,63 @@ describe("individual Summary pay periods", () => {
       expect(html).toContain('type="submit" disabled=""');
       expect(html).not.toContain("Звірка періодів");
     }
+  });
+});
+
+describe("Summary report details", () => {
+  const sanction = { order: "Догана № 001", unit: "Група Б" };
+  const report = { taxId: "000123", sanctions: { "2026-12": sanction } };
+  it("keeps the ID across months but never infers a sanction from BCS or a previous month", () => {
+    const bcs = { fullName: row.fullName, rank: row.rank, position: "", unit, location: "СЗЧ" };
+    const html = render(undefined, { ...row, cells: [{ ...cells[0], bcs }] },
+      { taxId: report.taxId, sanctions: { "2026-11": sanction } });
+    expect(html).toContain('type="text" aria-label="ІПН для рапорту"');
+    expect(html).toContain('value="000123"');
+    expect(html).toContain("Стягнення з ненарахуванням");
+    expect(html).toContain("Підпорядкований командиру · розділ III");
+    expect(html).toContain("в розділі III замість розділу I");
+    expect(html).not.toContain("Наказ про стягнення");
+    expect(html).not.toContain('type="submit" disabled=""');
+  });
+
+  it("accepts an active reporting unit even on a day with no rate and preserves the original review", () => {
+    const profile = { units: [{ from: date(5), through: date(5), unit: sanction.unit }] };
+    const html = render(profile, row, report);
+    expect(html).toContain('value="Догана № 001"');
+    expect(html).toContain("Підрозділ, який подає стягнення");
+    expect(html).toContain("Денний облік збережеться");
+    expect(html).toContain("Днів із позначкою 6");
+    expect(html).toContain('value="2026-12-01"');
+    expect(html).toContain('value="2026-12-31"');
+    expect(html).not.toContain('type="submit" disabled=""');
+  });
+
+  it("requires a new choice if the reporting unit is no longer active after editing service periods", () => {
+    const profile = { periods: [{ from: date(2) }], units: [{ from: date(1), through: date(1), unit: sanction.unit }] };
+    const html = render(profile, row, report);
+    expect(html).toContain("Виберіть підрозділ з актуальних періодів обліку.");
+    expect(html).toContain('type="submit" disabled=""');
+    const inactive = render({ periods: [{ from: date(9) }] }, row, report);
+    expect(inactive).toContain("У цьому періоді немає днів у підрозділі.");
+    expect(inactive).toContain('type="submit" disabled=""');
+  });
+
+  it("requires the reporting unit to be active within the sanction itself", () => {
+    const profile = { units: [{ from: date(3), through: date(4), unit: sanction.unit }] };
+    const period = (from: number, through: number) => ({ sanctions: {
+      "2026-12": { ...sanction, from: date(from), through: date(through) },
+    } });
+    const html = render(profile, row, period(4, 7));
+    expect(html).toContain('aria-label="Стягнення до включно" min="2026-12-04" max="2026-12-31" value="2026-12-07"');
+    expect(html).not.toContain('type="submit" disabled=""');
+    expect(render(profile, row, period(5, 7))).toContain('type="submit" disabled=""');
+    expect(render(profile, row, period(4, 4))).not.toContain('type="submit" disabled=""');
+  });
+
+  it("selects section III only for the explicitly marked month", () => {
+    const selected = render(undefined, row, { attachedMonths: ["2026-12"] });
+    const other = render(undefined, row, { attachedMonths: ["2026-11"] });
+    expect(selected).toMatch(/checked=""\/>Підпорядкований командиру/u);
+    expect(other).not.toContain('checked=""');
   });
 });

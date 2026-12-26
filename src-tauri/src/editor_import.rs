@@ -1,3 +1,4 @@
+use crate::bcs_rules::{CREW_READINESS, CREW_READINESS_COLUMN};
 use crate::xlsx::{self, Cell, SheetRow};
 use serde::Serialize;
 use std::{
@@ -54,6 +55,8 @@ struct ImportedBlock {
     work_sector: String,
     uav_name: String,
     crew_actual: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    readiness: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -292,6 +295,28 @@ fn canonical(raw: &str, allowed: &[&str]) -> String {
         .map_or_else(|| raw.trim().to_string(), |allowed| (*allowed).to_string())
 }
 
+// This is a crew-level column. Reading only the anchor would mask
+// conflicting values in a block that someone unmerged in Excel.
+fn crew_readiness(group: &[&SheetRow], warnings: &mut Vec<String>) -> Option<String> {
+    let mut result = None;
+    for row in group {
+        let input = cell(row, CREW_READINESS_COLUMN);
+        let ready = canonical(&input.value, &CREW_READINESS);
+        if !input.has_formula && ready.is_empty() {
+            continue;
+        }
+        if input.has_formula
+            || !CREW_READINESS.contains(&ready.as_str())
+            || result.as_ref().is_some_and(|prior| prior != &ready)
+        {
+            push_warning(warnings, format!("Рядок {}. Не вдалося однозначно визначити «БГ» екіпажу. Вкажіть значення вручну.", row.number));
+            return None;
+        }
+        result = Some(ready);
+    }
+    result
+}
+
 fn block_kind(section: &str, is_crew: bool) -> &'static str {
     let section = normalized(section);
     if is_crew || section == "екіпаж" {
@@ -479,6 +504,9 @@ fn parse_workspace(
         .collect::<Vec<_>>()
         .join("\n");
     let is_summary = normalized(&title).starts_with("зведений бчс");
+    let has_readiness = !is_summary
+        && !cell(header, CREW_READINESS_COLUMN).has_formula
+        && normalized(&value(header, CREW_READINESS_COLUMN)) == "бг";
     let first_cell = rows
         .first()
         .map(|row| cell(row, 0).value.as_str())
@@ -914,6 +942,11 @@ fn parse_workspace(
                 work_sector: metadata(3),
                 uav_name: metadata(8),
                 crew_actual: actual,
+                readiness: if crew && has_readiness {
+                    crew_readiness(&group, &mut warnings)
+                } else {
+                    None
+                },
             });
             (index, 0)
         };
@@ -1013,6 +1046,7 @@ fn parse_workspace(
             work_sector: String::new(),
             uav_name: String::new(),
             crew_actual: 0,
+            readiness: None,
         });
         people_by_slot.insert(
             format!("{id}:0"),
@@ -1169,6 +1203,30 @@ mod tests {
         ]);
         let merges = parse_merges("<mergeCells><mergeCell ref=\"A6:P6\"/><mergeCell ref=\"A7:A8\"/><mergeCell ref=\"A10:A11\"/></mergeCells>");
         (rows, merges)
+    }
+
+    #[test]
+    fn never_guess_readiness_from_conflicting_unknown_or_formula_cells() {
+        let mut first = row(7, &[]);
+        first
+            .cells
+            .resize(CREW_READINESS_COLUMN + 1, Cell::default());
+        first.cells[CREW_READINESS_COLUMN].value = "  НЕ  бг ".into();
+        let mut last = first.clone();
+        last.number = 8;
+        let mut warnings = Vec::new();
+        assert_eq!(
+            crew_readiness(&[&first, &last], &mut warnings).as_deref(),
+            Some("Не БГ")
+        );
+        assert!(warnings.is_empty());
+        for (text, formula) in [("БГ", false), ("?", false), ("Не БГ", true), ("", true)] {
+            warnings.clear();
+            last.cells[CREW_READINESS_COLUMN].value = text.into();
+            last.cells[CREW_READINESS_COLUMN].has_formula = formula;
+            assert!(crew_readiness(&[&first, &last], &mut warnings).is_none());
+            assert_eq!(warnings.len(), 1);
+        }
     }
 
     #[test]

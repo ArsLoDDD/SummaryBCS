@@ -23,6 +23,12 @@
 .summary-pay-dates input { min-width: 0; }
 .summary-pay-dates .custom-select-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summary-pay-dates .bcs-data-icon-button { margin-top: 25px; }
+.summary-pay-report-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: end; gap: 12px; }
+.summary-pay-report-fields .custom-select-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary-pay-check { display: flex; align-items: center; gap: 9px; min-height: 40px; cursor: pointer; font-weight: 600; font-size: 13px; }
+.summary-pay-check input { flex: none; width: 17px; height: 17px; margin: 0; accent-color: #2563eb; }
+.summary-pay-sanction { display: grid; gap: 6px; padding: 10px 12px; background: #fff5df; border-radius: 6px; }
+.summary-pay-sanction p, .summary-pay-sanction .summary-pay-check { color: #734511; }
 .summary-pay-review { padding: 12px; border: 1px solid #d7e2ef; border-radius: 7px; background: #f9fbff; }
 .summary-pay-review summary { color: #234e91; font-weight: 600; cursor: pointer; }
 .summary-pay-review ul { padding: 0; margin: 12px 0 0; list-style: none; }
@@ -30,6 +36,7 @@
 .summary-pay-review li + li { border-top: 1px solid #e0e7ef; }
 .summary-pay-review p { margin-top: 10px; }
 @media (max-width: 660px) {
+  .summary-pay-report-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .summary-pay-unit-dates { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
   .summary-pay-unit-dates > :first-child { grid-column: 1 / -1; }
   .summary-pay-review li { grid-template-columns: minmax(0, 1fr) auto; }

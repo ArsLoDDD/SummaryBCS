@@ -339,6 +339,68 @@ fn stabilize_equipment_section(xml: &mut String) -> Result<(), String> {
     Ok(())
 }
 
+// Both forms use an A4 text width of 9,632 twips. Anchor one auto-height
+// paragraph to the lower margin even in readers that ignore section vAlign.
+pub(crate) const IMPRINT_FRAME: &str = r#"<w:framePr w:w="9632" w:hRule="auto" w:wrap="notBeside" w:vAnchor="margin" w:hAnchor="margin" w:xAlign="left" w:yAlign="bottom" w:vSpace="0" w:hSpace="0"/>"#;
+const IMPRINT_STYLE: &str = r#"<w:style w:type="paragraph" w:styleId="PbdImprint"><w:name w:val="PBD Imprint"/><w:basedOn w:val="Normal.0"/><w:pPr><w:keepLines/></w:pPr></w:style>"#;
+
+fn stabilize_imprint(xml: &mut String) -> Result<(), String> {
+    // Work on the trusted template, before any user text has been inserted.
+    let start = xml
+        .rfind(">Надруковано")
+        .ok_or("У шаблоні ПБД відсутні вихідні дані.")?;
+    let first = containing_element(xml, start, "w:p")?;
+    let date = xml[..first.start]
+        .rfind("{{report_date}}")
+        .ok_or("У шаблоні ПБД відсутня дата підпису.")?;
+    let signed = containing_element(xml, date, "w:p")?;
+    let spacers = &xml[signed.end..first.start];
+    if spacers.contains("<w:sectPr") || !xml_element_ranges(spacers, "w:r").is_empty() {
+        return Err("Неочікуваний вміст перед вихідними даними ПБД; текст не видалено.".into());
+    }
+    // Close the original section on the signed date itself, so neither a
+    // spacer nor a second page break can end up on an intermediate sheet.
+    let section = xml_element_ranges(xml, "w:sectPr")
+        .pop()
+        .filter(|range| range.start > first.end)
+        .ok_or("У шаблоні ПБД відсутній кінець секції.")?;
+    let original = &xml[section.clone()];
+    let size = xml_element(original, "w:pgSz").ok_or("Не знайдено розмір аркуша ПБД.")?;
+    let margins = xml_element(original, "w:pgMar").ok_or("Не знайдено поля аркуша ПБД.")?;
+    let end_props = xml[signed.clone()]
+        .rfind("</w:pPr>")
+        .ok_or("Не знайдено параметри дати підпису ПБД.")?;
+    let mut result = xml[signed.clone()].to_owned();
+    result.insert_str(end_props, original);
+
+    // A separate frame for every line can scatter them across multiple
+    // sheets. Preserve the original formatted runs and use soft breaks.
+    let block = &xml[first.start..section.start];
+    let paragraphs = xml_element_ranges(block, "w:p");
+    if paragraphs.len() != 6 {
+        return Err("У шаблоні ПБД очікується шість рядків вихідних даних.".into());
+    }
+    result.push_str(r#"<w:p><w:pPr><w:pStyle w:val="PbdImprint"/><w:keepLines/>"#);
+    result.push_str(IMPRINT_FRAME);
+    result.push_str(r#"<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="left"/><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:pPr>"#);
+    for (i, range) in paragraphs.into_iter().enumerate() {
+        if i > 0 {
+            result.push_str(r#"<w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:br/></w:r>"#);
+        }
+        let runs = block[range]
+            .split_once("</w:pPr>")
+            .and_then(|(_, body)| body.strip_suffix("</w:p>"))
+            .ok_or("Пошкоджено формат рядка вихідних даних ПБД.")?;
+        result.push_str(runs);
+    }
+    result.push_str(r#"</w:p><w:sectPr><w:type w:val="nextPage"/>"#);
+    result.push_str(&size);
+    result.push_str(&margins);
+    result.push_str(r#"<w:vAlign w:val="bottom"/><w:titlePg/></w:sectPr>"#);
+    xml.replace_range(signed.start..section.end, &result);
+    Ok(())
+}
+
 fn stabilize_signer_layout(xml: &mut String) -> Result<(), String> {
     // A borderless fixed-width table has the same alignment in Word and preview.
     const WIDTH: u32 = 9632;
@@ -556,6 +618,14 @@ fn document_xml(mut xml: String, document: &PbdDocument) -> Result<String, Strin
     xml = with_planning_recipient(&xml)?;
     stabilize_equipment_section(&mut xml)?;
     stabilize_signer_layout(&mut xml)?;
+    stabilize_imprint(&mut xml)?;
+    if document
+        .values
+        .get("arm_number")
+        .is_some_and(|value| !value.is_empty() && value.bytes().all(|b| b == b'_'))
+    {
+        xml = xml.replacen("АРМ № {{arm_number}}", "АРМ №{{arm_number}}", 1);
+    }
     let mut replacements = Vec::<(Range<usize>, String)>::new();
     let shelling_position = xml
         .find("{{shelling_rows}}")
@@ -732,7 +802,14 @@ fn render_template(template: &[u8], document: PbdDocument) -> Result<Vec<u8>, St
             if name.starts_with("word/") && name.ends_with(".xml") {
                 let xml = String::from_utf8(bytes)
                     .map_err(|_| "Не вдалося прочитати XML-частину шаблону ПБД.")?;
-                bytes = without_yellow_marking(&xml).into_bytes();
+                let mut xml = without_yellow_marking(&xml);
+                if name == "word/styles.xml" {
+                    let end = xml
+                        .rfind("</w:styles>")
+                        .ok_or("Неправильні стилі шаблону ПБД.")?;
+                    xml.insert_str(end, IMPRINT_STYLE);
+                }
+                bytes = xml.into_bytes();
             }
             writer
                 .write_all(&bytes)

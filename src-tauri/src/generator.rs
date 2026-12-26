@@ -1,7 +1,8 @@
 use crate::{
     bcs_rules::{
         assignment_key, battalion_unit, format_full_name, is_tvo_position, person_key,
-        tvo_delimiters, BATTALION_HEADERS, BATTALION_HEADING_MARKER,
+        tvo_delimiters, BATTALION_HEADERS, BATTALION_HEADING_MARKER, CREW_READINESS,
+        CREW_READINESS_COLUMN,
     },
     xlsx,
 };
@@ -148,6 +149,7 @@ pub struct StructureBlock {
     uav_name: String,
     #[serde(default)]
     crew_actual: u32,
+    readiness: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -242,6 +244,7 @@ struct PreparedBlock {
     work_sector: String,
     uav_name: String,
     crew_actual: u32,
+    readiness: String,
     people: Vec<PersonInput>,
     start_row: usize,
     end_row: usize,
@@ -602,6 +605,16 @@ fn prepare(
             0
         };
 
+        let readiness = match block.readiness.as_deref().map(str::trim) {
+            Some(value)
+                if require_complete_people
+                    && block.kind == BlockKind::Crew
+                    && !value.is_empty() =>
+            {
+                canonical(value, &CREW_READINESS, "БГ").map_err(block_error)?
+            }
+            _ => String::new(),
+        };
         normalized_blocks.push(PreparedBlock {
             id,
             parent,
@@ -616,6 +629,7 @@ fn prepare(
             work_sector,
             uav_name,
             crew_actual,
+            readiness,
             people: Vec::new(),
             start_row: 0,
             end_row: 0,
@@ -978,6 +992,11 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
         .zip(request.blocks.last())
         .map(|(first, last)| (first.start_row, last.end_row, first.parent.is_some()))
         .ok_or_else(|| "Структура порожня.".to_string())?;
+    let readiness_col = column(CREW_READINESS_COLUMN);
+    let with_readiness = request
+        .blocks
+        .iter()
+        .any(|block| !block.readiness.is_empty());
     let mut merges = vec!["A1:O2".to_string(), "A6:P6".to_string()];
     let mut sheet = String::from(
         "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"6\" topLeftCell=\"A7\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols>",
@@ -989,7 +1008,17 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             index + 1
         ));
     }
-    sheet.push_str(&format!("<col min=\"17\" max=\"{}\" width=\"0\" hidden=\"1\" customWidth=\"1\"/></cols><sheetData><row r=\"1\" ht=\"18\" customHeight=\"1\">", (16 + RANKS.len()).max(23 + BATTALION_HEADERS.len())));
+    let hidden_end = (16 + RANKS.len()).max(23 + BATTALION_HEADERS.len());
+    sheet.push_str(&format!(
+        r#"<col min="17" max="{hidden_end}" width="0" hidden="1" customWidth="1"/>"#
+    ));
+    if with_readiness {
+        let number = CREW_READINESS_COLUMN + 1;
+        sheet.push_str(&format!(
+            r#"<col min="{number}" max="{number}" width="12" customWidth="1"/>"#
+        ));
+    }
+    sheet.push_str(r#"</cols><sheetData><row r="1" ht="18" customHeight="1">"#);
     sheet.push_str(&text_cell(
         0,
         1,
@@ -1024,14 +1053,24 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             sheet.push_str(&text_cell(23 + offset, 4, marker, 0));
         }
     }
+    if with_readiness {
+        sheet.push_str(&text_cell(CREW_READINESS_COLUMN, 4, "БГ", 3));
+        merges.push(format!("{readiness_col}4:{readiness_col}5"));
+    }
     sheet.push_str("</row><row r=\"5\" ht=\"30\" customHeight=\"1\">");
     for index in 0..schema.headers.len() {
         sheet.push_str(&text_cell(index, 5, "", 3));
+    }
+    if with_readiness {
+        sheet.push_str(&text_cell(CREW_READINESS_COLUMN, 5, "", 3));
     }
     sheet.push_str("</row><row r=\"6\" ht=\"20\" customHeight=\"1\">");
     sheet.push_str(&text_cell(0, 6, &request.unit_name, 6));
     // Preserve the merged band's right edge in viewers that do not infer it.
     sheet.push_str(&text_cell(15, 6, "", 6));
+    if with_readiness {
+        sheet.push_str(&text_cell(CREW_READINESS_COLUMN, 6, "", 6));
+    }
     sheet.push_str("</row>");
 
     let mut crew_validation_cells = Vec::new();
@@ -1064,6 +1103,9 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             sheet.push_str(&text_cell(23, row, &parent.id, 0));
             sheet.push_str(&number_cell(24, row, i64::from(parent.strength), 0));
             sheet.push_str(&text_cell(25, row, BATTALION_HEADING_MARKER, 0));
+            if with_readiness {
+                sheet.push_str(&text_cell(CREW_READINESS_COLUMN, row, "", 6));
+            }
             sheet.push_str("</row>");
         }
         let formula_id = index * 4;
@@ -1078,6 +1120,12 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
         for block in group {
             let style = style_for(block);
             if block.slots > 1 {
+                if with_readiness {
+                    merges.push(format!(
+                        "{readiness_col}{}:{readiness_col}{}",
+                        block.start_row, block.end_row
+                    ));
+                }
                 for index in 0..10 {
                     merges.push(format!(
                         "{}{}:{}{}",
@@ -1211,6 +1259,14 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
                     sheet.push_str(&number_cell(24, row, i64::from(parent.strength), 0));
                     sheet.push_str(&text_cell(25, row, &block.name, 0));
                 }
+                if with_readiness {
+                    sheet.push_str(&text_cell(
+                        CREW_READINESS_COLUMN,
+                        row,
+                        if offset == 0 { &block.readiness } else { "" },
+                        style,
+                    ));
+                }
                 sheet.push_str("</row>");
                 // Avoid materializing a very large worksheet before the writer
                 // applies its XML size limit. The destination is still untouched.
@@ -1238,7 +1294,11 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let format_range = rows_for("A", "P");
+    let mut format_range = rows_for("A", "P");
+    if with_readiness {
+        format_range.push(' ');
+        format_range.push_str(&rows_for(&readiness_col, &readiness_col));
+    }
     let lookup = format!("IFERROR(LOOKUP(2,1/($H${anchor}:$H{anchor}&lt;&gt;&quot;&quot;),$H${anchor}:$H{anchor}),&quot;&quot;)");
     sheet.push_str(&format!(
         "<conditionalFormatting sqref=\"{format_range}\"><cfRule type=\"expression\" dxfId=\"8\" priority=\"1\"><formula>AND($T{anchor}=&quot;crew&quot;,{lookup}=&quot;Працюючий&quot;)</formula></cfRule><cfRule type=\"expression\" dxfId=\"4\" priority=\"2\"><formula>AND($T{anchor}=&quot;crew&quot;,{lookup}=&quot;Формується&quot;)</formula></cfRule><cfRule type=\"expression\" dxfId=\"9\" priority=\"3\"><formula>AND($T{anchor}=&quot;crew&quot;,{lookup}=&quot;Не активний&quot;)</formula></cfRule></conditionalFormatting>"
@@ -1261,6 +1321,18 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             CREW_STATUSES.iter().copied(),
             "Оберіть статус зі списку.",
         )?);
+        if with_readiness {
+            let ready_cells = crew_validation_cells
+                .iter()
+                .map(|row| format!("{readiness_col}{row}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            validations.push(inline_data_validation(
+                &ready_cells,
+                CREW_READINESS,
+                "Оберіть БГ або Не БГ.",
+            )?);
+        }
         validations.push(inline_data_validation(
             &j_cells,
             UAV_TYPES.iter().copied(),
@@ -1791,6 +1863,7 @@ mod tests {
                 work_sector: String::new(),
                 uav_name: String::new(),
                 crew_actual: 0,
+                readiness: None,
             },
             StructureBlock {
                 id: "crew-1".into(),
@@ -1806,6 +1879,7 @@ mod tests {
                 work_sector: "сектор-1".into(),
                 uav_name: "Назва БпАК".into(),
                 crew_actual: 4,
+                readiness: None,
             },
         ]
     }
@@ -2066,6 +2140,7 @@ mod tests {
             work_sector: "сектор відділення".into(),
             uav_name: "Ще зайві дані БпАК".into(),
             crew_actual: 0,
+            readiness: None,
         });
         let mut people = complete_people();
         people.push(PersonInput {
@@ -2220,6 +2295,7 @@ mod tests {
             work_sector: String::new(),
             uav_name: String::new(),
             crew_actual: 0,
+            readiness: None,
         });
 
         export_template(TemplateRequest {
@@ -2275,6 +2351,7 @@ mod tests {
             work_sector: String::new(),
             uav_name: String::new(),
             crew_actual: 0,
+            readiness: None,
         }];
         for index in 0..7 {
             parity_blocks.push(StructureBlock {
@@ -2298,6 +2375,7 @@ mod tests {
                 work_sector: String::new(),
                 uav_name: String::new(),
                 crew_actual: 2,
+                readiness: None,
             });
         }
         let mut people = vec![PersonInput {
@@ -2458,6 +2536,7 @@ mod tests {
             work_sector: String::new(),
             uav_name: String::new(),
             crew_actual: 0,
+            readiness: None,
         });
         source_blocks.push(StructureBlock {
             id: "temporary-acting".into(),
@@ -2473,6 +2552,7 @@ mod tests {
             work_sector: String::new(),
             uav_name: String::new(),
             crew_actual: 0,
+            readiness: None,
         });
         let mut people = complete_people();
         people.push(PersonInput {
@@ -2592,6 +2672,113 @@ mod tests {
         assert!(sheet.contains("ІВАНОВ Іван Іванович"));
         assert!(sheet.contains("<t xml:space=\"preserve\">=НЕ ФОРМУЛА</t>"));
         assert!(sheet.contains("<c r=\"F7\" s=\"171\"><v>4</v></c>"));
+    }
+
+    #[test]
+    fn readiness_round_trip_keeps_hidden_helpers_original_formulas_and_summary_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        for kind in [StructureType::Company, StructureType::Battalion] {
+            let mut paths = Vec::new();
+            let mut old_formulas = Vec::new();
+            for ready in [None, Some("БГ"), Some("Не БГ")] {
+                let mut structure = blocks();
+                if kind == StructureType::Battalion {
+                    for block in &mut structure {
+                        block.battalion_unit = Some("company1".into());
+                        block.battalion_strength = Some(5);
+                    }
+                }
+                structure[1].readiness = ready.map(String::from);
+                let path = dir.path().join(format!("{kind:?}-{}.xlsx", paths.len()));
+                export_filled_with_heading(
+                    FilledBcsRequest {
+                        unit_name: "ТЕСТ".into(),
+                        report_date: format!("0{}.10.2026", paths.len() + 1),
+                        structure_type: kind,
+                        authorized_strength: 5,
+                        blocks: structure,
+                        people: complete_people(),
+                        output_path: path.to_string_lossy().into_owned(),
+                    },
+                    "Заголовок".into(),
+                )
+                .unwrap();
+                let sheet = read_entry(&path, "xl/worksheets/sheet1.xml");
+                assert!(sheet
+                    .contains(r#"<col min="17" max="35" width="0" hidden="1" customWidth="1"/>"#));
+                assert!(sheet.contains("<formula1>$Q$3:$AI$3</formula1>"));
+                let formulas: Vec<_> = sheet
+                    .split("<f>")
+                    .skip(1)
+                    .map(|s| s.split_once("</f>").unwrap().0.to_owned())
+                    .collect();
+                assert!(!formulas.is_empty());
+                if ready.is_some() {
+                    assert_eq!(old_formulas, formulas);
+                    assert!(
+                        sheet.contains(r#"<col min="36" max="36" width="12" customWidth="1"/>"#)
+                    );
+                    assert!(sheet.contains(r#"mergeCell ref="AJ4:AJ5""#));
+                    assert!(sheet.contains("БГ,Не БГ"));
+                    // A battalion keeps the two management places before this crew.
+                    let first = if kind == StructureType::Company {
+                        7
+                    } else {
+                        10
+                    };
+                    assert!(
+                        sheet.contains(&format!(r#"mergeCell ref="AJ{first}:AJ{}""#, first + 2))
+                    );
+                } else {
+                    assert!(!sheet.contains(r#"<col min="36""#));
+                    assert!(!sheet.contains(r#"r="AJ"#));
+                    old_formulas = formulas;
+                }
+                let imported =
+                    crate::editor_import::import_bcs_editor(path.to_string_lossy().into_owned())
+                        .unwrap();
+                let result = serde_json::to_value(imported).unwrap();
+                assert_eq!(result["battalionHeading"], "Заголовок");
+                assert_eq!(result["peopleBySlot"].as_object().unwrap().len(), 5);
+                for block in result["blocks"].as_array().unwrap() {
+                    if block["kind"] == "crew" {
+                        assert_eq!(block["readiness"].as_str(), ready);
+                    } else {
+                        assert!(block.get("readiness").is_none());
+                    }
+                }
+                let snapshot = crate::bcs::snapshot_comparison_paths(vec![path
+                    .to_string_lossy()
+                    .into_owned()])
+                .unwrap();
+                assert_eq!(
+                    crate::bcs::comparison_snapshot_info(&snapshot)
+                        .unwrap()
+                        .personnel_count,
+                    5
+                );
+                if kind == StructureType::Battalion {
+                    let preview = serde_json::to_value(
+                        crate::bcs::preview_files(std::slice::from_ref(&path)).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(preview["totalRows"], 5);
+                    assert_eq!(preview["totalPersonnel"], 5);
+                }
+                paths.push(path);
+            }
+            let comparison = crate::bcs::compare_request(
+                serde_json::from_value(serde_json::json!({
+                    "beforePaths":[paths[0]], "afterPaths":[paths[2]],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(comparison).unwrap()["hasChanges"],
+                false
+            );
+        }
     }
 
     #[test]

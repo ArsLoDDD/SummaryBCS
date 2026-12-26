@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Download, FilePlus2, FileText, LoaderCircle, Pencil, RefreshCw, RotateCcw, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Download, FilePlus2, FileText, LoaderCircle, Pencil, RefreshCw, RotateCcw, Users, X } from "lucide-react";
 import { displayCrewDate } from "./crewRegister";
 import CustomSelect from "./CustomSelect";
+import { PbdCrewOverviewDialog } from "./PbdCrewOverviewDialog";
+import { summaryPersonnelOverview } from "./pbdPersonnelOverview";
 import { EditorDialog } from "./EditorDialog";
 import { moveUnit } from "./model";
 import { notifyTransient } from "./notifications";
@@ -25,7 +27,7 @@ const WORD_INPUT = [{ name: "Документ Word", extensions: ["docx", "doc"]
 const DOCX = [{ name: "Документ Word", extensions: ["docx"] }];
 type FormKey = keyof SummaryHeader;
 type Tab = "files" | "details" | "content" | "sign";
-type Dialog = "reset" | "check" | "revert" | { action: "rename" | "remove"; index: number };
+type Dialog = "crews" | "reset" | "check" | "revert" | { action: "rename" | "remove"; index: number };
 type Props = { state: PbdSummaryState; update: (state: PbdSummaryState) => void };
 
 const exportFields = ["recipient", "number", "shortName", "battalion", "regiment", "locality",
@@ -168,6 +170,8 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
   const report = useMemo(() => summaryDocument(state, parts), [state, parts]);
   const ready = native && loaded && !busy;
   const date = sources[0]?.date;
+  const personnel = useMemo(() => dialog === "crews" ? summaryPersonnelOverview(parts, sources, date, header, state.introductions) : [],
+    [dialog, parts, sources, date, header, state.introductions]);
   const labels: Record<Tab, string> = { files: `Підрозділи (${sources.length})`, details: "Реквізити", content: "Розділи", sign: "Підписи" };
   const missing = missingSummaryFields(header);
   const issues = parts.filter((p) => showWarning(state, p));
@@ -229,6 +233,7 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
     else exportDoc();
   }
   function confirm() {
+    if (dialog === "crews") return;
     try {
       if (dialog === "reset") { setFocus(undefined); update(newPbdSummary(header)); setShowPreview(false); setIndex(0); setTab("files"); }
       else if (dialog === "check") exportDoc();
@@ -249,6 +254,7 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
       <div className="ps-spacer"/>
       <button className="crew-button" disabled={!ready || !hasContent} onClick={() => setDialog("reset")}>Нове зведення</button>
       <button className="crew-button" disabled={!ready} onClick={() => add()}><FilePlus2 size={16}/>Додати ПБД</button>
+      {date && <button type="button" className="crew-button" disabled={!ready} onClick={() => setDialog("crews")}><Users size={16}/>Особовий склад</button>}
       <button className="crew-button primary" disabled={!ready || !date} onClick={requestExport}><Download size={16}/>Експорт DOCX</button>
       {date && <button className="crew-button ps-toggle" onClick={() => setShowPreview(!showPreview)}>{showPreview ? "Редактор" : "Перегляд"}</button>}
     </header>
@@ -303,7 +309,9 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
       </section>
       <PbdSummaryPreview report={report} native={native} focus={focus}/>
     </div>}
-    {dialog && <EditorDialog
+    {dialog === "crews" ? <PbdCrewOverviewDialog date={displayCrewDate(date)} sources={sources}
+      rows={personnel}
+      onClose={() => setDialog(null)} /> : dialog && <EditorDialog
       title={dialog === "reset" ? "Почати нове зведення?" : dialog === "check" ? "Перевірте перед експортом" : dialog === "revert" ? "Повернути автоматичний текст?" : dialog.action === "rename" ? "Назва підрозділу" : "Прибрати донесення?"}
       submitLabel={dialog === "reset" ? "Почати нове" : dialog === "check" ? "Зберегти як є" : dialog === "revert" ? "Повернути" : dialog.action === "rename" ? "Зберегти" : "Прибрати"}
       onSubmit={(event) => { event.preventDefault(); confirm(); }} onClose={() => setDialog(null)}

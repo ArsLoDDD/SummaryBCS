@@ -10,6 +10,7 @@ import {
   formatBlockName,
   formatFullName,
   isValidAttachedFrom,
+  isCrewReadiness,
   isSingletonBlockKind,
   normalizeLegacyBlockName,
   normalizedSlots,
@@ -212,6 +213,7 @@ export function normalizeEditorData(
       bro: uppercase(block.bro),
       workSector: uppercase(block.workSector),
     };
+    if (next.kind !== "crew" || !isCrewReadiness(next.readiness)) delete next.readiness;
     const linkedId = text(links[block.id]);
     if (usedIds.has(linkedId)) {
       positionByBlock[block.id] = linkedId;
@@ -297,6 +299,7 @@ export function updateEditorBlock(data: BcsEditorData, id: string, patch: Partia
     }
   }
   const nextBlock = { ...block, ...patch, id, slots };
+  if (nextBlock.kind !== "crew" || !isCrewReadiness(nextBlock.readiness)) delete nextBlock.readiness;
   const moved = nextBlock.battalionUnit !== block.battalionUnit;
   if (moved) {
     const sibling = data.blocks.find((item) => item.battalionUnit === nextBlock.battalionUnit);

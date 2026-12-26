@@ -28,6 +28,31 @@ function person(blockId: string, fullName: string, patch: Partial<PersonInput> =
 }
 
 describe("BCS editor shared data", () => {
+  it("keeps readiness per crew, independent of status and a shared position, and clears it on request", () => {
+    const data = normalizeEditorData([block("a", { positionName: "ТЕСТ" }), block("b", { positionName: "ТЕСТ" })], {});
+    expect(data.positionByBlock.a).toBe(data.positionByBlock.b);
+    expect(data.blocks[0]).not.toHaveProperty("readiness");
+    const ready = updateEditorBlock(data, "a", { readiness: "БГ" });
+    const assigned = updateEditorBlock(ready, "b", { readiness: "Не БГ" });
+    const saved = normalizeEditorData(JSON.parse(JSON.stringify(assigned.blocks)), {}, assigned.positions, assigned.positionByBlock);
+    expect(saved.blocks.map(({ readiness }) => readiness)).toEqual(["БГ", "Не БГ"]);
+    expect(saved.blocks.map(({ status }) => status)).toEqual(data.blocks.map(({ status }) => status));
+    const renamed = updateEditorBlock(saved, "a", { name: "нова назва", status: "Формується" });
+    expect(renamed.blocks[0].readiness).toBe("БГ");
+    expect(updateEditorBlock(renamed, "a", { readiness: undefined }).blocks[0]).not.toHaveProperty("readiness");
+    expect(data.blocks.every((item) => item.readiness === undefined)).toBe(true);
+  });
+
+  it("removes invalid readiness and never reuses readiness after changing a crew into another block kind", () => {
+    const data = normalizeEditorData([block("a", { readiness: "БГ" })], {});
+    const asDepartment = updateEditorBlock(data, "a", { kind: "department" });
+    expect(asDepartment.blocks[0]).not.toHaveProperty("readiness");
+    expect(updateEditorBlock(asDepartment, "a", { kind: "crew" }).blocks[0]).not.toHaveProperty("readiness");
+    expect(updateEditorBlock(asDepartment, "a", { kind: "crew", readiness: "Не БГ" }).blocks[0].readiness).toBe("Не БГ");
+    expect(normalizeEditorData([block("a", { kind: "department", readiness: "БГ" })], {}).blocks[0]).not.toHaveProperty("readiness");
+    expect(normalizeEditorData([block("a", { readiness: "?" as "БГ" })], {}).blocks[0]).not.toHaveProperty("readiness");
+  });
+
   it("retains and clears the recorded parent unit independently of the current block", () => {
     const data = normalizeEditorData([
       block("a", { kind: "attached", slots: 1 }),

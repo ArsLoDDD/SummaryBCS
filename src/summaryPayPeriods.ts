@@ -61,6 +61,10 @@ function covers(range: PayPeriod, date: string) {
   return range.from <= date && (!range.through || date <= range.through);
 }
 
+export function sanctionCovers(sanction: { from?: string; through?: string } | undefined, date: string) {
+  return !!sanction && (!sanction.from || date >= sanction.from) && (!sanction.through || date <= sanction.through);
+}
+
 export function payInService(profile: PayProfile | undefined, defaultStart: string, date: string): boolean {
   if (!validCrewDate(date)) return false;
   if (profile?.periods?.length) return profile.periods.some((entry) => covers(entry, date));

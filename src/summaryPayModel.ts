@@ -1,4 +1,5 @@
 import { validCrewDate } from "./crewRegister";
+import { validateReportPerson, type PayReportPerson } from "./summaryPayPerson";
 import { currentBcsPaymentDate } from "./paymentSources";
 import { currentPaymentMonth, isPaymentDayMarker, paymentBcsEvidence, paymentBcsStatusLabel,
   paymentDays, type PaymentDayChoice } from "./paymentsModel";
@@ -22,6 +23,17 @@ export function setPayProfile(state: SummaryPayState, id: string, value: PayProf
   if (profile.periods?.length || profile.units?.length) profiles[id] = profile;
   else delete profiles[id];
   return { ...state, profiles };
+}
+
+export function savePayCard(state: SummaryPayState, id: string, profile: PayProfile, person: PayReportPerson) {
+  const next = setPayProfile(state, id, profile);
+  const reportPeople = { ...state.reportPeople };
+  const details = validateReportPerson(person);
+  if (details.taxId || details.sanctions || details.attachedMonths) reportPeople[id] = details;
+  else delete reportPeople[id];
+  if (Object.keys(reportPeople).length) next.reportPeople = reportPeople;
+  else delete next.reportPeople;
+  return next;
 }
 
 interface History {
@@ -232,7 +244,8 @@ function rowFor(history: History, state: SummaryPayState, index: PaySourceIndex,
     if (active && unit) group = unit;
     return resolveCell(date, fact, pbd.get(date) ?? [], edits?.[date], active, autoUnit, unit, index.bcsDays.has(date), today);
   });
-  return { id, fullName: display.fullName, rank: display.rank, unit: group || display.unit, cells, firstSeen, lastSeen,
+  const sanction = state.reportPeople?.[id]?.sanctions?.[state.month];
+  return { id, ...(sanction ? { sanction } : {}), fullName: display.fullName, rank: display.rank, unit: group || display.unit, cells, firstSeen, lastSeen,
     servicePeriods: profile?.periods?.length ? profile.periods : [{ from: start }] };
 }
 

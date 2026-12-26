@@ -4,6 +4,7 @@ mod archive_io;
 mod bcs;
 mod bcs_rules;
 mod close_fallback;
+mod crew_bcs;
 mod crew_register;
 mod draft;
 mod editor_archive;
@@ -49,6 +50,18 @@ async fn export_summary(request: ExportRequest) -> Result<String, String> {
 #[tauri::command]
 async fn compare_bcs_files(request: ComparisonRequest) -> Result<ComparisonResult, String> {
     FILES.run(move || bcs::compare_request(request)).await
+}
+
+#[tauri::command]
+async fn import_crew_bcs(path: String) -> Result<crew_bcs::import::Workbook, String> {
+    FILES
+        .run(move || crew_bcs::import::read(std::path::Path::new(&path)))
+        .await
+}
+
+#[tauri::command]
+async fn export_crew_bcs(request: crew_bcs::CrewBcsRequest) -> Result<String, String> {
+    FILES.run(move || crew_bcs::export(request)).await
 }
 
 #[tauri::command]
@@ -455,6 +468,8 @@ pub fn run() {
             anonymizer::anon_export,
             import_bcs_files,
             export_summary,
+            import_crew_bcs,
+            export_crew_bcs,
             export_flight_plan,
             journal_render_day,
             editor_archive_init,

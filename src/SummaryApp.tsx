@@ -2,7 +2,7 @@ import BcsRankPanel from "./BcsRankPanel";
 import AnonymizerLauncher from "./AnonymizerLauncher";
 import { combineRanks, rankTotal } from "./bcsRanks";
 import { bcsFileName } from "./bcsFileName";
-import { type ReactNode, type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type Dispatch, type ReactNode, type Ref, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TransientNotification } from "./notifications";
 import { invoke } from "@tauri-apps/api/core";
 import WorkspaceCloseGuard from "./WorkspaceCloseGuard";
@@ -10,6 +10,7 @@ import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClos
 import { useNativeFileDrop } from "./useNativeFileDrop";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import CrewRegisterWorkspace from "./CrewRegisterWorkspace";
+import CrewBcsSummary from "./CrewBcsSummaryWorkspace";
 import FlightPlanSummary from "./FlightPlanSummary";
 import PbdSummary from "./PbdSummary";
 import LaunchActsWorkspace from "./LaunchActsWorkspace";
@@ -48,7 +49,7 @@ import {
   type SummaryPreview,
 } from "./summaryFiles";
 
-type AppTab = "summary" | "comparison";
+type AppTab = "summary" | "crews" | "comparison";
 type BaselineInfo = { date: string; label: string };
 
 function messageFrom(error: unknown): string {
@@ -75,7 +76,9 @@ export function SummaryUnitInfo({ unit }: { unit: UnitPreview }) {
   </div>;
 }
 
-function SummaryWorkflow({ active }: { active: boolean }) {
+function SummaryWorkflow({ active, settings, setSettings }: {
+  active: boolean; settings: SummaryBcsSettings; setSettings: Dispatch<SetStateAction<SummaryBcsSettings>>;
+}) {
   const [preview, setPreview] = useState<SummaryPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -83,7 +86,6 @@ function SummaryWorkflow({ active }: { active: boolean }) {
   const [continuous, setContinuous] = useState(false);
   const [strengthInput, setStrengthInput] = useState<string | null>(null);
   const native = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  const [settings, setSettings] = useState<SummaryBcsSettings>(emptySummaryBcsSettings);
   const [settingsReady, setSettingsReady] = useState(!native);
   const [settingsBlocked, setSettingsBlocked] = useState(false);
   const settingsRead = useRef<Promise<SummaryBcsSettings> | null>(null);
@@ -113,7 +115,7 @@ function SummaryWorkflow({ active }: { active: boolean }) {
     void settingsRead.current.then((saved) => { if (!disposed) { setSettings(saved); setSettingsReady(true); } })
       .catch((cause: unknown) => { if (!disposed) { setSettingsBlocked(true); setSettingsReady(true); setError(`${messageFrom(cause)} Збережені параметри не перезаписано.`); } });
     return () => { disposed = true; };
-  }, [native]);
+  }, [native, setSettings]);
   useEffect(() => {
     if (!native || !settingsReady || settingsBlocked) return;
     void settingsQueue.enqueue(JSON.stringify(settings)).catch((cause: unknown) => setError(`Не вдалося зберегти параметри БЧС: ${messageFrom(cause)}`));
@@ -655,12 +657,13 @@ function ComparisonWorkflow({ active }: { active: boolean }) {
 }
 
 export default function SummaryApp() {
+  const [settings, setSettings] = useState<SummaryBcsSettings>(emptySummaryBcsSettings);
   const [tab, setTab] = useState<AppTab>("summary");
   const [documentType, setDocumentType] = useState<"bcs" | "flight-plan" | "pbd" | "launch" | "payments">("bcs");
   const currentPbd = useRef<PbdSummaryState | null>(null);
   const [planView, setPlanView] = useState<"full" | "previous">("full");
   return (
-    <main className={`app-shell summary-shell${documentType !== "bcs" ? " summary-flight-active" : ""}`}>
+    <main className="summary-shell">
       <WorkspaceCloseGuard />
       <div className="document-tabs">
         <nav className="summary-document-list" role="tablist" aria-label="Тип документа">
@@ -675,35 +678,24 @@ export default function SummaryApp() {
       <SummaryPayWorkspace active={documentType === "payments"} />
       <PbdSummary active={documentType === "pbd"} currentPbd={currentPbd} />
       <LaunchActsWorkspace active={documentType === "launch"} currentPbd={currentPbd} />
-      <div hidden={documentType !== "bcs"}>
-      <nav className="summary-tabs" role="tablist" aria-label="Режим роботи">
-        <button
-          role="tab"
-          aria-selected={tab === "summary"}
-          className={tab === "summary" ? "active" : ""}
-          onClick={() => setTab("summary")}
-        >
-          Зведення
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === "comparison"}
-          className={tab === "comparison" ? "active" : ""}
-          onClick={() => setTab("comparison")}
-        >
-          Порівняння
-        </button>
-      </nav>
-
-      <div role="tabpanel" hidden={tab !== "summary"}>
-        <SummaryWorkflow active={documentType === "bcs" && tab === "summary"} />
+      <div className="summary-panel" hidden={documentType !== "bcs"}>
+        <nav className="summary-tabs" role="tablist" aria-label="Режим роботи">
+          <button role="tab" aria-selected={tab === "summary"} onClick={() => setTab("summary")}>Зведення</button>
+          <button role="tab" aria-selected={tab === "crews"} onClick={() => setTab("crews")}>Зведення БЧС екіпажів</button>
+          <button role="tab" aria-selected={tab === "comparison"} onClick={() => setTab("comparison")}>Порівняння</button>
+        </nav>
+        <div className="summary-bcs-body" role="tabpanel" hidden={tab !== "summary"}>
+          <SummaryWorkflow active={documentType === "bcs" && tab === "summary"} settings={settings} setSettings={setSettings} />
+        </div>
+        <div className="summary-bcs-body" role="tabpanel" hidden={tab !== "crews"}>
+          <CrewBcsSummary active={documentType === "bcs" && tab === "crews"} savedName={settings.battalionName} />
+        </div>
+        <div className="summary-bcs-body" role="tabpanel" hidden={tab !== "comparison"}>
+          <ComparisonWorkflow active={documentType === "bcs" && tab === "comparison"} />
+        </div>
       </div>
-      <div role="tabpanel" hidden={tab !== "comparison"}>
-        <ComparisonWorkflow active={documentType === "bcs" && tab === "comparison"} />
-      </div>
-      </div>
-      <div className="summary-flight-panel" hidden={documentType !== "flight-plan"}>
-        <nav className="summary-flight-subtabs" role="tablist" aria-label="Обробка планів польотів">
+      <div className="summary-panel" hidden={documentType !== "flight-plan"}>
+        <nav className="summary-tabs" role="tablist" aria-label="Обробка планів польотів">
           <button role="tab" aria-selected={planView === "full"} onClick={() => setPlanView("full")}>Зведення планів</button>
           <button role="tab" aria-selected={planView === "previous"} onClick={() => setPlanView("previous")}>Попередній облік</button>
         </nav>

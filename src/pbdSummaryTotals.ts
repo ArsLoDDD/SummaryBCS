@@ -193,3 +193,45 @@ export function totalFormLines(id: string, inputs: string[], date: string, optio
     incomplete: missing.size > 0,
   };
 }
+
+// Recover the individual counters of a single form without summing anything.
+// Preserve unrecognised lines and out-of-period captions for manual review.
+// Two identically labelled rows in a damaged form are not interchangeable.
+export function readPbdFormFields(id: "1" | "6.1" | "6.2", input: string, date: string) {
+  const form = layouts.get(id)!;
+  const dates = new Map([[periodStart, displayCrewDate(shiftReportDate(date, -1))], [periodEnd, displayCrewDate(date)]]);
+  const values: Record<string, string> = {};
+  const extra: string[] = [];
+  let index = 0;
+  let matched = 0;
+  let before = 0;
+  let after = 0;
+  for (const line of separate(id, input).split(/\r\n?|\n/u)) {
+    const text = comparable(line);
+    if (!text) continue;
+    if (!index && before < form.before.length && text === comparable(form.before[before])) { before++; continue; }
+    if (index === form.rows.length && after < form.after.length && text === comparable(form.after[after])) { after++; continue; }
+    let row = form.rows[index];
+    let match = row?.match.exec(text);
+    if (!match) {
+      // Continue past a missing row only for a label unique in this form.
+      // In particular, do not guess which of the two «Бойові» rows this is.
+      const candidates = form.rows.filter((other) => other.match.test(text));
+      if (candidates.length === 1 && form.rows.indexOf(candidates[0]) > index) {
+        row = candidates[0];
+        match = row.match.exec(text);
+        index = form.rows.indexOf(row);
+      }
+    }
+    if (!match || row.keys.some((key, i) => dates.has(key) && match[i + 1] !== dates.get(key))) {
+      extra.push(line);
+      continue;
+    }
+    for (const [i, key] of row.keys.entries()) {
+      if (!dates.has(key) && match[i + 1] !== "—") values[key] = match[i + 1];
+    }
+    index++;
+    matched++;
+  }
+  return { values, extra: extra.join("\n"), complete: matched === form.rows.length };
+}

@@ -2,7 +2,8 @@ import { validCrewDate } from "./crewRegister";
 import { isPaymentDayMarker, PAYMENT_OPTIONS, validPaymentMonth, type PaymentDayChoice } from "./paymentsModel";
 import { rosterNameKey } from "./rosterIdentity";
 import { validatePayProfile } from "./summaryPayPeriods";
-import type { PayFile, PayPbdFact, PayProfile, SummaryPayState } from "./summaryPayTypes";
+import { reportTextKeys, type PayFile, type PayPbdFact, type PayProfile, type PayReportSetup, type SummaryPayState } from "./summaryPayTypes";
+import { validateReportPerson } from "./summaryPayPerson";
 
 function invalid(): never {
   throw new Error("Дані обліку виплат у Summary пошкоджені або належать іншій версії. Вихідний запис збережено.");
@@ -29,6 +30,28 @@ export function validPayChoice(value: unknown): value is PaymentDayChoice {
 }
 export const paySourceKey = (file: Pick<PayFile, "kind" | "date">) => file.kind + ":" + file.date;
 
+function reportMonth(value: unknown): PayReportSetup {
+  if (!object(value) || !Array.isArray(value.independent) || !object(value.headers)) invalid();
+  const independent = value.independent.map((name) => string(name, true));
+  if (new Set(independent).size !== independent.length) invalid();
+  const headers = Object.fromEntries(Object.entries(value.headers).map(([key, item]) => {
+    if (!object(item) || (key !== "battalion" && !key.startsWith("unit:"))) invalid();
+    return [key, {
+      ...Object.fromEntries(reportTextKeys.filter((field) => item[field] !== undefined).map((field) => [field, string(item[field])])),
+      unitShortName: string(item.unitShortName), unitFullNameGenitive: string(item.unitFullNameGenitive),
+      militaryUnit: string(item.militaryUnit), signerPosition: string(item.signerPosition),
+      signerRank: string(item.signerRank), signerFullName: string(item.signerFullName), basisSecond: string(item.basisSecond),
+    }];
+  }));
+  if (value.approvals === undefined) return { independent, headers };
+  if (!Array.isArray(value.approvals) || value.approvals.length !== 5) invalid();
+  const approvals = value.approvals.map((item) => {
+    if (!object(item)) invalid();
+    return { text: string(item.text), position: string(item.position), rank: string(item.rank), fullName: string(item.fullName) };
+  });
+  return { independent, headers, approvals };
+}
+
 // A month contains thousands of repetitions of the same names, ranks and
 // positions. Keep one dictionary per draft, never the original Word/Excel data.
 export function serializeSummaryPay(state: SummaryPayState): string {
@@ -53,7 +76,8 @@ export function serializeSummaryPay(state: SummaryPayState): string {
   const files = state.files.map(pack);
   const review = state.review?.length ? state.review.map(pack) : undefined;
   return JSON.stringify({ version: 1, month: state.month, defaultStart: state.defaultStart, files, review,
-    dictionary: [...index.keys()], profiles: state.profiles, edits: state.edits });
+    dictionary: [...index.keys()], profiles: state.profiles, edits: state.edits,
+    reportPeople: state.reportPeople, reportMonths: state.reportMonths });
 }
 
 export function restoreSummaryPay(raw: unknown): SummaryPayState {
@@ -118,5 +142,20 @@ export function restoreSummaryPay(raw: unknown): SummaryPayState {
       edits[key][date(day)] = value;
     }
   }
-  return { version: 1, month: raw.month, defaultStart, files, profiles, edits, ...(review?.length ? { review } : {}) };
+  const state: SummaryPayState = { version: 1, month: raw.month, defaultStart, files, profiles, edits, ...(review?.length ? { review } : {}) };
+  if (raw.reportPeople !== undefined) {
+    if (!object(raw.reportPeople)) invalid();
+    state.reportPeople = Object.fromEntries(Object.entries(raw.reportPeople).map(([id, info]) => {
+      checkPersonId(id);
+      return [id, validateReportPerson(info)];
+    }));
+  }
+  if (raw.reportMonths !== undefined) {
+    if (!object(raw.reportMonths)) invalid();
+    state.reportMonths = Object.fromEntries(Object.entries(raw.reportMonths).map(([month, value]) => {
+      if (!validPaymentMonth(month)) invalid();
+      return [month, reportMonth(value)];
+    }));
+  }
+  return state;
 }

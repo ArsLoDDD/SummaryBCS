@@ -3,18 +3,20 @@ import { Plus, Trash2 } from "lucide-react";
 import CustomSelect from "./CustomSelect";
 import { EditorDialog } from "./EditorDialog";
 import { displayCrewDate } from "./crewRegister";
-import { paymentMonthLabel } from "./paymentsModel";
+import { paymentDays, paymentMonthLabel } from "./paymentsModel";
 import { payChoiceLabel } from "./summaryPayModel";
-import { buildPayPeriods, payInService, payUnitOnDate, validatePayProfile } from "./summaryPayPeriods";
+import { buildPayPeriods, payInService, payUnitOnDate, sanctionCovers, validatePayProfile } from "./summaryPayPeriods";
+import { reportPersonForMonth, type PayReportPerson } from "./summaryPayPerson";
 import type { PayPeriod, PayProfile, PayRow, PayUnitPeriod } from "./summaryPayTypes";
 import "./summaryPayCard.css";
 
 interface Props {
   row: PayRow;
   profile?: PayProfile;
+  reportPerson?: PayReportPerson;
   defaultStart: string;
   units: string[];
-  onSave: (profile: PayProfile) => void;
+  onSave: (profile: PayProfile, reportPerson: PayReportPerson) => void;
   onClose: () => void;
 }
 
@@ -53,15 +55,18 @@ function Remove({ label, onClick }: { label: string; onClick: () => void }) {
     title={label} onClick={onClick}><Trash2 size={16} /></button>;
 }
 
-function MonthReview({ row, draft, defaultStart }: { row: PayRow; draft: PayProfile; defaultStart: string }) {
-  const days = row.cells.flatMap((cell) => {
+function activeDays(row: PayRow, draft: PayProfile, defaultStart: string) {
+  return row.cells.flatMap((cell) => {
+    if (!payInService(draft, defaultStart, cell.date)) return [];
     const choice = cell.manual ?? cell.automatic ?? cell.choice;
-    if (!choice || !payInService(draft, defaultStart, cell.date)) return [];
     const unit = payUnitOnDate(draft, cell.date) ?? cell.autoUnit ?? cell.bcs?.unit ?? cell.unit;
     return [{ date: cell.date, unit, choice }];
   });
+}
+
+function MonthReview({ active, month }: { active: ReturnType<typeof activeDays>; month: string }) {
+  const days = active.flatMap(({ date, unit, choice }) => choice ? [{ date, unit, choice }] : []);
   const periods = buildPayPeriods(days);
-  const month = row.cells[0]?.date.slice(0, 7);
   return <details className="summary-pay-review">
     <summary>Звірка періодів{month && " · " + paymentMonthLabel(month)} · Днів із позначкою {days.length}</summary>
     {periods.length ? <ul>{periods.map(({ from, through, unit, choice }) => <li key={from}>
@@ -72,22 +77,53 @@ function MonthReview({ row, draft, defaultStart }: { row: PayRow; draft: PayProf
   </details>;
 }
 
-export function SummaryPayCard({ row, profile, defaultStart, units, onSave, onClose }: Props) {
+export function SummaryPayCard({ row, profile, reportPerson, defaultStart, units, onSave, onClose }: Props) {
   // Keep inherited dates implicit. Saving a unit change must not freeze today's
   // shared start date on a person who has no individual staffing periods.
   const [periods, setPeriods] = useState<PayPeriod[]>(() => profile?.periods ?? []);
   const [groups, setGroups] = useState<UnitDraft[]>(() => profile?.units ?? []);
+  const month = row.cells[0]?.date.slice(0, 7) ?? "";
+  const calendar = month ? paymentDays(month) : [];
+  const first = calendar[0] ?? "";
+  const last = calendar.at(-1) ?? "";
+  const saved = reportPerson?.sanctions?.[month];
+  const [taxId, setTaxId] = useState(reportPerson?.taxId ?? "");
+  const [attached, setAttached] = useState(reportPerson?.attachedMonths?.includes(month) ?? false);
+  const [sanction, setSanction] = useState(Boolean(saved));
+  const [from, setFrom] = useState(saved?.from ?? first);
+  const [through, setThrough] = useState(saved?.through ?? last);
+  const [order, setOrder] = useState(saved?.order ?? "");
+  const [reportUnit, setReportUnit] = useState(saved?.unit);
+  const [confirmed, setConfirmed] = useState(false);
   const visible = periods.length ? periods : [{ from: defaultStart }];
   const checked = readProfile(periods, groups);
+  const active = checked.value ? activeDays(row, checked.value, defaultStart) : [];
+  const validDates = calendar.includes(from) && calendar.includes(through) && from <= through;
+  const affected = validDates ? active.filter((day) => sanctionCovers({ from, through }, day.date)) : [];
+  const activeUnits = affected.map((day) => day.unit).filter(Boolean);
+  const reporting = reportUnit ?? activeUnits.at(-1) ?? "";
+  const validUnit = activeUnits.includes(reporting);
+  const needsConfirmation = sanction && (!saved || from !== (saved.from ?? first) || through !== (saved.through ?? last));
+  const incomplete = sanction && (!validUnit || !order.trim() || (needsConfirmation && !confirmed));
+  let report: PayReportPerson | undefined;
+  let reportError = "";
+  try {
+    if (!incomplete) {
+      const dates = from === first && through === last ? {} : { from, through };
+      report = reportPersonForMonth(reportPerson, month, taxId, sanction ? { order, unit: reporting, ...dates } : undefined, attached);
+    }
+  } catch (error) {
+    reportError = error instanceof Error ? error.message : "Перевірте дані для рапорту.";
+  }
   const options = Array.from(new Set(units.filter((name) => name.trim()))).map((label, i) => ({ label, value: String(i) }));
   const shared = defaultStart ? "Спільна дата · " + displayCrewDate(defaultStart) : "Спільну дату не вказано";
   function updateUnit(index: number, patch: Partial<UnitDraft>) {
     setGroups((items) => items.map((item, i) => i === index ? { ...item, ...patch } : item));
   }
   return <EditorDialog className="summary-pay-card" title={row.fullName} onClose={onClose}
-    closeOnBackdrop={false} submitDisabled={!checked.value} onSubmit={(e) => {
+    closeOnBackdrop={false} submitDisabled={!checked.value || !report} onSubmit={(e) => {
       e.preventDefault();
-      if (checked.value) onSave(checked.value);
+      if (checked.value && report) onSave(checked.value, report);
     }}>
     <div className="summary-pay-bio">
       <strong>{[row.rank, row.unit].filter(Boolean).join(" · ")}</strong>
@@ -144,6 +180,64 @@ export function SummaryPayCard({ row, profile, defaultStart, units, onSave, onCl
         <Plus size={15} />Додати підрозділ на період</button>
     </section>
     {checked.error && <p role="alert">{checked.error}</p>}
-    {checked.value && <MonthReview row={row} draft={checked.value} defaultStart={defaultStart} />}
+    <section>
+      <header><h4>Рапорт на ДВ</h4>{month && <span>{paymentMonthLabel(month)}</span>}</header>
+      <div className="summary-pay-report-fields">
+        <label className="bcs-data-field"><span>ІПН</span>
+          <input type="text" aria-label="ІПН для рапорту" autoComplete="off" maxLength={32767} value={taxId}
+            onChange={(event) => setTaxId(event.target.value)} />
+        </label>
+        <label className="summary-pay-check">
+          <input type="checkbox" checked={attached} onChange={(event) => setAttached(event.target.checked)} />
+          Підпорядкований командиру · розділ III
+        </label>
+      </div>
+      <p>Для підпорядкованих командиру дні на 100 000 грн за цей місяць друкуються в розділі III замість розділу I.</p>
+      <label className="summary-pay-check">
+        <input type="checkbox" aria-label="Стягнення з ненарахуванням" checked={sanction} onChange={(event) => {
+          setSanction(event.target.checked);
+          setConfirmed(false);
+        }} />
+        Стягнення з ненарахуванням
+      </label>
+      {sanction && <>
+        <div className="summary-pay-dates">
+          <label className="bcs-data-field"><span>Стягнення з</span>
+            <input type="date" required aria-label="Стягнення з" min={first} max={last} value={from}
+              onChange={(event) => { setFrom(event.target.value); setConfirmed(false); }} />
+          </label>
+          <label className="bcs-data-field"><span>До включно</span>
+            <input type="date" required aria-label="Стягнення до включно" min={from || first} max={last} value={through}
+              onChange={(event) => { setThrough(event.target.value); setConfirmed(false); }} />
+          </label>
+        </div>
+        <div className="summary-pay-report-fields">
+          <div className="bcs-data-field"><span>Подає стягнення</span>
+            <CustomSelect portal ariaLabel="Підрозділ, який подає стягнення" value={validUnit ? reporting : ""}
+              disabled={!activeUnits.length} options={[...new Set(activeUnits)].map((unit) => ({ label: unit, value: unit }))}
+              onChange={setReportUnit} />
+          </div>
+          <label className="bcs-data-field"><span>Наказ</span>
+            <input type="text" aria-label="Наказ про стягнення" required maxLength={32767} placeholder="Вид стягнення, номер і дата наказу"
+              value={order} onChange={(event) => setOrder(event.target.value)} />
+          </label>
+        </div>
+        {!validDates && <p role="alert">Вкажіть правильний період стягнення в межах місяця.</p>}
+        {checked.value && validDates && !validUnit && <p role="alert">{activeUnits.length
+          ? "Виберіть підрозділ з актуальних періодів обліку."
+          : "У цьому періоді немає днів у підрозділі. Перевірте дати або зніміть стягнення."}</p>}
+        <div className="summary-pay-sanction">
+          <p>З рапортів на 30 000, 100 000 і 10 000 грн буде виключено лише дні в штаті за вибраний період,
+            зокрема після переведення до іншого підрозділу.
+            Денний облік збережеться. Щоб повернути виплати до рапорту, зніміть позначку стягнення.</p>
+          {needsConfirmation && validDates && validUnit && <label className="summary-pay-check">
+            <input type="checkbox" required checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+            Підтверджую ненарахування за {displayCrewDate(from)}{through !== from && " – " + displayCrewDate(through)} · Днів у штаті {affected.length}
+          </label>}
+        </div>
+      </>}
+      {reportError && <p role="alert">{reportError}</p>}
+    </section>
+    {checked.value && <MonthReview active={active} month={month} />}
   </EditorDialog>;
 }

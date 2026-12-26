@@ -721,7 +721,7 @@ fn glyph_width(character: char) -> f64 {
     14.0 * em
 }
 
-fn wrapped_line_count(value: &str, column_width: f64) -> usize {
+pub(crate) fn wrapped_line_count(value: &str, column_width: f64) -> usize {
     // The reference workbook's Normal font is Calibri 11: its 7-pixel digit
     // advance is 5.25 points. Body text is separately Times New Roman 14.
     // Leave conservative room for cell padding, borders and substitution.

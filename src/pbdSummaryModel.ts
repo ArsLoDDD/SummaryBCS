@@ -1,4 +1,5 @@
 import { displayCrewDate, validCrewDate } from "./crewRegister";
+import { recoverSummaryImportNotes } from "./pbdImportNotes";
 import { mergeSummaryFilePaths } from "./summaryFiles";
 import { parsePbdSource, type ImportedPbdText, type PbdSummarySource } from "./pbdSummaryParse";
 import { mergeExpenses, mergeIssues } from "./pbdSummaryLists";
@@ -78,9 +79,12 @@ export interface PbdSummaryState {
   review: string[];
 }
 
+const imprintReference = "Пункт 1.1 Переліку відомостей ЗСУ, що становлять службову інформацію (ПСІ-2026)";
+const previousReference = imprintReference.replace("ПСІ-2026", "ПСІ-2025");
+
 export function newPbdSummary(previous?: SummaryHeader): PbdSummaryState {
   const fields = Object.fromEntries(Object.keys(SUMMARY_FIELDS).map((key) => [key, ""])) as SummaryHeader;
-  fields.reference = "Пункт 1.1 Переліку відомостей ЗСУ, що становлять службову інформацію (ПСІ-2025)";
+  fields.reference = imprintReference;
   return {
     version: 1, header: { ...fields, ...previous, number: "" }, sources: [], additions: {}, overrides: {}, review: [],
     introductions: {
@@ -104,6 +108,7 @@ function sourceValid(source: unknown): source is SummarySource {
   return isMap(source) && validText(source.fileName, 1000) && validText(source.path, 32768) && source.path.length > 0
     && validText(source.unit, 500) && !!unitKey(source.unit) && validText(source.date, 10) && validCrewDate(source.date)
     && validText(source.fingerprint, 128) && !!source.fingerprint && isParts(source.sections)
+    && [source.kspName, source.signerName, source.signerRank, source.author].every((s) => s === undefined || validText(s, 1000))
     && flagsValid(source.confirmedPeriod, ["6.1", "6.2"])
     && Array.isArray(source.warnings) && source.warnings.every((warning) => validText(warning, 4000));
 }
@@ -142,6 +147,7 @@ function validateState(v: unknown): asserts v is PbdSummaryState {
 export function restorePbdSummary(payload: string): PbdSummaryState {
   const state: unknown = JSON.parse(payload);
   validateState(state);
+  state.sources.forEach(recoverSummaryImportNotes);
   // Older text-only drafts may have Windows or classic Mac line breaks.
   for (const field of ["overrides", "additions"] as const) {
     for (const [id, text] of Object.entries(state[field])) {
@@ -458,8 +464,11 @@ export function summaryDocument(state: PbdSummaryState, parts = generateParts(st
     add("date", date + (who === "chief" ? "." : ""));
   }
   const workstation = summaryNumber(h.workstation);
-  add("imprint", ["Надруковано один примірник.", `Прим. № 1 – до справи №${summaryNumber(h.fileNumber) || "________"}`,
-    h.reference.trim(), workstation && "АРМ № " + workstation, h.author.trim() && "Виконав і надрукував: " + h.author.trim(), date].filter(Boolean).join("\n"));
+  const reference = h.reference.trim();
+  const useCurrent = !reference || (reference === previousReference && date.endsWith(".2026"));
+  add("imprint", ["Надруковано один примірник.", `Прим. № _____ – до справи №${summaryNumber(h.fileNumber) || "________"}`,
+    useCurrent ? imprintReference : reference, "АРМ №" + (workstation ? " " + workstation : "____________________________"),
+    "Виконав і надрукував " + (h.author.trim() || "____________________________"), date].join("\n"));
   return { lines };
 }
 

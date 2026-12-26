@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { join } from "@tauri-apps/api/path";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { Check, CircleAlert, Download, FilePlus2, Files, Pencil, X } from "lucide-react";
+import { Archive, ClipboardList, Download, FilePlus2, Files, LoaderCircle, Settings2, Upload } from "lucide-react";
+import { actStatus, LaunchActCard, LaunchEmpty, LaunchSources, type ActModalState as Modal } from "./LaunchActPanel";
 import { EditorDialog } from "./EditorDialog";
 import { displayCrewDate } from "./crewRegister";
 import { actFileName, buildActs, recordExport, removeReport, retire, type ActGroup, type LaunchState } from "./launchActs";
@@ -17,10 +18,8 @@ import { errorText } from "./usePbdSummaryDraft";
 import "./launchActs.css";
 
 type Tab = "reports" | "settings" | "history";
-type Modal = { mode: "edit"; source: number; index: number; entry: LaunchEntry }
-  | { mode: "remove" | "number"; source: number }
-  | { mode: "retire" | "act"; group: ActGroup }
-  | { mode: "replace"; source: number; report: LaunchReport };
+type Status = "all" | ReturnType<typeof actStatus>;
+const statuses: [Status, string][] = [["all", "Усі"], ["issues", "Перевірити"], ["ready", "Готові"], ["saved", "Збережені"], ["spent", "Списані"]];
 type Props = { active: boolean; currentPbd: { current: PbdSummaryState | null } };
 const DOCX = [{ name: "Документ Word", extensions: ["docx"] }];
 const INPUT = [{ name: "Підсумкове донесення", extensions: ["docx", "doc"] }];
@@ -91,17 +90,33 @@ function ActModal({ modal, state, busy, change, close }: {
   </EditorDialog>;
 }
 
+export function filterLaunchActs(all: ActGroup[], sourceFilter: string, day: string, status: Status) {
+  const bySource = sourceFilter ? all.filter((g) => g.report.fingerprint === sourceFilter) : all;
+  // An edit or exclusion can remove the last act for the selected day.
+  // Keep the filter in that case so the save action never jumps to another day.
+  const dates = [...new Set([...bySource.map((group) => group.document.date), ...(day ? [day] : [])])].sort();
+  const byDay = day ? bySource.filter((g) => g.document.date === day) : bySource;
+  const groups = status === "all" ? byDay : byDay.filter((g) => actStatus(g) === status);
+  const selected = groups.filter((g) => g.selected && !g.retired);
+  return { dates, byDay, groups, selected };
+}
+
 export default function LaunchActsWorkspace({ active, currentPbd }: Props) {
   const { ready, state, error, retry, busy, run } = useLaunchActs(active);
   const [tab, setTab] = useState<Tab>("reports");
   const [modal, setModal] = useState<Modal>();
   const [drag, setDrag] = useState(false);
-  const [filter, setFilter] = useState("");
+  const [day, setFilter] = useState("");
+  const [sourceKey, setSourceKey] = useState("");
+  const [status, setStatus] = useState<Status>("all");
   const all = useMemo(() => buildActs(state), [state]);
-  const dates = [...new Set(all.map((group) => group.document.date))];
-  const day = dates.includes(filter) ? filter : "";
-  const groups = day ? all.filter((g) => g.document.date === day) : all;
-  const selected = groups.filter((g) => g.selected && !g.retired);
+  const sourceFilter = state.reports.some((r) => r.fingerprint === sourceKey) ? sourceKey : "";
+  const { dates, byDay, groups, selected } = filterLaunchActs(all, sourceFilter, day, status);
+  function selectSource(key: string) {
+    setSourceKey(key);
+    setFilter("");
+    setStatus("all");
+  }
   const change: ChangeActs = (make, success) => run(async (commit) => { await commit(make()); success?.(); });
 
   function add(paths?: string[]) {
@@ -120,7 +135,7 @@ export default function LaunchActsWorkspace({ active, currentPbd }: Props) {
       if (reports.length > state.reports.length) {
         await commit({ ...state, reports });
         setTab("reports");
-        setFilter("");
+        selectSource("");
         notifyTransient("success", "Додано ПБД — " + (reports.length - state.reports.length) + ".");
       }
       if (failures.length) notifyTransient("warning", failures.join("\n"));
@@ -133,12 +148,14 @@ export default function LaunchActsWorkspace({ active, currentPbd }: Props) {
       if (!draft?.sources.length) throw new Error("Спочатку додайте донесення на вкладці ПБД або оберіть файл Word.");
       const report = currentLaunchReport(draft);
       const source = state.reports.findIndex((r) => r.fingerprint === report.fingerprint);
-      setFilter("");
+      selectSource("");
       if (source >= 0) setModal({ mode: "replace", source, report });
       else await commit({ ...state, reports: [...state.reports, report] });
     });
   }
-  useNativeFileDrop(active && ready && !modal && tab === "reports", (event) => {
+  const canDrop = active && ready && !modal && !busy && tab === "reports";
+  useEffect(() => { if (!canDrop) setDrag(false); }, [canDrop]);
+  useNativeFileDrop(canDrop, (event) => {
     const action = nativeFileDropAction(event, busy);
     setDrag(action.dragging);
     if (action.paths?.length) add(action.paths);
@@ -172,108 +189,71 @@ export default function LaunchActsWorkspace({ active, currentPbd }: Props) {
   if (!active) return null;
   if (!ready) return <div className="ps-empty">{error || "Відкриваємо облік актів…"}
     {error && <button className="crew-button" onClick={retry}>Повторити</button>}</div>;
-  return <section className={"ps-shell la-shell" + (drag ? " la-drag" : "")}>
+  const hasReports = tab === "reports" && state.reports.length > 0;
+  const blocked = selected.filter((g) => g.problems.length).length;
+  const settings = () => setTab("settings");
+  return <section className="ps-shell la-shell" aria-label="Акти пуску">
     <fieldset disabled={busy} className="la-fields">
-      <div className="ps-row ps-toolbar">
-        <nav className="ps-tabs ps-row" aria-label="Облік актів">
-          <button aria-pressed={tab === "reports"} onClick={() => setTab("reports")}>Акти за день</button>
-          <button aria-pressed={tab === "settings"} onClick={() => setTab("settings")}>Налаштування</button>
-          <button aria-pressed={tab === "history"} onClick={() => setTab("history")}>Списані · {state.spent.length}</button>
+      <header className="la-top">
+        <nav aria-label="Облік актів">
+          <button aria-pressed={tab === "reports"} onClick={() => setTab("reports")}><ClipboardList size={16}/>Акти за день</button>
+          <button aria-pressed={tab === "settings"} onClick={settings}><Settings2 size={16}/>Налаштування</button>
+          <button aria-pressed={tab === "history"} onClick={() => setTab("history")}><Archive size={16}/>Списані <span>{state.spent.length}</span></button>
         </nav>
-        <div className="ps-spacer"/>{busy && <span className="ps-status">Обробка…</span>}
-        {tab === "reports" && <>
+        {busy && <span className="la-progress" role="status"><LoaderCircle size={15} className="spin"/>Обробка…</span>}
+        {hasReports && <div className="la-buttons">
           <button className="crew-button" onClick={fromSummary}><Files size={16}/>З поточного ПБД</button>
-          <button className="crew-button" onClick={() => add()}><FilePlus2 size={16}/>Додати ПБД</button>
-          <button className="crew-button primary" disabled={!selected.length || selected.some((g) => g.problems.length > 0)}
-            onClick={() => exportGroups(selected)}><Download size={16}/>Зберегти вибрані · {selected.length}</button>
-        </>}
-      </div>
-      <div className="la-content" key={tab}>
-        {tab !== "reports" ? <LaunchInventory state={state} change={change} history={tab === "history"} busy={busy}/>
-        : !state.reports.length ? <div className="ps-empty">
-          <Files size={36}/><h3>Додайте ротний або зведений ПБД</h3>
-          <p>Перетягніть DOC чи DOCX або візьміть відкрите зведення. Для кожного підрозділу буде окремий акт за датою пуску.</p>
-          <button className="crew-button primary" onClick={() => add()}>Вибрати документи</button>
-          <button className="ps-link" onClick={() => setTab("settings")}>Налаштувати пул БпЛА та БК</button>
-        </div> : <div className="la-stack">
-          <h3>Джерела · {state.reports.length}</h3>
-          {state.reports.map((report, source) => {
-            const skipped = report.entries.flatMap((entry, index) => entry.excluded ? [{ entry, index }] : []);
-            return <div key={report.fingerprint} className="la-card la-stack">
-              <div className="ps-row la-flex">
-                <strong>{report.fileName}</strong><span>{displayCrewDate(report.date)}</span>
-                <button className="ps-link" onClick={() => setModal({ mode: "number", source })}>
-                  {report.number ? "ПБД № " + report.number : "Вказати номер ПБД"}<Pencil size={14}/></button>
-                <div className="ps-spacer"/>
-                <span className="ps-status">{report.entries.length ? "Записів · " + report.entries.length : "Записів про пуски не знайдено"}</span>
-                <button className="ps-link" aria-label="Прибрати ПБД" onClick={() => setModal({ mode: "remove", source })}><X size={18}/></button>
-              </div>
-              {!!report.warnings.length && <div className={report.reviewed ? "la-note" : "ps-warning"}>
-                <details><summary>Зауваження до ПБД та пункту 7 · {report.warnings.length}</summary>
-                  <ul>{report.warnings.map((message, i) => <li key={i}>{message}</li>)}</ul></details>
-                <label className="la-check"><input type="checkbox" checked={report.reviewed}
-                  onChange={() => change(() => replaceReport(state, source, { reviewed: !report.reviewed }))}/>Перевірено вручну</label>
-              </div>}
-              {!!skipped.length && <details><summary>Пропущено · {skipped.length}</summary>
-                {skipped.map(({ entry, index }) => <div key={index} className="ps-row">{entry.time} · {entry.name} · {entry.serial}
-                  <button className="ps-link" onClick={() => change(() => patchEntry(state, source, index, { excluded: false }))}>Повернути</button>
-                </div>)}</details>}
-            </div>;
-          })}
-          <div className="ps-row la-flex">
-            <h3>Акти · {groups.length}</h3>
-            {dates.length > 1 && <select aria-label="Показати акти за день" value={day} onChange={(event) => setFilter(event.target.value)}>
-              <option value="">Усі дати</option>
-              {dates.filter(Boolean).map((date) => <option key={date} value={date}>{displayCrewDate(date)}</option>)}
-            </select>}
-            <span className="ps-hint">Для кожного ПБД записи згруповано за підрозділом і датою пуску. Повторні номери блокують збереження.</span>
-            <div className="ps-spacer"/><button className="ps-link" onClick={() => setTab("settings")}>Відкрити довідник</button>
-          </div>
-          {groups.map((group) => {
-            const { document: doc, lines, problems, key, retired } = group;
-            return <article key={key} className="la-card la-stack">
-              <div className="ps-row la-flex">
-                <label className="la-check"><input type="checkbox" checked={group.selected && !retired} disabled={retired}
-                  onChange={() => change(() => setOption(state, group, doc.actNumber, !group.selected))}/>
-                  <strong>{doc.unit || "Уточніть підрозділ"} · {doc.date ? displayCrewDate(doc.date) : "Дата не вказана"}</strong>
-                </label>
-                <span className="ps-status">Пусків · {lines.length} · ПБД № {doc.reportNumber || "—"}</span>
-                <button className="ps-link" disabled={retired} onClick={() => setModal({ mode: "act", group })}>
-                  {doc.actNumber ? "Акт № " + doc.actNumber : "Вказати номер акта"}<Pencil size={14}/></button>
-                <div className="ps-spacer"/>
-                {!retired && <button className="crew-button" disabled={!!problems.length} onClick={() => exportGroups([group])}>Зберегти DOCX</button>}
-                {group.path && <button className="crew-button primary" onClick={() => setModal({ mode: "retire", group })}>Списати · {lines.length}</button>}
-              </div>
-              {retired ? <strong className="la-note">Усі номери вже списані</strong>
-                : problems.length ? <div className="la-alert"><CircleAlert size={16}/>{problems.join(" ")}</div>
-                : <div className="la-note"><Check size={16}/>{group.path ? "Збережено · " + group.path : "Номери, назви БпЛА та БК звірено з довідником"}</div>}
-              <div className="la-table"><table><thead><tr>
-                <th>Час</th><th>БпЛА</th><th>Заводський номер</th><th>БК</th><th>Перевірка</th><th/>
-              </tr></thead>
-              <tbody>{lines.map(({ entry, index, conflicts }) => <tr key={index}>
-                <td title={"Рядок " + entry.line}>{entry.time}</td><td>{entry.name || "—"}</td><td>{entry.serial || "—"}</td>
-                <td>{entry.ammunition || "—"}</td>
-                <td className={conflicts.length ? "la-red" : "la-ok"}>{conflicts.length ? conflicts.join(" ") : "Збіг"}</td>
-                <td><div className="ps-row">
-                  <button className="ps-link" onClick={() => setModal({ mode: "edit", source: group.source, index, entry })}>Уточнити</button>
-                  <button className="ps-link" onClick={() => change(() => patchEntry(state, group.source, index, { excluded: true }))}>Пропустити</button>
-                </div></td>
-              </tr>)}</tbody></table></div>
-              {!problems.length && <details>
-                <summary>Майно в акті · {doc.rows.length}</summary>
-                <div className="la-table"><table>
-                  <thead><tr><th>Назва військового майна</th><th>Заводський номер</th><th>Код номенклатури</th><th>Кількість</th><th>Ціна, грн</th></tr></thead>
-                  <tbody>{doc.rows.map((row, i) => <tr key={i}>
-                    <td>{row.name}</td><td>{row.serial || "—"}</td><td>{row.code || "—"}</td><td>{row.quantity}</td><td>{row.price || "—"}</td>
-                  </tr>)}</tbody>
-                </table></div>
-                {doc.rows.some((row) => !row.price) && <p className="ps-hint">Вказано не всі ціни. Загальна сума в акті залишиться порожньою.</p>}
-              </details>}
-            </article>;
-          })}
+          <button className="crew-button primary" onClick={() => add()}><FilePlus2 size={16}/>Додати ПБД</button>
         </div>}
+      </header>
+      <div className={"la-content" + (hasReports ? " la-reports" : "")} key={tab}>
+        {tab !== "reports" ? <LaunchInventory state={state} change={change} history={tab === "history"} busy={busy}/>
+          : !hasReports ? <LaunchEmpty add={() => add()} fromSummary={fromSummary} settings={settings}/>
+          : <>
+            <LaunchSources reports={state.reports} active={sourceFilter} select={selectSource}
+              open={setModal} settings={settings}
+              review={(index) => change(() => replaceReport(state, index, { reviewed: !state.reports[index].reviewed }))}
+              restore={(index, line) => change(() => patchEntry(state, index, line, { excluded: false }))}/>
+            <section className="la-results" aria-label="Акти за вибраними джерелами">
+              <header className="la-overview">
+                <div className="la-overview-title">
+                  <h2>Акти пуску</h2>
+                  {(day || dates.length > 1) && <select aria-label="Показати акти за день" value={day}
+                    onChange={(event) => { setFilter(event.target.value); setStatus("all"); }}>
+                    <option value="">Усі дати</option>
+                    {dates.filter(Boolean).map((date) => <option key={date} value={date}>{displayCrewDate(date)}</option>)}
+                  </select>}
+                  <button className="crew-button primary" disabled={!selected.length || !!blocked}
+                    onClick={() => exportGroups(selected)}><Download size={16}/>Зберегти вибрані · {selected.length}</button>
+                </div>
+                <div className="la-filters" role="group" aria-label="Стан акта">
+                  {statuses.map(([key, label]) => <button key={key} onClick={() => setStatus(key)} aria-pressed={status === key}>
+                    {label} <span>{key === "all" ? byDay.length : byDay.filter((g) => actStatus(g) === key).length}</span>
+                  </button>)}
+                </div>
+                {!!blocked && <p className="la-blocked">Вибрано актів із зауваженнями · {blocked}. Усуньте їх або зніміть позначки з цих актів.</p>}
+                {(sourceFilter || day || status !== "all") && <div className="la-scope">
+                  <span>Вибір і збереження діють у межах фільтра.</span>
+                  <button className="ps-link" onClick={() => selectSource("")}>Скинути фільтри</button>
+                </div>}
+              </header>
+              <div className="la-result-list" key={JSON.stringify([sourceFilter, day, status])}>
+                {!groups.length && <div className="la-no-results">
+                  <ClipboardList size={28}/>
+                  <strong>{all.length ? "Немає актів за цим фільтром" : "Немає записів для актів"}</strong>
+                  {all.length ? <button className="ps-link" onClick={() => selectSource("")}>Показати всі акти</button>
+                    : <p>Перевірте документи в джерелах і пропущені записи.</p>}
+                </div>}
+                {groups.map((group) => <LaunchActCard key={group.key} group={group} open={setModal}
+                  toggle={() => change(() => setOption(state, group, group.document.actNumber, !group.selected))}
+                  save={() => exportGroups([group])}
+                  skip={(index) => change(() => patchEntry(state, group.source, index, { excluded: true }))}/>)}
+              </div>
+            </section>
+          </>}
       </div>
     </fieldset>
+    {drag && tab === "reports" && !busy && <div className="la-drop-overlay" role="status"><Upload size={32}/>Відпустіть файли ПБД тут</div>}
     {modal && <ActModal modal={modal} state={state} change={change} busy={busy} close={() => setModal(undefined)} />}
   </section>;
 }
