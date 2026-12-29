@@ -1,3 +1,4 @@
+import { MAX_LOCATIONS, validLocationName } from "./bcsLocations";
 import { validPaymentAliases } from "./paymentAliases";
 import { editorPersonnelRows, normalizeEditorData, type BcsEditorData, type BcsPosition } from "./bcsEditorData";
 import { crewFlightData, FLIGHT_DATA_LABELS, LEGACY_FLIGHT_STRING_FIELDS, validFlightAircraftList, type FlightPlanByBlock } from "./flightPlan";
@@ -37,6 +38,7 @@ export interface WorkspaceDraft {
   blocks: StructureBlock[];
   peopleBySlot: Record<string, PersonInput>;
   positions?: BcsPosition[];
+  housingLocations?: string[];
   positionByBlock?: Record<string, string>;
   importWarnings?: string[];
   commanderByBlock?: Record<string, string>;
@@ -116,6 +118,8 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
       crewActual: typeof block.crewActual === "number" ? block.crewActual : kind === "crew" ? slots : 0,
     });
   }
+  if (raw.housingLocations !== undefined && (!Array.isArray(raw.housingLocations)
+    || raw.housingLocations.length > MAX_LOCATIONS || !raw.housingLocations.every(validLocationName))) return null;
   const people = record(raw.peopleBySlot);
   if (!people) return null;
   const peopleBySlot: Record<string, PersonInput> = {};
@@ -125,6 +129,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     if (["callsign", "phone", "positionIndex"].some((field) => person[field] !== undefined && typeof person[field] !== "string")) return null;
     if (person.paymentAliases !== undefined && !validPaymentAliases(person.paymentAliases)) return null;
     if (person.attachedFrom !== undefined && !isValidAttachedFrom(person.attachedFrom)) return null;
+    if (person.housingLocation !== undefined && !validLocationName(person.housingLocation)) return null;
     if (person.trainingLocation !== undefined && person.trainingLocation !== "unit" && person.trainingLocation !== "external") return null;
     if (person.attendanceHistoryFrom !== undefined && (typeof person.attendanceHistoryFrom !== "string" || !validCrewDate(person.attendanceHistoryFrom) || person.attendancePeriods === undefined)) return null;
     let attendancePeriods: AttendancePeriod[] | undefined;
@@ -136,6 +141,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     try { service = serviceFields(person); } catch { return null; }
     peopleBySlot[key] = {
       ...service,
+      ...(person.housingLocation ? { housingLocation: person.housingLocation } : {}),
       ...(person.paymentAliases ? { paymentAliases: structuredClone(person.paymentAliases) } : {}),
       ...(typeof person.callsign === "string" ? { callsign: person.callsign } : {}),
       ...(typeof person.phone === "string" ? { phone: person.phone } : {}),
@@ -174,8 +180,9 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     return { ...block, kind: "unassigned" };
   });
   const data = normalizeEditorData(
-    reconcileBlocksForStructure(structureType, preservedBlocks), peopleBySlot, raw.positions, raw.positionByBlock,
+    reconcileBlocksForStructure(structureType, preservedBlocks), peopleBySlot, raw.positions, raw.positionByBlock, raw.housingLocations,
   );
+  if ((data.housingLocations?.length ?? 0) > MAX_LOCATIONS) return null;
   if (structureType === "battalion" && data.blocks.some((block) => !block.battalionUnit)) return null;
   // Reconciliation may reveal hidden legacy rows. Check before allocating row objects.
   if (data.blocks.length > 2_000 || data.blocks.some((block) => block.slots > 2_000)

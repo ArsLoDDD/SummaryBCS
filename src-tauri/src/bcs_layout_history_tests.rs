@@ -388,6 +388,7 @@ fn unit(index: usize, date: &str) -> ParsedBcs {
         source_battalion_name: None,
         battalion_strength: None,
         unit_authorized_sum: None,
+        housing: None,
         rows: vec![
             crew,
             service_row,

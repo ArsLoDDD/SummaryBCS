@@ -259,3 +259,17 @@ describe("BCS imported and saved workspace restoration", () => {
     expect(Object.fromEntries(summary.locations).Загалом).toBe(74);
   });
 });
+
+it("restores assigned and empty locations without changing the payments source", () => {
+  const raw = legacyDraft();
+  const restored = restoreWorkspaceDraft({
+    ...raw,
+    housingLocations: ["Зала  1", "Порожня"],
+    peopleBySlot: { "management:0": { ...raw.peopleBySlot["management:0"], housingLocation: " зала 1 " } },
+  })!;
+  const reopened = restoreWorkspaceDraft(JSON.parse(JSON.stringify(restored.draft)))!;
+  expect(reopened.data.housingLocations).toEqual(["Зала 1", "Порожня"]);
+  expect(peopleForExport(reopened.data.blocks, reopened.data.peopleBySlot)[0].housingLocation).toBe("Зала 1");
+  expect(paymentBcsFingerprint(reopened.data)).toBe(paymentBcsFingerprint(restoreWorkspaceDraft(raw)!.data));
+  expect(restoreWorkspaceDraft({ ...raw, housingLocations: [" "] })).toBeNull();
+});

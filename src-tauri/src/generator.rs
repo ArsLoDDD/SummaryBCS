@@ -181,6 +181,8 @@ pub struct PersonInput {
     #[serde(default)]
     location: String,
     #[serde(default)]
+    housing_location: String,
+    #[serde(default)]
     note: String,
     // Editor-only fields still distinguish a partial record from an empty slot.
     callsign: Option<String>,
@@ -196,6 +198,7 @@ impl PersonInput {
             &self.full_name,
             &self.duties,
             &self.location,
+            &self.housing_location,
             &self.note,
             self.callsign.as_deref().unwrap_or_default(),
             self.phone.as_deref().unwrap_or_default(),
@@ -213,6 +216,7 @@ fn is_space(character: char) -> bool {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilledBcsRequest {
+    housing_locations: Option<Vec<String>>,
     unit_name: String,
     report_date: String,
     structure_type: StructureType,
@@ -255,6 +259,7 @@ struct PreparedBlock {
 
 #[derive(Debug)]
 struct PreparedRequest {
+    housing_locations: Option<Vec<String>>,
     unit_name: String,
     battalion_heading: String,
     report_date: String,
@@ -303,6 +308,7 @@ pub fn export_filled_with_heading(
         true,
         request.output_path,
     )?;
+    prepared.housing_locations = request.housing_locations;
     prepared.battalion_heading = validate_battalion_heading(&heading)?;
     export_prepared(&prepared)
 }
@@ -776,6 +782,7 @@ fn prepare(
         }
     }
     Ok(PreparedRequest {
+        housing_locations: None,
         unit_name,
         battalion_heading: String::new(),
         report_date,
@@ -805,11 +812,36 @@ fn section_for(kind: BlockKind, name: &str) -> String {
 fn export_prepared(request: &PreparedRequest) -> Result<String, String> {
     let schema = schema()?;
     let bcs_sheet = build_bcs_sheet(request, &schema)?;
-    xlsx::write_bcs_workbook(
+    let mut styles = bcs_styles();
+    let people = request.blocks.iter().flat_map(|block| &block.people);
+    // A missing directory denotes a legacy request or a blank template.
+    // An explicit empty directory still gets a sheet, preserving a cleared roster.
+    let locations = if request.housing_locations.is_some()
+        || people
+            .clone()
+            .any(|p| !p.housing_location.trim().is_empty())
+    {
+        Some(crate::bcs_locations::render(
+            request.housing_locations.as_deref().unwrap_or_default(),
+            people.map(|p| {
+                (
+                    p.housing_location.as_str(),
+                    p.full_name.as_str(),
+                    p.location.as_str(),
+                )
+            }),
+            &request.report_date,
+            &mut styles,
+        )?)
+    } else {
+        None
+    };
+    xlsx::write_bcs_with_locations(
         &request.output_path,
         &bcs_sheet,
-        &bcs_styles(),
+        &styles,
         include_str!("../resources/bcs-reference-theme.xml"),
+        locations.as_deref(),
     )?;
     Ok(request.output_path.to_string_lossy().into_owned())
 }
@@ -2460,6 +2492,7 @@ mod tests {
         }
 
         export_filled(FilledBcsRequest {
+            housing_locations: None,
             unit_name: "1 РУБАК".into(),
             report_date: "08.10.2026".into(),
             structure_type: StructureType::Company,
@@ -2504,6 +2537,7 @@ mod tests {
             })
             .collect();
         export_filled(FilledBcsRequest {
+            housing_locations: None,
             unit_name: "1 РУБАК".into(),
             report_date: "08.10.2026".into(),
             structure_type: StructureType::Company,
@@ -2533,6 +2567,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("omitted-filled.xlsx");
         let error = export_filled(FilledBcsRequest {
+            housing_locations: None,
             unit_name: "1 РУБАК".into(),
             report_date: "08.10.2026".into(),
             structure_type: StructureType::Company,
@@ -2552,6 +2587,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("incomplete-person.xlsx");
         let error = export_filled(FilledBcsRequest {
+            housing_locations: None,
             unit_name: "1 РУБАК".into(),
             report_date: "08.10.2026".into(),
             structure_type: StructureType::Company,
@@ -2642,6 +2678,7 @@ mod tests {
         });
 
         export_filled(FilledBcsRequest {
+            housing_locations: None,
             unit_name: "1 РУБАК".into(),
             report_date: "08.10.2026".into(),
             structure_type: StructureType::Company,
@@ -2728,6 +2765,7 @@ mod tests {
             ..PersonInput::default()
         };
         export_filled(FilledBcsRequest {
+            housing_locations: None,
             unit_name: "ТЕСТОВИЙ ПІДРОЗДІЛ".into(),
             report_date: "08.10.2026".into(),
             structure_type: StructureType::Company,
@@ -2762,6 +2800,7 @@ mod tests {
                 let path = dir.path().join(format!("{kind:?}-{}.xlsx", paths.len()));
                 export_filled_with_heading(
                     FilledBcsRequest {
+                        housing_locations: None,
                         unit_name: "ТЕСТ".into(),
                         report_date: format!("0{}.10.2026", paths.len() + 1),
                         structure_type: kind,
@@ -2859,6 +2898,7 @@ mod tests {
         let mut people = complete_people();
         people[2].rank = "рядовий".into();
         export_filled(FilledBcsRequest {
+            housing_locations: None,
             unit_name: "ТЕСТОВИЙ ПІДРОЗДІЛ".into(),
             report_date: "08.10.2026".into(),
             structure_type: StructureType::Company,
@@ -2898,6 +2938,7 @@ mod tests {
             ..PersonInput::default()
         };
         export_filled(FilledBcsRequest {
+            housing_locations: None,
             unit_name: "1 РУБАК".into(),
             report_date: "08.10.2026".into(),
             structure_type: StructureType::Company,

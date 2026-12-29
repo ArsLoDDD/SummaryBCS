@@ -45,6 +45,7 @@ fn unit(id: &str, name: &str, date: &str, authorized: i64, rows: Vec<BcsRow>) ->
         source_battalion_name: None,
         battalion_strength: None,
         unit_authorized_sum: None,
+        housing: None,
         rows,
     }
 }

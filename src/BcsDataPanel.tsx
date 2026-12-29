@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
-import { ArrowRightLeft, Building2, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, MapPin, Pencil, Plus, Search, Settings, Trash2, Users } from "lucide-react";
+import { ArrowRightLeft, Building2, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, House, MapPin, Pencil, Plus, Search, Settings, Trash2, Users } from "lucide-react";
 import { DEFAULT_BATTALION_HEADING } from "./bcsSettings";
 import { DOCUMENT_REQUISITE_FIELDS, type DocumentRequisites } from "./documentRequisites";
 import { BR_ACKNOWLEDGEMENTS_LIMIT, type BrAcknowledgement } from "./brFormModel";
@@ -53,6 +53,7 @@ import {
 } from "./structure";
 import BlockRoster, { assignmentChoices, blockChoices, MovePersonDialog, rosterBlockName } from "./BlockRoster";
 import BcsRankPanel from "./BcsRankPanel";
+import BcsLocationsPanel, { HousingLocationField } from "./BcsLocationsPanel";
 import type { RankBreakdown } from "./bcsRanks";
 import battalionUnits from "./shared/battalion-units.json";
 import { reconcileCrewCommanders } from "./editorShared";
@@ -92,7 +93,7 @@ interface Props {
   onAddBlock: (kind: BlockKind) => void;
 }
 
-export type BcsDataTab = "people" | "blocks" | "positions" | "settings";
+export type BcsDataTab = "people" | "blocks" | "positions" | "locations" | "settings";
 export interface BcsDataNavigation {
   tab: BcsDataTab;
   queries: Partial<Record<BcsDataTab, string>>;
@@ -103,6 +104,7 @@ export interface BcsDataNavigation {
   locationFilter: string;
   serviceFilter?: "admission" | "place" | "unconfirmed";
   addKind?: BlockKind;
+  housingSelection?: string;
 }
 
 type DocumentSettingsProps = Pick<Props, "unitName" | "onUnitNameChange" | "battalionHeading" | "onBattalionHeadingChange" | "documentRequisites" | "onDocumentRequisitesChange">;
@@ -572,6 +574,7 @@ export default function BcsDataPanel({ reportDate, navigation, scrollMemory, dat
         ["people", "Особовий склад", Users, personnel.length - vacant],
         ["blocks", "Підрозділи", Building2, unitBlocks.length],
         ["positions", "Позиції", MapPin, data.positions.length],
+        ["locations", "Локації", House, data.housingLocations?.length ?? 0],
       ] as const).map(([value, label, Icon, count]) => <button key={value} type="button" className={tab === value ? "active" : ""} aria-current={tab === value ? "page" : undefined} onClick={() => changeTab(value)}><Icon size={17} aria-hidden="true" /><span>{label}</span><span className="bcs-data-tab-count">{count}</span></button>)}
       <button type="button" className={tab === "settings" ? "active" : ""} aria-current={tab === "settings" ? "page" : undefined} onClick={() => changeTab("settings")}><Settings size={17} aria-hidden="true" /><span>Параметри</span></button>
     </nav>
@@ -580,7 +583,13 @@ export default function BcsDataPanel({ reportDate, navigation, scrollMemory, dat
     {tab === "settings" && <><BcsDocumentSettings unitName={unitName} onUnitNameChange={onUnitNameChange} battalionHeading={battalionHeading} onBattalionHeadingChange={onBattalionHeadingChange} documentRequisites={documentRequisites} onDocumentRequisitesChange={onDocumentRequisitesChange} /><BrTextCatalogSettings /></>}
 
     {conflict && <div className="bcs-roster-conflict" role="alert">{conflict}</div>}
-    {tab !== "settings" && <div className="bcs-data-toolbar">
+    {tab === "locations" && <BcsLocationsPanel data={data} personnel={personnel}
+      selected={nav.housingSelection} onSelect={(housingSelection) => setNav((previous) => ({ ...previous, housingSelection }))}
+      onSave={(next) => apply(() => next)}
+      onEdit={({ block, index, person }) => setPersonEditor({
+        source: { blockId: block.id, index }, blockId: block.id, person: { ...person },
+      })} />}
+    {tab !== "settings" && tab !== "locations" && <div className="bcs-data-toolbar">
       <label className="bcs-data-search"><Search size={17} aria-hidden="true" /><input aria-label="Пошук у даних БЧС" placeholder={tab === "people" ? (inBattalion ? "ПІБ, підрозділ, місце…" : "ПІБ, підрозділ, посада…") : tab === "blocks" ? "Назва, тип, позиція…" : "Позиція, БРО, сектор…"} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       {tab === "people" && <>
         {inBattalion && <div className="bcs-data-filter bcs-data-parent-filter">
@@ -741,7 +750,9 @@ export default function BcsDataPanel({ reportDate, navigation, scrollMemory, dat
             onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, positionIndex: event.target.value } })} />
           <small>У межах підрозділу менші індекси йдуть першими, посади без індексу — в кінці.</small>
         </label>
-        <label className={inBattalion ? "bcs-data-field bcs-data-wide" : "bcs-data-field"}><span>Де знаходиться</span><CustomSelect portal ariaLabel="Де знаходиться військовослужбовець" value={personEditor.person.location} options={[{ value: "", label: "Не вказано" }, ...Array.from(new Set([...LOCATIONS, ...(personEditor.person.location ? [personEditor.person.location] : [])])).map((value) => ({ value, label: value }))]} onChange={(location) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, location } })} /></label>
+        <label className="bcs-data-field"><span>Де знаходиться</span><CustomSelect portal ariaLabel="Де знаходиться військовослужбовець" value={personEditor.person.location} options={[{ value: "", label: "Не вказано" }, ...Array.from(new Set([...LOCATIONS, ...(personEditor.person.location ? [personEditor.person.location] : [])])).map((value) => ({ value, label: value }))]} onChange={(location) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, location } })} /></label>
+        <HousingLocationField locations={editingData.housingLocations} value={personEditor.person.housingLocation}
+          onChange={(housingLocation) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, housingLocation } })} />
         {inBattalion && reportDate !== undefined && <PersonServiceFields person={personEditor.person} reportDate={reportDate}
           onChange={(person) => setPersonEditor({ ...personEditor, person })} />}
         <label className="bcs-data-field bcs-data-wide"><span>Функціональні обов’язки</span><textarea rows={2} value={personEditor.person.duties} onChange={(event) => setPersonEditor({ ...personEditor, person: { ...personEditor.person, duties: event.target.value } })} /></label>

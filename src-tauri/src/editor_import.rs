@@ -27,6 +27,8 @@ pub struct ImportedEditorWorkspace {
     authorized_strength: u32,
     blocks: Vec<ImportedBlock>,
     people_by_slot: BTreeMap<String, ImportedPerson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    housing_locations: Option<Vec<String>>,
     warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     summary_units: Option<Vec<summary::ImportedSummaryUnit>>,
@@ -71,6 +73,8 @@ struct ImportedPerson {
     full_name: String,
     duties: String,
     location: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    housing_location: Option<String>,
     note: String,
 }
 
@@ -384,6 +388,7 @@ fn person_from_row(row: &SheetRow, block_id: &str) -> ImportedPerson {
         full_name: crate::bcs_rules::format_full_name(&value(row, 13)),
         duties: value(row, 14),
         location: value(row, 15),
+        housing_location: None,
         note: value(row, 16),
     }
 }
@@ -503,6 +508,28 @@ pub(crate) fn read_bcs_archive(
     let merges = read_merges(&mut archive)?;
     let mut workspace = import_sheet(rows, merges)?;
     summary::restore_unit_strengths(&mut workspace, &mut archive);
+    if let Some((locations, mut assignments)) =
+        crate::bcs_locations::read_from_archive(&mut archive)?
+    {
+        // Only the roster can create cards. Never attach by row number or reuse
+        // a status printed on the supplementary sheet.
+        for person in workspace.people_by_slot.values_mut() {
+            if !person.full_name.is_empty() {
+                person.housing_location =
+                    assignments.remove(&crate::bcs_rules::assignment_key(&person.full_name));
+            }
+        }
+        if !assignments.is_empty() {
+            push_warning(
+                &mut workspace.warnings,
+                format!(
+                    "На аркуші «Локації» є ПІБ, яких немає в БЧС ({}). Ці записи пропущено.",
+                    assignments.len()
+                ),
+            );
+        }
+        workspace.housing_locations = Some(locations);
+    }
     Ok(workspace)
 }
 
@@ -1154,6 +1181,7 @@ fn parse_workspace(
         authorized_strength,
         blocks,
         people_by_slot,
+        housing_locations: None,
         warnings,
         summary_units: summary.map(|layout| layout.units),
     })
@@ -1419,6 +1447,7 @@ mod tests {
                 full_name: "ТЕСТОВИЙ Один".into(),
                 duties: "Обов’язки один".into(),
                 location: "На позиції".into(),
+                housing_location: None,
                 note: "Примітка один".into(),
             }
         );
@@ -1740,6 +1769,36 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(original_people, restored_people);
+    }
+
+    #[test]
+    fn editor_restores_housing_by_person_without_changing_daily_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("housing.xlsx");
+        let request = serde_json::from_value(json!({
+            "unitName":"Тестова рота", "reportDate":"14.12.2026",
+            "structureType":"company", "authorizedStrength":3, "outputPath":path,
+            "blocks":[{"id":"m","kind":"companyManagement","name":"Управління роти","slots":3}],
+            "housingLocations":["Перша", "Порожня", "Друга"],
+            "people":[
+                {"blockId":"m","fullName":"ТЕСТОВИЙ Перший","rank":"солдат","location":"ВІДП","housingLocation":"Друга"},
+                {"blockId":"m","fullName":"ТЕСТОВИЙ Другий","rank":"солдат","location":"ПУ"},
+                {"blockId":"m","fullName":"ТЕСТОВИЙ Третій","rank":"солдат","location":"На позиції","housingLocation":"Перша"}
+            ]
+        })).unwrap();
+        crate::generator::export_filled(request).unwrap();
+        let restored = import_bcs_editor(path.to_string_lossy().into_owned()).unwrap();
+        let json = serde_json::to_value(restored).unwrap();
+        assert_eq!(
+            json["housingLocations"],
+            json!(["Перша", "Порожня", "Друга"])
+        );
+        let people = &json["peopleBySlot"];
+        assert_eq!(people["imported-row-7:0"]["housingLocation"], "Друга");
+        assert_eq!(people["imported-row-7:0"]["location"], "ВІДП");
+        assert!(people["imported-row-7:1"].get("housingLocation").is_none());
+        assert_eq!(people["imported-row-7:2"]["housingLocation"], "Перша");
+        assert_eq!(people["imported-row-7:2"]["location"], "На позиції");
     }
 
     #[test]

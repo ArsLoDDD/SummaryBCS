@@ -56,6 +56,8 @@ export interface PersonInput {
   attachedFrom?: string;
   callsign?: string;
   phone?: string;
+  /** Standing assignment, independent of the daily BCS status. */
+  housingLocation?: string;
   trainingLocation?: "unit" | "external";
   attendancePeriods?: AttendancePeriod[];
   attendanceHistoryFrom?: string;
@@ -80,6 +82,7 @@ export interface WorkspaceRequest {
 }
 
 export interface EditorRequest extends WorkspaceRequest {
+  housingLocations?: string[];
   people: PersonInput[];
 }
 
@@ -426,6 +429,7 @@ function hasMeaningfulText(value: string): boolean {
 export function personHasAnyData(person: PersonInput): boolean {
   return Boolean(person.staffSince || person.territory || person.serviceHistory?.length
     || person.trainingLocation || person.attendanceHistoryFrom || person.attendancePeriods?.length) || [
+    person.housingLocation ?? "",
     person.callsign ?? "",
     person.phone ?? "",
     person.attachedFrom ?? "",

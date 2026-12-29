@@ -952,3 +952,70 @@ fn battalion_conflicting_totals_and_out_of_range_totals_are_rejected() {
         assert!(parse_file(&path).is_err());
     }
 }
+
+#[test]
+fn housing_merges_companies_and_reads_current_attendance_without_changing_other_sheets() {
+    const MAIN: &str = "xl/worksheets/sheet1.xml";
+    let dir = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for (index, name) in ["Береза", "  БЕРЕЗА  "].iter().enumerate() {
+        let path = dir.path().join(format!("unit{index}.xlsx"));
+        let request = json!({
+            "unitName":format!("Рота {}",index+1),"reportDate":"29.12.2026",
+            "structureType":"company","authorizedStrength":2,"outputPath":path,
+            "blocks":[{"id":"m","kind":"companyManagement","name":"Управління роти","slots":2}],
+            "housingLocations":[name,"Порожня"],
+            "people":[
+                {"blockId":"m","rank":"солдат","fullName":format!("ПЕРШИЙ-{index} Тестовий"),"location":"ПУ","housingLocation":name},
+                {"blockId":"m","rank":"солдат","fullName":format!("ДРУГИЙ-{index} Тестовий"),"location":"На позиції","housingLocation":name}
+            ]
+        });
+        crate::generator::export_filled(serde_json::from_value(request).unwrap()).unwrap();
+        assert!(!part(&path, MAIN).to_uppercase().contains("БЕРЕЗА"));
+        assert!(part(&path, MAIN).contains("солдат"));
+        let locations = part(&path, "xl/worksheets/sheet2.xml");
+        assert!(!locations.contains("Звання") && !locations.contains("солдат"));
+        let imported =
+            crate::editor_import::import_bcs_editor(path.to_string_lossy().into()).unwrap();
+        let restored = serde_json::to_value(imported).unwrap();
+        assert_eq!(restored["housingLocations"][1], "Порожня");
+        assert_eq!(
+            restored["peopleBySlot"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|p| p["housingLocation"].is_string())
+                .count(),
+            2
+        );
+        paths.push(path);
+    }
+    // Change one daily status only on the main sheet after exporting the roster.
+    rewrite(&paths[0], MAIN, |xml| {
+        xml.replacen(">ПУ</t>", ">ВІДП</t>", 1)
+    });
+    let mut units = parse_collection(&paths).unwrap();
+    let output = dir.path().join("summary.xlsx");
+    export_workbook(&output, &units).unwrap();
+    let mut archive = ZipArchive::new(File::open(&output).unwrap()).unwrap();
+    let (names, links) = crate::bcs_locations::read_from_archive(&mut archive)
+        .unwrap()
+        .unwrap();
+    assert_eq!(names, ["Береза", "Порожня"]);
+    assert_eq!(links.len(), 4);
+    let rows = xlsx::read_sheet(&mut archive, "Локації").unwrap();
+    assert_eq!(cell(&rows[0], 6).value, "4");
+    assert_eq!(cell(&rows[0], 8).value, "1");
+    let locations = part(&output, "xl/worksheets/sheet3.xml");
+    assert!(locations.contains("Відпустка"));
+    assert!(!locations.contains("Звання") && !locations.contains("солдат"));
+    for unit in &mut units {
+        unit.housing = None;
+    }
+    let legacy = dir.path().join("legacy.xlsx");
+    export_workbook(&legacy, &units).unwrap();
+    for target in [MAIN, "xl/worksheets/sheet2.xml"] {
+        assert_eq!(part(&output, target), part(&legacy, target));
+    }
+    assert!(!part(&legacy, "xl/workbook.xml").contains("Локації"));
+}

@@ -1,3 +1,4 @@
+import { locationKey, normalizeLocationName, normalizeLocations } from "./bcsLocations";
 import { withPreviousName } from "./paymentAliases";
 import { nameConflict } from "./rosterIdentity";
 import { attendanceHistoryBoundary, restoreAttendancePeriods } from "./attendancePeriods";
@@ -44,6 +45,7 @@ export interface BcsEditorData {
   blocks: StructureBlock[];
   peopleBySlot: Record<string, PersonInput>;
   positions: BcsPosition[];
+  housingLocations?: string[];
   positionByBlock: Record<string, string>;
 }
 
@@ -114,6 +116,7 @@ function normalizedPerson(person: Partial<PersonInput> | undefined, blockId: str
   const attendanceHistoryFrom = attendanceHistoryBoundary(person?.attendanceHistoryFrom, attendancePeriods ?? []);
   return {
     ...serviceFields(person),
+    ...(person?.housingLocation ? { housingLocation: normalizeLocationName(person.housingLocation) } : {}),
     ...(person?.paymentAliases ? { paymentAliases: person.paymentAliases } : {}),
     ...(typeof person?.callsign === "string" ? { callsign: person.callsign } : {}),
     ...(typeof person?.phone === "string" ? { phone: person.phone } : {}),
@@ -167,6 +170,7 @@ export function normalizeEditorData(
   peopleBySlot: Record<string, PersonInput>,
   rawPositions?: unknown,
   rawLinks?: unknown,
+  rawLocations?: readonly string[],
 ): BcsEditorData {
   const positions: BcsPosition[] = [];
   const usedIds = new Set<string>();
@@ -257,7 +261,16 @@ export function normalizeEditorData(
     index++;
     unassigned.slots = Math.max(unassigned.slots, index);
   }
-  return projectPositions({ blocks: sortBlocksByBcsOrder(normalizedBlocks), peopleBySlot: normalizedPeople, positions, positionByBlock });
+  // Empty locations survive roster edits. A restored card may also refer to
+  // a location that was not present in the saved directory.
+  const members = Object.values(normalizedPeople).filter((p) => p.housingLocation);
+  const housingLocations = normalizeLocations([...(rawLocations ?? []), ...members.map((p) => p.housingLocation!)]);
+  const canonical = new Map(housingLocations.map((name) => [locationKey(name), name]));
+  for (const person of members) person.housingLocation = canonical.get(locationKey(person.housingLocation!));
+  return projectPositions({
+    blocks: sortBlocksByBcsOrder(normalizedBlocks), peopleBySlot: normalizedPeople, positions, positionByBlock,
+    ...(rawLocations || housingLocations.length ? { housingLocations } : {}),
+  });
 }
 
 function requireBlock(data: BcsEditorData, blockId: string): StructureBlock {

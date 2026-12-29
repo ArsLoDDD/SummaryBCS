@@ -21,6 +21,7 @@
 }
 
 .bcs-data-tabs {
+  overflow-x: auto;
   position: sticky;
   top: 0;
   z-index: 3;
@@ -32,6 +33,7 @@
 }
 
 .bcs-data-tabs > button {
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;

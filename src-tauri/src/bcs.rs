@@ -91,6 +91,10 @@ impl BcsRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ParsedBcs {
+    // All chapters in a battalion workbook share one directory. Keep it out
+    // of the comparison snapshot and the main sheet.
+    #[serde(skip)]
+    housing: Option<std::sync::Arc<crate::bcs_locations::Membership>>,
     id: String,
     path: PathBuf,
     file_name: String,
@@ -1065,7 +1069,15 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         (strengths, None)
     };
 
+    let housing = if is_summary {
+        None
+    } else {
+        crate::bcs_locations::read_from_archive(&mut archive)
+            .map_err(|error| format!("«{file_name}» — {error}"))?
+            .map(std::sync::Arc::new)
+    };
     Ok(ParsedBcs {
+        housing,
         battalion_unit: None,
         source_battalion_name: None,
         battalion_strength,
@@ -3148,12 +3160,16 @@ fn write_summary_package(
     path: &Path,
     bcs_sheet: &str,
     analytics_sheet: &str,
+    locations_sheet: Option<&str>,
     charts: &[ChartSpec],
     styles: &str,
     theme: &str,
 ) -> Result<(), String> {
     xlsx::validate_export_sheet_size(bcs_sheet)?;
     xlsx::validate_export_sheet_size(analytics_sheet)?;
+    if let Some(sheet) = locations_sheet {
+        xlsx::validate_export_sheet_size(sheet)?;
+    }
     let file = File::create(path).map_err(|_| "Не вдалося створити Excel-файл.".to_string())?;
     let mut archive = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -3184,14 +3200,12 @@ fn write_summary_package(
         ("xl/worksheets/sheet2.xml", analytics_sheet),
         ("xl/worksheets/_rels/sheet2.xml.rels", sheet_rels),
     ];
-    for (name, content) in fixed_files {
-        archive
-            .start_file(name, options)
-            .map_err(|_| "Не вдалося сформувати Excel-файл.".to_string())?;
-        archive
-            .write_all(content.as_bytes())
-            .map_err(|_| "Не вдалося записати Excel-файл.".to_string())?;
-    }
+    xlsx::write_bcs_parts(
+        &mut archive,
+        options,
+        &fixed_files,
+        locations_sheet.map(|sheet| (3, sheet)),
+    )?;
     archive
         .start_file("xl/drawings/drawing1.xml", options)
         .map_err(|_| "Не вдалося сформувати Excel-файл.".to_string())?;
@@ -3243,6 +3257,31 @@ fn export_workbook_with_heading(
     battalion_name: Option<&str>,
 ) -> Result<(), String> {
     export_workbook_with_titles(path, units, continuous, battalion_name, None, None)
+}
+
+/// Join the named assignments to this report's primary roster. Recalculate
+/// status from the source БЧС even if its location sheet was exported earlier.
+fn summary_locations(units: &[ParsedBcs], styles: &mut String) -> Result<Option<String>, String> {
+    let mut sources = HashSet::new();
+    let mut names = Vec::new();
+    let mut people = Vec::new();
+    for unit in units {
+        let Some(housing) = &unit.housing else {
+            continue;
+        };
+        if sources.insert(&unit.path) {
+            names.extend(housing.0.iter().cloned());
+        }
+        for row in &unit.rows {
+            if let Some(name) = housing.1.get(&assignment_key(&row.full_name)) {
+                people.push((name.as_str(), row.full_name.as_str(), row.location.as_str()));
+            }
+        }
+    }
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    crate::bcs_locations::render(&names, people, &units[0].date, styles).map(Some)
 }
 
 fn export_workbook_with_titles(
@@ -3368,12 +3407,15 @@ fn export_workbook_with_titles(
         &schema.locations,
         (fixed.is_none() && total != unit_sum).then_some((total, unit_sum)),
     )?;
+    let mut styles = bcs_styles();
+    let locations_sheet = summary_locations(units, &mut styles)?;
     write_summary_package(
         path,
         &sheet,
         &analytics_sheet,
+        locations_sheet.as_deref(),
         &charts,
-        &bcs_styles(),
+        &styles,
         include_str!("../resources/bcs-reference-theme.xml"),
     )
 }
@@ -3616,6 +3658,7 @@ mod tests {
             source_battalion_name: None,
             battalion_strength: None,
             unit_authorized_sum: None,
+            housing: None,
             rows: vec![BcsRow {
                 color_key: "crew-working".into(),
                 group_key: format!("group-{unit}"),

@@ -333,7 +333,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       return { ...current, commanderByBlock: reconcileCrewCommanders(current.data, current.data, selected) };
     });
   }, []);
-  const { blocks, peopleBySlot, positions, positionByBlock } = editorData;
+  const { blocks, peopleBySlot, positions, positionByBlock, housingLocations } = editorData;
   const [editorTab, setEditorTab] = useState<"bcs" | "data">("bcs");
   const currentView = view ?? editorTab;
   const [crewTab, setCrewTab] = useState(false);
@@ -476,9 +476,9 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     version: 1, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate,
     ...(structureType === "battalion" ? { battalionTotal: true } : {}),
     ...(isEditor ? { followToday } : {}), paymentDataDate: core.paymentDataDate ?? null, paymentDataFingerprint: core.paymentDataFingerprint, paymentAccounting: core.paymentAccounting, structureType, authorizedStrength,
-    blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock,
+    blocks, peopleBySlot, positions, positionByBlock, housingLocations, commanderByBlock, importWarnings, flightPlanByBlock,
     ...(Object.keys(crewBcsDays).length ? { crewBcsDays } : {}),
-  } satisfies WorkspaceDraft), [isEditor, followToday, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate, core.paymentDataDate, core.paymentDataFingerprint, core.paymentAccounting, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, commanderByBlock, importWarnings, flightPlanByBlock, crewBcsDays]);
+  } satisfies WorkspaceDraft), [isEditor, followToday, unitName, battalionHeading, battalionHeadingConfigured, documentRequisites, reportDate, core.paymentDataDate, core.paymentDataFingerprint, core.paymentAccounting, structureType, authorizedStrength, blocks, peopleBySlot, positions, positionByBlock, housingLocations, commanderByBlock, importWarnings, flightPlanByBlock, crewBcsDays]);
   latestDraftPayload.current = draftPayload;
   const paymentLiveSource = useMemo(() => isEditor ? paymentBcsLiveSource({ paymentDataDate: core.paymentDataDate, paymentLiveData: core.paymentLiveData }, draftReady, draftLoadBlocked) : undefined,
     [isEditor, core.paymentDataDate, core.paymentLiveData, draftReady, draftLoadBlocked]);
@@ -668,8 +668,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   }, [archiveReady, followToday]);
 
   const archiveInput = useMemo(() => ({
-    unitName: unitName.trim(), structureType, authorizedStrength, blocks: exportBlocks, people, heading: battalionHeading,
-  }), [unitName, structureType, authorizedStrength, exportBlocks, people, battalionHeading]);
+    unitName: unitName.trim(), structureType, authorizedStrength, blocks: exportBlocks, people, housingLocations: housingLocations ?? [], heading: battalionHeading,
+  }), [unitName, structureType, authorizedStrength, exportBlocks, people, housingLocations, battalionHeading]);
   const lastArchiveInput = useRef<typeof archiveInput | null>(null);
   useEffect(() => {
     if (!archiveReady) return;
@@ -788,7 +788,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     }
     setStructureType(value);
     setEditorData(normalizeEditorData(
-      reconcileBlocksForStructure(value, blocks), peopleBySlot, positions, positionByBlock,
+      reconcileBlocksForStructure(value, blocks), peopleBySlot, positions, positionByBlock, housingLocations,
     ));
   }
 
@@ -802,7 +802,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       return;
     }
     const next = normalizeEditorData(
-      sortBlocksByBcsOrder([...blocks, added]), peopleBySlot, positions, positionByBlock,
+      sortBlocksByBcsOrder([...blocks, added]), peopleBySlot, positions, positionByBlock, housingLocations,
     );
     setEditorData(next);
     if (currentView === "data") return;
@@ -961,8 +961,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
         setBattalionImport({ raw: imported, current, groups: summaryGroups(imported), before });
         return;
       }
-      const restored = readWorkbook(imported);
-      const hasCurrentData = unitName.trim() || battalion || Object.values(peopleBySlot).some(personHasAnyData) || positions.length > 0 || draftLoadBlocked;
+      const restored = readWorkbook(imported, [], editorData);
+      const hasCurrentData = unitName.trim() || battalion || Object.values(peopleBySlot).some(personHasAnyData) || positions.length > 0 || !!housingLocations?.length || draftLoadBlocked;
       if (hasCurrentData) setPendingImport(restored);
       else await applyWorkbookImport(restored);
     } catch (cause) {
@@ -1019,7 +1019,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
         structureType, authorizedStrength, blocks: exportBlocks, outputPath,
       };
       const saved = await invoke<string>(isEditor ? "export_filled_bcs" : "export_bcs_template", {
-        request: isEditor ? { ...baseRequest, people } : baseRequest, battalionHeading,
+        request: isEditor ? { ...baseRequest, people, housingLocations: housingLocations ?? [] } : baseRequest, battalionHeading,
       });
       setDonePath(saved);
       if (isEditor) {

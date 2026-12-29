@@ -1,0 +1,47 @@
+.housing-panel { padding: 14px 12px; }
+.housing-toolbar, .housing-members > header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.housing-toolbar { margin-bottom: 14px; }
+.housing-toolbar > span, .housing-members > header span, .housing-members > p { font-size: 13px; color: #526070; }
+.housing-layout { display: grid; grid-template-columns: minmax(310px, 28%) minmax(0, 1fr); gap: 14px; align-items: start; }
+.housing-layout > aside, .housing-members { min-width: 0; border: 1px solid #d5dce5; border-radius: 7px; overflow: hidden; }
+.housing-layout > aside { overflow-y: auto; max-height: 68vh; }
+.housing-layout > aside > * {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px 64px;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 13px 10px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.housing-layout > aside > * > :first-child { text-align: left; overflow-wrap: anywhere; }
+.housing-layout > aside > div { position: sticky; top: 0; background: #f3f6fa; color: #3c4c61; font-size: 12px; font-weight: 600; }
+.housing-layout > aside > button { border: 0; border-radius: 0; border-top: 1px solid #e0e5ec; background: #fff; color: inherit; font: inherit; cursor: pointer; }
+.housing-layout > aside > button:hover { background: #f6f9ff; }
+.housing-layout > aside > button[aria-pressed=true] { background: #edf3ff; color: #1749ba; box-shadow: inset 3px 0 #2458d3; font-weight: 600; }
+.housing-layout > aside > button:focus-visible { outline-offset: -2px; }
+.housing-members > header { padding: 13px 14px; justify-content: space-between; }
+.housing-members h3 { margin: 0 0 5px; font: 600 17px Arial,sans-serif; overflow-wrap: anywhere; }
+.housing-members > p { margin: 0; padding: 0 14px 14px; line-height: 1.45; }
+.housing-members .bcs-data-table-scroll { border-bottom: 0; min-height: 0; }
+.housing-members table { min-width: 520px; }
+.housing-members th:first-child { width: 36%; }
+.housing-members th:nth-child(3) { width: 21%; }
+.housing-members th:last-child { width: 92px; }
+.housing-members td:first-child, .housing-members td:nth-child(2) { text-align: left; }
+.housing-picker { max-height: 44vh; overflow-y: auto; margin-top: 12px; border-block: 1px solid #d5dce5; }
+.housing-picker label { display: flex; align-items: center; gap: 10px; padding: 10px 8px; cursor: pointer; }
+.housing-picker label + label { border-top: 1px solid #e0e5ec; }
+.housing-picker label:hover, .housing-picker label:has(input:checked) { background: #f0f5ff; }
+.housing-picker label span:first-of-type { flex: 1; }
+.housing-picker label span:last-child { max-width: 37%; font-size: 13px; }
+.housing-picker input { flex: 0 0 17px; height: 17px; margin: 0; accent-color: #2458d3; }
+.housing-picker small { display: block; color: #526070; font-size: 12px; margin-top: 4px; }
+.housing-picker .bcs-data-button, .housing-members .bcs-data-table-scroll > button { display: flex; margin: 10px auto; }
+.housing-dialog { overflow-wrap: anywhere; }
+.housing-dialog .bcs-data-search { max-width: none; }
+@media (max-width: 880px) {
+  .housing-layout { grid-template-columns: minmax(0, 1fr); }
+  .housing-layout > aside { max-height: 32vh; }
+}

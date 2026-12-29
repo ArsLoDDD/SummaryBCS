@@ -2,6 +2,7 @@ mod anon_window;
 mod anonymizer;
 mod archive_io;
 mod bcs;
+mod bcs_locations;
 mod bcs_rules;
 mod close_fallback;
 mod crew_bcs;

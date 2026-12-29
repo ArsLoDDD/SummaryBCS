@@ -370,15 +370,80 @@ pub fn write_styled_workbook(
     Ok(())
 }
 
+/// Both exporters append the same optional worksheet. Keep all relationship
+/// IDs, existing sheet paths and the contents of the first sheet unchanged.
+pub(crate) fn write_bcs_parts<W: Write + Seek>(
+    archive: &mut ZipWriter<W>,
+    options: SimpleFileOptions,
+    files: &[(&str, &str)],
+    locations: Option<(usize, &str)>,
+) -> Result<(), String> {
+    let mut write_part = |name: &str, body: &str| -> Result<(), String> {
+        archive
+            .start_file(name, options)
+            .map_err(|_| "Не вдалося сформувати Excel-файл.".to_string())?;
+        archive
+            .write_all(body.as_bytes())
+            .map_err(|_| "Не вдалося записати Excel-файл.".to_string())
+    };
+    for &(name, body) in files {
+        if let Some((index, _)) = locations {
+            let (close, extra) = match name {
+                "[Content_Types].xml" => (
+                    "</Types>",
+                    format!(
+                        r#"<Override PartName="/xl/worksheets/sheet{index}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
+                    ),
+                ),
+                "xl/_rels/workbook.xml.rels" => (
+                    "</Relationships>",
+                    format!(
+                        r#"<Relationship Id="rId{index}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{index}.xml"/>"#
+                    ),
+                ),
+                "xl/workbook.xml" => (
+                    "</sheets>",
+                    format!(r#"<sheet name="Локації" sheetId="{index}" r:id="rId{index}"/>"#),
+                ),
+                _ => {
+                    write_part(name, body)?;
+                    continue;
+                }
+            };
+            write_part(name, &body.replacen(close, &(extra + close), 1))?;
+        } else {
+            write_part(name, body)?;
+        }
+    }
+    if let Some((index, sheet)) = locations {
+        write_part(&format!("xl/worksheets/sheet{index}.xml"), sheet)?;
+    }
+    Ok(())
+}
+
 /// Writes the editable BCS workbook used by the template builder and the
 /// in-app editor. Keeping this separate from `write_styled_workbook` preserves
 /// the calculation settings expected by the BCS formulas.
+#[cfg(test)]
 pub fn write_bcs_workbook(
     path: &Path,
     bcs_sheet_xml: &str,
     styles: &str,
     theme: &str,
 ) -> Result<(), String> {
+    write_bcs_with_locations(path, bcs_sheet_xml, styles, theme, None)
+}
+
+pub(crate) fn write_bcs_with_locations(
+    path: &Path,
+    bcs_sheet_xml: &str,
+    styles: &str,
+    theme: &str,
+    locations: Option<&str>,
+) -> Result<(), String> {
+    if let Some(sheet) = locations {
+        validate_export_sheet_size(sheet)?;
+    }
     validate_export_sheet_size(bcs_sheet_xml)?;
     publish_bcs_xlsx(path, |file| {
         let mut archive = ZipWriter::new(file);
@@ -405,14 +470,12 @@ pub fn write_bcs_workbook(
         ("xl/worksheets/sheet1.xml", bcs_sheet_xml),
     ];
 
-        for (name, content) in files {
-            archive
-                .start_file(name, options)
-                .map_err(|_| "Не вдалося сформувати Excel-файл.".to_string())?;
-            archive
-                .write_all(content.as_bytes())
-                .map_err(|_| "Не вдалося записати Excel-файл.".to_string())?;
-        }
+        write_bcs_parts(
+            &mut archive,
+            options,
+            &files,
+            locations.map(|sheet| (2, sheet)),
+        )?;
         archive
             .finish()
             .map_err(|_| "Не вдалося завершити Excel-файл.".to_string())?;

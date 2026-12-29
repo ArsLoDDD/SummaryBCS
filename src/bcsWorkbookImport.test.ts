@@ -60,6 +60,53 @@ const payroll = (workspace: RestoredWorkspace, date: string) => snapshotBcsPayme
 ).people.map((p) => [p.fullName, p.location]);
 
 describe("Зведений БЧС у редакторі", () => {
+  it("preserves local housing by name on legacy company imports but accepts explicit removals", () => {
+    const current = flat(day, [names[0], "ШТАБ"], [names[1], "ВІДП"]);
+    current.data.housingLocations = ["Дім", "Порожня"];
+    current.data.peopleBySlot["row-7:0"].housingLocation = "Дім";
+    const incoming = flat(next, [names[1], "ПУ"], [names[0], "ВІДП"]);
+    const legacy = readWorkbook({ ...incoming.draft }, [], current.data);
+    const restored = restoreWorkspaceDraft(JSON.parse(JSON.stringify(legacy.draft)))!;
+    expect(restored.data.housingLocations).toEqual(["Дім", "Порожня"]);
+    expect(restored.data.peopleBySlot["row-7:1"]).toMatchObject({ housingLocation: "Дім", location: "ВІДП" });
+    expect(restored.data.peopleBySlot["row-7:0"].housingLocation).toBeUndefined();
+    const explicit = readWorkbook({ ...incoming.draft, housingLocations: ["Порожня"] }, [], current.data);
+    expect(explicit.data.peopleBySlot["row-7:1"].housingLocation).toBeUndefined();
+    expect(explicit.data.housingLocations).toEqual(["Порожня"]);
+  });
+
+  it("merges location names across units without applying history-only or legacy files as housing changes", () => {
+    const first = summary();
+    first.peopleBySlot["row-7:0"].housingLocation = "Група А";
+    first.peopleBySlot["row-11:0"].housingLocation = "Група Б";
+    const saved = reopen(planWorkbookImport(flat(day),
+      readWorkbook({ ...first, housingLocations: ["Група А", "Група Б", "Порожня"] }, parents), { parents }));
+    const people = flat(next, [names[0], "ПУ"], [names[1], "ШТАБ"]);
+    const oldFormat = reopen(planWorkbookImport(saved, people, company));
+    expect(oldFormat.data.peopleBySlot["row-7:0"].housingLocation).toBe("Група А");
+    const file = readWorkbook({
+      ...people.draft, housingLocations: ["група   Б", "Додаткова"],
+      peopleBySlot: { ...people.data.peopleBySlot, "row-7:1": { ...people.data.peopleBySlot["row-7:1"], housingLocation: "група Б" } },
+    });
+    const history = reopen(planWorkbookImport(saved, file, { ...company, historyOnly: true }));
+    expect(history.data.housingLocations).toEqual(saved.data.housingLocations);
+    expect(history.data.peopleBySlot["row-7:0"].housingLocation).toBe("Група А");
+    const later = { ...saved, draft: { ...saved.draft, reportDate: "2026-12-16" } };
+    const older = reopen(planWorkbookImport(later, file, company));
+    expect(older.data.housingLocations).toEqual(saved.data.housingLocations);
+    expect(older.data.peopleBySlot["row-7:0"].housingLocation).toBe("Група А");
+    expect(older.data.peopleBySlot["row-7:1"].housingLocation).toBeUndefined();
+    const update = planWorkbookImport(saved, file, company);
+    const merged = reopen(update);
+    expect(merged.data.housingLocations).toEqual(["Група А", "Група Б", "Порожня", "Додаткова"]);
+    expect(merged.data.peopleBySlot["row-7:0"].housingLocation).toBeUndefined();
+    expect(merged.data.peopleBySlot["row-7:1"].housingLocation).toBe("Група Б");
+    expect(merged.data.peopleBySlot["row-11:0"].housingLocation).toBe("Група Б");
+    expect(update.rows.filter((row) => row.kind === "updated")).toHaveLength(2);
+    expect(saved.data.peopleBySlot["row-7:0"].housingLocation).toBe("Група А");
+    expect(reopen(planWorkbookImport(merged, file, company)).data).toEqual(merged.data);
+  });
+
   it("brings strip and readiness into the battalion for new and matched crews without reverting it on older, blank or history-only imports", () => {
     function crewFile(reportDate: string, readiness?: "БГ" | "Не БГ", crewStrip?: string) {
       const { people } = group("crew-1", [[names[0], "ПУ"]]);

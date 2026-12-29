@@ -1,6 +1,7 @@
 import { BATTALION_UNITS, battalionNames } from "./battalion";
 import { planBattalionMerge, type BattalionMergeRow } from "./battalionMerge";
 import type { BcsEditorData } from "./bcsEditorData";
+import { locationKey, MAX_LOCATIONS, normalizeLocations } from "./bcsLocations";
 import { restoreWorkspaceDraft, type RestoredWorkspace, type WorkspaceDraft } from "./bcsWorkspaceDraft";
 import { validCrewDate } from "./crewRegister";
 import { reconcileCrewCommanders } from "./editorShared";
@@ -86,16 +87,30 @@ function mapSummary(raw: Record<string, unknown>, parents: string[]) {
   return { ...raw, blocks };
 }
 
-type Workbook = RestoredWorkspace & { sourceNames?: Map<string, string> };
+type Workbook = RestoredWorkspace & { sourceNames?: Map<string, string>; hasHousingSheet?: boolean };
 
-export function readWorkbook(raw: Record<string, unknown>, parents: string[] = []): Workbook {
+export function readWorkbook(raw: Record<string, unknown>, parents: string[] = [], current?: BcsEditorData): Workbook {
   const imported = restoreWorkspaceDraft({ ...mapSummary(raw, parents), importWarnings: raw.warnings });
   if (!imported || !validCrewDate(imported.draft.reportDate)) throw new Error("Не вдалося відновити структуру або дату імпортованого БЧС.");
   const conflict = rosterConflict(imported.data);
   if (conflict) throw new Error("Файл не імпортовано. " + conflict);
+  const hasHousingSheet = raw.housingLocations !== undefined;
+  // A direct company import replaces the roster. Legacy workbooks have no
+  // information about housing, so keep local links by full name, never by slot.
+  if (!hasHousingSheet && current?.housingLocations?.length) {
+    const index = rosterIndex(current);
+    for (const person of Object.values(imported.data.peopleBySlot)) {
+      const key = index.byName.get(rosterNameKey(person.fullName));
+      if (!key || index.duplicates.has(key)) continue;
+      const location = current.peopleBySlot[key].housingLocation;
+      if (location) person.housingLocation = location;
+    }
+    imported.data.housingLocations = [...current.housingLocations];
+    imported.draft.housingLocations = imported.data.housingLocations;
+  }
   const sourceNames = new Map<string, string>();
   for (const group of summaryGroups(raw)) for (const id of group.blockIds) sourceNames.set(id, group.name);
-  return { ...imported, sourceNames };
+  return { ...imported, sourceNames, hasHousingSheet };
 }
 
 // A single company file can refer to one of several management blocks previously
@@ -174,6 +189,13 @@ export function planWorkbookImport(current: RestoredWorkspace, incoming: Workboo
 
   let confirmed = 0;
   const peopleBySlot = { ...data.peopleBySlot };
+  const applyHousing = incoming.hasHousingSheet && !historyOnly && (!update || date >= current.draft.reportDate);
+  const housingLocations = normalizeLocations([
+    ...(update || !applyHousing ? current.data.housingLocations ?? [] : []),
+    ...(applyHousing ? incoming.data.housingLocations ?? [] : []),
+  ]);
+  if (housingLocations.length > MAX_LOCATIONS) throw new Error(`Після об’єднання буде понад ${MAX_LOCATIONS} локацій.`);
+  const housing = new Map(housingLocations.map((value) => [locationKey(value), value]));
   const disabled = new Set<string>();
   const preview = new Map(rows.map((row) => [rosterNameKey(row.name), row]));
   const parents = new Map(data.blocks.map((block) => [block.id, block]));
@@ -181,7 +203,7 @@ export function planWorkbookImport(current: RestoredWorkspace, incoming: Workboo
     const card = peopleBySlot[key];
     const name = rosterNameKey(card.fullName);
     const previous = existing.get(name)?.person;
-    const { location } = file.get(name)!.person;
+    const { location, housingLocation } = file.get(name)!.person;
     const block = parents.get(card.blockId)!;
     if (!historyOnly && block.battalionDisabled) disabled.add(block.battalionUnit!);
     let person = update ? card : carryCard(card, previous);
@@ -202,6 +224,15 @@ export function planWorkbookImport(current: RestoredWorkspace, incoming: Workboo
       }
     }
     const change = preview.get(name);
+    if (applyHousing) {
+      // An explicit sheet can also remove a previous assignment. Only apply
+      // this to approved cards, leaving missing or conflicting people alone.
+      const assignment = housingLocation ? housing.get(locationKey(housingLocation)) : undefined;
+      person = { ...person };
+      if (assignment) person.housingLocation = assignment;
+      else delete person.housingLocation;
+      if (change?.kind === "unchanged" && previous?.housingLocation !== assignment) change.kind = "updated";
+    }
     if (change) {
       const status = serviceDayStatus(person, date)?.location;
       const prior = previous?.location;
@@ -212,7 +243,7 @@ export function planWorkbookImport(current: RestoredWorkspace, incoming: Workboo
   const blocks = options.enableUnits && disabled.size
     ? data.blocks.map((b) => disabled.has(b.battalionUnit!) ? { ...b, battalionDisabled: false } : b)
     : data.blocks;
-  data = { ...data, blocks, peopleBySlot };
+  data = { ...data, blocks, peopleBySlot, ...(housingLocations.length ? { housingLocations } : {}) };
   const source = update ? current.draft : incoming.draft;
   const strength = inBattalion && current.draft.battalionTotal && current.draft.authorizedStrength > 0
     ? current.draft.authorizedStrength : useStructure && incoming.draft.battalionTotal ? incoming.draft.authorizedStrength : 0;
