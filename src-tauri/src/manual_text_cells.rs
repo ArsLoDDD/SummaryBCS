@@ -256,6 +256,13 @@ fn sheets(xml: &str) -> Result<Vec<Sheet>, String> {
     Ok(result)
 }
 
+pub(crate) fn sheet_names<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+) -> Result<Vec<String>, String> {
+    let sheets = sheets(&read_xml(archive, "xl/workbook.xml")?)?;
+    Ok(sheets.into_iter().map(|sheet| sheet.name).collect())
+}
+
 fn relationships(xml: &str) -> Result<HashMap<String, Relationship>, String> {
     let mut reader = NsReader::from_str(xml);
     let mut root = false;
@@ -985,6 +992,18 @@ mod tests {
 
     fn read(bytes: &[u8]) -> Result<Vec<TextCell>, String> {
         extract(&mut ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid())?)
+    }
+
+    #[test]
+    fn payments_read_xlsx_rejects_ambiguous_workbook_before_parsing_either_sheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Макет.xlsx");
+        let workbook = WORKBOOK
+            .replace("Перший &amp; другий", "БЧС")
+            .replace("Second", "Виплати");
+        fs::write(&path, package(&[("xl/workbook.xml", workbook.as_bytes())])).unwrap();
+        let error = crate::payments_import::read(&path).unwrap_err();
+        assert!(error.contains("окремими файлами"), "{error}");
     }
 
     #[test]

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, ChevronLeft, ChevronRight, FileInput, FileSpreadsheet, Files, FolderOpen, LoaderCircle, Plus, Settings2, UploadCloud } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, FileInput, FileOutput, FileSpreadsheet, Files, FolderOpen, LoaderCircle, Plus, Settings2, UploadCloud } from "lucide-react";
 import { notifyTransient } from "./notifications";
 import { currentBcsPaymentDate } from "./paymentSources";
-import { readPaymentTable } from "./paymentTable";
+import { buildSharedTable, sharedTableName, writeSharedTable } from "./summaryPayTransfer";
 import { applyPayTable, preparePayTable, removePayTable, type PayTablePlan } from "./summaryPayTable";
 import { SummaryPayTableDialog } from "./SummaryPayTableDialog";
 import { validPaymentMonth, shiftPaymentMonth, paymentMonthLabel } from "./paymentsModel";
@@ -14,7 +14,7 @@ import { makeSummaryReport, saveReportSetup, summaryReportName, type ReportPrevi
 import { PayBatchDialog, PaySettingsDialog, PaySourcesDialog } from "./SummaryPayFiles";
 import { PayCellDialog, SummaryPayGrid } from "./SummaryPayGrid";
 import { changePayDays, indexPaySources, payDefaultStart, payMonthRows, savePayCard } from "./summaryPayModel";
-import { applyPayBatch, payReviewItems, readPayBatch, type PayImportItem } from "./summaryPayImport";
+import { applyPayBatch, payReviewItems, readPayBatch, readPayFile, type PayImportItem, type PayTableSource } from "./summaryPayImport";
 import { paySourceKey } from "./summaryPayStorage";
 import type { PayCell, PayReportHeader, PayReportSetup, PayRow, SummaryPayState } from "./summaryPayTypes";
 import { useNativeFileDrop } from "./useNativeFileDrop";
@@ -23,8 +23,8 @@ import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClos
 import "./summaryPay.css";
 
 type Dialog = { kind: "sources" | "settings" | "report" } | { kind: "person"; id: string; fromReport?: boolean }
-  | { kind: "table"; fileName: string; plan: PayTablePlan }
-  | { kind: "day"; id: string; date: string } | { kind: "batch"; items: PayImportItem[] };
+  | { kind: "table"; fileName: string; plan: PayTablePlan; remaining: PayTableSource[] }
+  | { kind: "day"; id: string; date: string } | { kind: "batch"; items: PayImportItem[]; remaining?: PayTableSource[] };
 
 function failure(error: unknown) {
   notifyTransient("error", error instanceof Error ? error.message : String(error));
@@ -73,29 +73,38 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
   const editingReportPerson = dialog?.kind === "person" && dialog.fromReport;
   function close() { setDialog(editingReportPerson ? { kind: "report" } : undefined); }
 
-  function importTable() {
-    if (!native || !loaded || dialog || pending.current || busy) return;
+  function exportTable() {
+    if (!native || !loaded || !rows.length || dialog || pending.current || busy) return;
+    setExporting(true);
     void trackWorkspaceOperation(pending, async () => {
-      const path = await open({ title: "Таблиця виплат з Редактора", multiple: false,
-        filters: [{ name: "Місячна таблиця виплат", extensions: ["xlsx"] }] });
+      await flush();
+      const path = await save({ title: "Експорт усіх виплат за місяць", defaultPath: sharedTableName(month),
+        filters: [{ name: "Зведені виплати", extensions: ["json"] }] });
       if (!path) return;
-      const abort = new AbortController();
-      controller.current = abort;
-      setProgress({ done: 0, count: 1 });
-      try {
-        const file = await readPaymentTable(path);
-        if (!abort.signal.aborted) setDialog({ kind: "table", fileName: path.split(/[\\/]/u).at(-1)!, plan: preparePayTable(state, file) });
-      } finally {
-        setProgress(undefined);
-        controller.current = null;
-      }
-    }).catch(failure);
+      const saved = await writeSharedTable(buildSharedTable(state, rows, index), path);
+      notifyTransient("success", "Експортовано виплати за " + paymentMonthLabel(month) + ". Осіб · " + rows.length + ". Файл · " + saved);
+    }).catch(failure).finally(() => setExporting(false));
   }
-  function importFiles(dropped?: string[]) {
+
+  // Build each preview against the last accepted state, including any earlier
+  // transfers from the same drop. Never reuse choices between files.
+  function reviewTables(next: SummaryPayState, tables: PayTableSource[] = []) {
+    for (const [i, { fileName, table }] of tables.entries()) {
+      try {
+        setDialog({ kind: "table", fileName, plan: preparePayTable(next, table), remaining: tables.slice(i + 1) });
+        return;
+      } catch (error) {
+        failure(fileName + " · " + (error instanceof Error ? error.message : String(error)));
+      }
+    }
+    setDialog(undefined);
+  }
+  function importFiles(dropped?: string[], tablesOnly = false) {
     if (!native || !loaded || dialog || pending.current || busy) return;
     void trackWorkspaceOperation(pending, async () => {
-      const selected = dropped ?? await open({ title: "Зведені БЧС та ПБД", multiple: true,
-        filters: [{ name: "Зведені документи", extensions: ["xlsx", "docx", "doc"] }] });
+      const selected = dropped ?? await open({ multiple: true, title: tablesOnly ? "Імпорт таблиць виплат" : "Виплати, БЧС та ПБД",
+        filters: tablesOnly ? [{ name: "Таблиці виплат", extensions: ["json", "xlsx"] }]
+          : [{ name: "Виплати та зведені документи", extensions: ["json", "xlsx", "docx", "doc"] }] });
       if (!selected) return;
       const paths = [...new Set(Array.isArray(selected) ? selected : [selected])];
       if (!paths.length) return;
@@ -103,13 +112,16 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
       controller.current = abort;
       setProgress({ done: 0, count: paths.length });
       try {
-        const items = await readPayBatch(paths, files, (done) => setProgress({ done, count: paths.length }), abort.signal);
-        if (!items.length || abort.signal.aborted) return;
+        const { items, tables } = await readPayBatch(paths, files, (done) => setProgress({ done, count: paths.length }),
+          abort.signal, (path) => readPayFile(path, tablesOnly));
+        if (abort.signal.aborted) return;
+        if (!items.length) { reviewTables(state, tables); return; }
         setProgress(undefined);
         setCommitting(true);
         const { next, added, duplicates, errors, conflicts } = await storeAnalysis(items);
         if (added) setGroup("");
-        if (conflicts || errors.length) setDialog({ kind: "batch", items: [...errors, ...payReviewItems(next)] });
+        if (conflicts || errors.length) setDialog({ kind: "batch", items: [...errors, ...payReviewItems(next)], remaining: tables });
+        else reviewTables(next, tables);
         if (added || duplicates) notifyTransient("success", [
           added ? "Додано й збережено файлів · " + added : "",
           duplicates ? "Пропущено повторів · " + duplicates : "",
@@ -121,7 +133,7 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
       }
     }).catch(failure);
   }
-  useNativeFileDrop(active && loaded && !busy && !dialog, (event) => {
+  useNativeFileDrop(active && native && loaded && !busy && !dialog, (event) => {
     setDragging(event.type === "enter" || event.type === "over");
     if (event.type === "drop") importFiles(event.paths);
   });
@@ -136,9 +148,10 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
     void trackWorkspaceOperation(pending, async () => {
       const value = next();
       update(value);
-      close();
+      setDialog(undefined);
       setGroup("");
       await flush();
+      if (dialog?.kind === "table" || dialog?.kind === "batch") reviewTables(value, dialog.remaining);
       notifyTransient("success", notice);
     }).catch(failure).finally(() => setCommitting(false));
   }
@@ -192,7 +205,11 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
       {!!rows.length && <button className="sp-btn" disabled={!loaded || busy} onClick={() => setDialog({ kind: "report" })}>
         <FileSpreadsheet size={16} />Рапорт на ДВ
       </button>}
-      <button className="sp-btn" disabled={busy || !loaded || !native} onClick={importTable} title="Завантажити місячну таблицю виплат XLSX з Редактора">
+      <button className="sp-btn" disabled={busy || !loaded || !native || !rows.length} onClick={exportTable}
+        title="Усі люди й підрозділи за вибраний місяць у JSON, незалежно від фільтрів">
+        <FileOutput size={16} />Експорт таблиці
+      </button>
+      <button className="sp-btn" disabled={busy || !loaded || !native} onClick={() => importFiles(undefined, true)} title="Завантажити зведені виплати JSON або таблиці XLSX з Редактора">
         <FileInput size={16} />Імпорт виплат
       </button>
       <button className="sp-btn sp-primary" disabled={busy || !loaded || !native} onClick={() => importFiles()}><Plus size={17} />Додати файли</button>
@@ -204,7 +221,7 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
         <h2>{files.length ? "Опрацьовано ПБД · " + files.length : "Облік виплат за місяць"}</h2>
         <p>{files.length ? "Додайте зведений БЧС у XLSX. Таблиця з’явиться після зіставлення ПІБ. Повторно додавати опрацьовані ПБД не потрібно."
           : "Перетягніть зведені БЧС у XLSX та ПБД у DOCX або DOC. Нові документи збережуться після аналізу. Можна додавати файли за весь місяць або по днях."}</p>
-        <p>Для готової місячної таблиці з Редактора натисніть «Імпорт виплат».</p>
+        <p>Перетягніть сюди таблиці виплат зі Зведення БЧС (JSON) або Редактора (XLSX). Їх можна додати разом із документами або через «Імпорт виплат».</p>
         <button className="sp-btn sp-primary" disabled={busy || !native} onClick={() => importFiles()}><FolderOpen size={17} />Вибрати документи</button>
         <small>{native ? "Дні без даних залишаються порожніми. Дату створення підрозділу можна вказати в налаштуваннях." : "Для імпорту відкрийте настільну програму Summary."}</small>
       </div>
@@ -219,20 +236,22 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
         <progress aria-label="Опрацьовано файлів" value={progress.done} max={progress.count} />
         <button className="sp-btn" onClick={() => controller.current?.abort()}>Скасувати</button></> : "Збереження змін…"}
     </div>}
-    {active && dragging && <div className="sp-overlay">Відпустіть документи для перевірки</div>}
-    {active && dialog?.kind === "table" && <SummaryPayTableDialog plan={dialog.plan} fileName={dialog.fileName} onClose={close}
+    {active && dragging && <div className="sp-overlay">Відпустіть таблиці виплат, БЧС або ПБД для перевірки</div>}
+    {active && dialog?.kind === "table" && <SummaryPayTableDialog key={dialog.remaining.length} plan={dialog.plan} fileName={dialog.fileName} onClose={close}
+      remaining={dialog.remaining.length} onSkip={() => reviewTables(state, dialog.remaining)}
       onApply={(selection) => replaceFiles(() => {
         if (state !== dialog.plan.state) throw new Error("Дані виплат змінилися. Відкрийте таблицю для перевірки ще раз.");
         return applyPayTable(dialog.plan, selection);
       }, "Імпортовано виплати за " + paymentMonthLabel(dialog.plan.month) + ".")} />}
     {active && dialog?.kind === "batch" && <PayBatchDialog items={dialog.items} onClose={close}
+      onContinue={dialog.remaining?.length ? () => reviewTables(state, dialog.remaining) : undefined}
       onDiscard={() => replaceFiles(() => ({ ...state, review: undefined }), "Відкладені версії відхилено. Чинні джерела збережено.")}
       onApply={(selected) => replaceFiles(() => applyPayBatch(state, dialog.items, selected), "Застосовано й збережено версій · " + selected.size)} />}
     {active && dialog?.kind === "settings" && <PaySettingsDialog defaultStart={state.defaultStart}
       effective={((index.earliest || state.month).slice(0, 7) + "-01")} onClose={close}
       onSave={(value) => change(() => ({ ...state, defaultStart: value }))} />}
     {active && dialog?.kind === "sources" && <PaySourcesDialog files={files} index={index} onClose={close}
-      table={table?.length ? { month, count: table.length, remove: () => replaceFiles(() => removePayTable(state, month), "Таблицю Редактора вилучено за вибраний місяць.") } : undefined}
+      table={table?.length ? { month, count: table.length, remove: () => replaceFiles(() => removePayTable(state, month), "Імпортовані виплати вилучено за вибраний місяць.") } : undefined}
       onRemove={(file) => replaceFiles(() => ({ ...state, files: files.filter((f) => f !== file) }), "Джерело вилучено з обліку.")} />}
     {active && (dialog?.kind === "report" || editingReportPerson) && <SummaryPayReportDialog state={state} rows={rows} units={units}
       onPerson={(id) => setDialog({ kind: "person", id, fromReport: true })}

@@ -19,6 +19,7 @@ mod manual_document;
 mod manual_text_cells;
 mod native_work;
 mod payments;
+mod payments_import;
 mod pbd;
 mod pbd_summary_docx;
 mod pbd_summary_import;
@@ -262,6 +263,31 @@ async fn payments_export_table(
 async fn payments_import_table(path: String) -> Result<payments::table::PaymentTable, String> {
     FILES
         .run(move || payments::table::read(std::path::Path::new(&path)))
+        .await
+}
+
+#[tauri::command]
+async fn payments_read_summary(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    FILES
+        .run(move || draft::transfer::read_pay_summary(app, path))
+        .await
+}
+
+#[tauri::command]
+async fn payments_write_summary(
+    app: tauri::AppHandle,
+    path: String,
+    payload: String,
+) -> Result<String, String> {
+    FILES
+        .run(move || draft::transfer::write_pay_summary(app, path, payload))
+        .await
+}
+
+#[tauri::command]
+async fn payments_read_xlsx(path: String) -> Result<payments_import::Workbook, String> {
+    FILES
+        .run(move || payments_import::read(std::path::Path::new(&path)))
         .await
 }
 
@@ -511,6 +537,9 @@ pub fn run() {
             payments_export_report,
             payments_export_table,
             payments_import_table,
+            payments_read_xlsx,
+            payments_read_summary,
+            payments_write_summary,
             flight_import_document,
             flight_preview_documents,
             flight_merge_documents,

@@ -1,5 +1,5 @@
 import { validCrewDate } from "./crewRegister";
-import { isPaymentDayMarker, PAYMENT_OPTIONS, validPaymentMonth, type PaymentDayChoice } from "./paymentsModel";
+import { isPaymentDayMarker, paymentDays, PAYMENT_OPTIONS, validPaymentMonth, type PaymentDayChoice } from "./paymentsModel";
 import { rosterNameKey } from "./rosterIdentity";
 import { validatePayProfile } from "./summaryPayPeriods";
 import { reportTextKeys, type PayFile, type PayPbdFact, type PayProfile, type PayReportSetup, type SummaryPayState } from "./summaryPayTypes";
@@ -150,16 +150,21 @@ export function restoreSummaryPay(raw: unknown): SummaryPayState {
       if (!validPaymentMonth(month) || !Array.isArray(rows) || rows.length > 20000) invalid();
       const names = new Set<string>();
       const editorIds = new Set<string>();
+      const dateCount = paymentDays(month).length;
       state.editorTables[month] = rows.map((row) => {
         if (!object(row) || !object(row.days)) invalid();
-        const id = string(row.id, true), editorId = string(row.editorId, true), fullName = string(row.fullName, true);
+        const id = string(row.id, true), fullName = string(row.fullName, true);
+        const editorId = row.editorId === undefined ? undefined : string(row.editorId, true);
+        if (row.calendar !== undefined && (!Array.isArray(row.calendar) || row.calendar.length !== dateCount)) invalid();
+        const calendar = row.calendar?.map((entry) => entry === null ? null : string(entry));
+        if (!editorId && !calendar) invalid();
         checkPersonId(id);
         const key = payPersonId(fullName);
         checkPersonId(key);
-        if (names.has(id) || names.has(key) || editorIds.has(editorId)) invalid();
+        if (names.has(id) || names.has(key) || (editorId && editorIds.has(editorId))) invalid();
         names.add(id);
         names.add(key);
-        editorIds.add(editorId);
+        if (editorId) editorIds.add(editorId);
         if (row.aliases !== undefined && !Array.isArray(row.aliases)) invalid();
         const aliases = (row.aliases ?? []).map((alias) => {
           const value = string(alias, true);
@@ -173,7 +178,7 @@ export function restoreSummaryPay(raw: unknown): SummaryPayState {
           if (!date(day).startsWith(month) || !validPayChoice(value)) invalid();
           days[day] = value;
         }
-        return { id, editorId, fullName, ...(aliases.length ? { aliases } : {}),
+        return { id, ...(editorId && { editorId }), ...(calendar && { calendar }), fullName, ...(aliases.length ? { aliases } : {}),
           rank: string(row.rank), position: string(row.position), unit: string(row.unit), days };
       });
     }

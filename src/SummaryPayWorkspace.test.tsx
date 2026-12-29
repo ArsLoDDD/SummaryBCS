@@ -43,6 +43,8 @@ describe("Виплати у Summary", () => {
     expect(html).toContain("Облік виплат за місяць");
     expect(html).toContain("БЧС у XLSX та ПБД у DOCX");
     expect(html).toContain("Імпорт виплат");
+    expect(html).toContain("Експорт таблиці");
+    expect(html).toContain("Перетягніть сюди таблиці виплат");
     expect(html).not.toContain("sp-grid");
   });
 

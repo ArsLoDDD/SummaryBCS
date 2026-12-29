@@ -57,7 +57,7 @@ function Remove({ label, onClick }: { label: string; onClick: () => void }) {
 
 function activeDays(row: PayRow, draft: PayProfile, defaultStart: string) {
   return row.cells.flatMap((cell) => {
-    if (!payInService(draft, defaultStart, cell.date)) return [];
+    if (!payInService(draft, defaultStart, cell.date) || (cell.outsideTable && !draft.periods?.length)) return [];
     const choice = cell.manual ?? cell.imported ?? cell.automatic ?? cell.choice;
     const unit = payUnitOnDate(draft, cell.date) ?? cell.autoUnit ?? cell.bcs?.unit ?? cell.unit;
     return [{ date: cell.date, unit, choice }];

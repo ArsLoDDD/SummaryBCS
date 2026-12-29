@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
+#[path = "summary_pay_transfer.rs"]
+mod pay_summary;
+pub(crate) use pay_summary::{read_pay_summary, write_pay_summary};
+
 const FORMAT: &str = "summary-bcs-editor-data";
 const LEGACY_VARIANTS: [&str; 4] = [
     "editor",

@@ -17,7 +17,7 @@ use std::{
 };
 use zip::ZipArchive;
 
-const SHEET: &str = "Виплати";
+pub(crate) const SHEET: &str = "Виплати";
 const TITLE: &str = "ТАБЛИЦЯ ВИПЛАТ";
 const STYLES: &str = include_str!("table_styles.xml");
 const THEME: &str = include_str!("../../resources/crew-bcs-theme.xml");
@@ -140,7 +140,7 @@ fn headers(count: usize) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn read(path: &Path) -> Result<PaymentTable, String> {
+pub(crate) fn open_xlsx(path: &Path) -> Result<ZipArchive<File>, String> {
     if path.as_os_str().len() > 4096
         || path
             .extension()
@@ -154,12 +154,19 @@ pub(crate) fn read(path: &Path) -> Result<PaymentTable, String> {
     }
     let meta = path
         .symlink_metadata()
-        .map_err(|_| "Таблиця виплат недоступна.")?;
+        .map_err(|_| "Файл XLSX недоступний.")?;
     if !meta.is_file() || meta.len() > xlsx::MAX_ARCHIVE_BYTES {
         return Err("Оберіть звичайний XLSX-файл до 25 МБ.".into());
     }
-    let file = File::open(path).map_err(|_| "Не вдалося відкрити таблицю виплат.")?;
-    let mut archive = ZipArchive::new(file).map_err(|_| "Файл пошкоджено або це не XLSX.")?;
+    let file = File::open(path).map_err(|_| "Не вдалося відкрити файл XLSX.")?;
+    ZipArchive::new(file).map_err(|_| "Файл пошкоджено або це не XLSX.".into())
+}
+
+pub(crate) fn read(path: &Path) -> Result<PaymentTable, String> {
+    read_archive(open_xlsx(path)?)
+}
+
+pub(crate) fn read_archive(mut archive: ZipArchive<File>) -> Result<PaymentTable, String> {
     let mut rows = value_table(
         &mut archive,
         SHEET,

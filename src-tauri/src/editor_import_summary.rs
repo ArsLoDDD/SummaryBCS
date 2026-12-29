@@ -286,6 +286,21 @@ mod tests {
     }
 
     #[test]
+    fn payments_read_xlsx_recognizes_renamed_bcs_with_analytics() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = export_summary(dir.path(), false);
+        let path = dir.path().join("Виплати.xlsx");
+        std::fs::rename(file, &path).unwrap();
+        let workspace = import_bcs_editor(path.to_string_lossy().into_owned()).unwrap();
+        assert!(workspace.is_summary());
+        let result = crate::payments_import::read(&path).unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            json!({"kind": "bcs", "workspace": workspace})
+        );
+    }
+
+    #[test]
     fn keeps_unknown_sources_separate_and_never_restores_them_silently() {
         let dir = tempfile::tempdir().unwrap();
         let month = dir

@@ -38,7 +38,7 @@ export function PayCellDialog({ row, cell, unit, onClose, onSave, onPerson }: {
     <div className="sp-callout">
       <p><b>БЧС</b> · {cell.bcs ? [cell.bcs.unit, cell.bcs.section, cell.bcs.location || "Статус не заповнено", cell.bcs.position].filter(Boolean).join(" · ") : "Немає запису за цей день"}</p>
       {cell.pbd.length ? cell.pbd.map((fact, i) => <p key={i}><b>ПБД</b> · {fact.reason}</p>) : <p><b>ПБД</b> · Немає поіменного підтвердження</p>}
-      {cell.imported && <p><b>Таблиця з Редактора</b> · {payChoiceLabel(cell.imported)}</p>}
+      {cell.imported && <p><b>Імпортована таблиця</b> · {payChoiceLabel(cell.imported)}</p>}
       {cell.imported && cell.automatic && cell.automatic !== cell.imported && <p><b>За БЧС та ПБД</b> · {automatic}</p>}
       <p>За джерелами · <b>{cell.imported ? payChoiceLabel(cell.imported) : automatic}</b>{cell.manual && " · Вручну · " + payChoiceLabel(cell.manual)}</p>
     </div>
@@ -66,7 +66,7 @@ const filterOptions: [Filter, string][] = [["all", "Усі"], ["check", "Пер�
 
 function describe(cell: PayCell) {
   return [displayCrewDate(cell.date), cell.unit, cell.bcs?.section, cell.bcs?.location, cell.pbd.length ? "ПБД" : "",
-    cell.choice ? payChoiceLabel(cell.choice) : "Порожньо", cell.imported ? "Таблиця з Редактора" : "", cell.manual ? "Вручну" : "", cell.issue].filter(Boolean).join(" · ");
+    cell.choice ? payChoiceLabel(cell.choice) : "Порожньо", cell.imported ? "Імпортована таблиця" : "", cell.manual ? "Вручну" : "", cell.issue].filter(Boolean).join(" · ");
 }
 function label(cell: PayCell, locations: boolean) {
   if (locations) return cell.bcs?.location || "";

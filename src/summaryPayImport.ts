@@ -1,4 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import { readPaymentTable, validatePaymentTable } from "./paymentTable";
+import { parseSharedTable } from "./summaryPayTransfer";
+import type { MonthlyPayTable } from "./summaryPayTable";
 import { parsePayBcs } from "./summaryPayBcs";
 import { parsePayPbd } from "./summaryPayPbd";
 import { paySourceKey } from "./summaryPayStorage";
@@ -23,26 +26,47 @@ function signature(file: PayFile) {
   return JSON.stringify([rows, file.warnings]);
 }
 
-export async function readPayFile(path: string): Promise<PayFile> {
+export interface PayTableSource { fileName: string; table: MonthlyPayTable }
+type ReadResult = PayFile | { kind: "table"; table: MonthlyPayTable };
+type Workbook = { kind: "bcs"; workspace: Record<string, unknown> } | { kind: "table"; table: unknown };
+interface PayBatch { items: PayImportItem[]; tables: PayTableSource[] }
+
+export async function readPayFile(path: string, tablesOnly = false): Promise<ReadResult> {
   const fileName = path.split(/[\\/]/u).at(-1)!;
   if (fileName.startsWith("~$")) throw new Error("Тимчасовий файл Office.");
-  if (/\.xlsx$/iu.test(path)) return parsePayBcs(await invoke("import_bcs_editor", { path }), fileName);
+  if (/\.json$/iu.test(path)) {
+    const payload = await invoke<string>("payments_read_summary", { path });
+    return { kind: "table", table: parseSharedTable(payload) };
+  }
+  if (tablesOnly) return { kind: "table", table: await readPaymentTable(path) };
+  if (/\.xlsx$/iu.test(path)) {
+    const result = await invoke<Workbook>("payments_read_xlsx", { path });
+    if (result?.kind === "bcs") return parsePayBcs(result.workspace, fileName);
+    if (result?.kind !== "table") throw new Error("Не вдалося розпізнати таблицю XLSX.");
+    validatePaymentTable(result.table);
+    return { kind: "table", table: result.table };
+  }
   if (/\.docx?$/iu.test(path)) return parsePayPbd(await invoke("pbd_summary_import", { path }));
-  throw new Error("Потрібен зведений БЧС у XLSX або зведений ПБД у DOC чи DOCX.");
+  throw new Error("Оберіть таблицю виплат JSON або XLSX, зведений БЧС у XLSX чи ПБД у DOC або DOCX.");
 }
 
-// Read sequentially so dozens of large XLSX objects never coexist in the webview.
-// A bad document is reported beside its name; nothing is committed during preview.
+// Only BCS and PBD are eligible for automatic staging. Monthly transfers are
+// reviewed separately after the day's source versions have been resolved.
 export async function readPayBatch(paths: string[], saved: PayFile[], progress: (done: number) => void,
-  signal: AbortSignal, read = readPayFile): Promise<PayImportItem[]> {
+  signal: AbortSignal, read: (path: string) => Promise<ReadResult> = readPayFile): Promise<PayBatch> {
   const stored = new Map(saved.map((file) => [paySourceKey(file), file]));
   const seen = new Map<string, PayFile[]>();
   const items: PayImportItem[] = [];
+  const tables: PayTableSource[] = [];
   for (const path of paths) {
-    if (signal.aborted) return [];
+    if (signal.aborted) return { items: [], tables: [] };
     const fileName = path.split(/[\\/]/u).at(-1) ?? path;
     try {
       const file = await read(path);
+      if (file.kind === "table") {
+        tables.push({ fileName, table: file.table });
+        continue;
+      }
       const key = paySourceKey(file);
       const prior = stored.get(key);
       const alternatives = seen.get(key) ?? [];
@@ -52,10 +76,11 @@ export async function readPayBatch(paths: string[], saved: PayFile[], progress: 
       if (!duplicate) { alternatives.push(file); seen.set(key, alternatives); }
     } catch (error) {
       items.push({ fileName, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      progress(items.length + tables.length);
     }
-    progress(items.length);
   }
-  return signal.aborted ? [] : items;
+  return signal.aborted ? { items: [], tables: [] } : { items, tables };
 }
 
 export function initialSelection(items: PayImportItem[]) {

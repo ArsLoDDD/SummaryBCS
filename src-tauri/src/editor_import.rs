@@ -490,8 +490,14 @@ pub fn import_bcs_editor(path: String) -> Result<ImportedEditorWorkspace, String
         return Err("Файл БЧС недоступний або перевищує 25 МБ.".into());
     }
     let file = File::open(path).map_err(|_| "Не вдалося прочитати файл БЧС.".to_string())?;
-    let mut archive = ZipArchive::new(file)
+    let archive = ZipArchive::new(file)
         .map_err(|_| "Файл не є коректним XLSX або пошкоджений.".to_string())?;
+    read_bcs_archive(archive)
+}
+
+pub(crate) fn read_bcs_archive(
+    mut archive: ZipArchive<File>,
+) -> Result<ImportedEditorWorkspace, String> {
     xlsx::validate_archive(&mut archive)?;
     let rows = xlsx::read_bcs_sheet(&mut archive)?;
     let merges = read_merges(&mut archive)?;

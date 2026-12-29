@@ -13,9 +13,9 @@ const name = (n: number) => "ПРИКЛАД" + n + " Петро Іванович
 const empty = (): SummaryPayState => ({ ...newSummaryPay(), month: "2026-10" });
 const reopen = (state: SummaryPayState) => restoreSummaryPay(JSON.parse(serializeSummaryPay(state)));
 const rows = (state: SummaryPayState) => payMonthRows(state, indexPaySources(state.files), date(30));
-const read = (files: PayFile[], saved: PayFile[] = []) =>
-  readPayBatch(files.map((f) => f.fileName), saved, vi.fn(), new AbortController().signal,
-    async (path) => files.find((f) => f.fileName === path)!);
+const read = async (files: PayFile[], saved: PayFile[] = []) =>
+  (await readPayBatch(files.map((f) => f.fileName), saved, vi.fn(), new AbortController().signal,
+    async (path) => files.find((f) => f.fileName === path)!)).items;
 
 const roster = (n: number, location = "ПУ", fileName = "БЧС.xlsx"): PayBcsFile => ({
   kind: "bcs", date: date(n), fileName, warnings: [],
@@ -69,13 +69,13 @@ describe("Summary monthly payroll import", () => {
       const path = (args as { path: string }).path;
       const file = path.split(/[\\/]/u).at(-1)!;
       const n = Number(file.slice(0, 2));
-      if (command === "import_bcs_editor") return workbook(n);
+      if (command === "payments_read_xlsx") return { kind: "bcs", workspace: workbook(n) };
       if (command === "pbd_summary_import") return document(n, file);
       throw new Error(command);
     });
     const paths = Array.from({ length: 30 }, (_, i) => ["C:\\Batch\\" + day(i + 1) + (i % 2 ? ".DOC" : ".DOCX"), "/test/" + day(i + 1) + ".XLSX"]).flat().reverse();
     const progress: number[] = [];
-    const batch = await readPayBatch(paths, [], (count) => progress.push(count), new AbortController().signal);
+    const { items: batch } = await readPayBatch(paths, [], (count) => progress.push(count), new AbortController().signal);
     expect(progress).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
     expect(native).toHaveBeenCalledTimes(60);
     expect(parallel).toBe(1);
@@ -93,6 +93,39 @@ describe("Summary monthly payroll import", () => {
     expect(cells(159).map((c) => c.choice)).toEqual([...Array(13).fill(undefined), ...Array(17).fill("30")]);
     expect(people.reduce((count, p) => count + p.cells.filter((c) => c.choice).length, 0)).toBe(13 * 120 + 17 * 160);
     expect(JSON.stringify(state)).not.toMatch(/Batch|\/test\/|стартової позиції/u);
+  });
+
+  it("separates renamed monthly transfers from daily sources in the same drop", async () => {
+    const editor = { month: "2026-11", unitName: "Перша", people: [{ fullName: name(0), id: "test",
+      includedInReport: true, category: "regular", unitName: "Тест", position: "", rank: "", discipline: "", days: { [date(1)]: "БР" } }] };
+    const summary = { format: "summary-bcs-payments", version: 1, month: "2026-11", people: [{ fullName: name(1),
+      rank: "", attached: false, unitName: "Друга", position: "", calendar: Array(30).fill("Друга"), days: { [date(2)]: "ЛІК" } }] };
+    native.mockResolvedValueOnce(JSON.stringify(summary))
+      .mockResolvedValueOnce({ kind: "bcs", workspace: workbook(2) })
+      .mockResolvedValueOnce({ kind: "table", table: editor })
+      .mockResolvedValueOnce(document(2, "Звіт.docx"))
+      .mockResolvedValueOnce('{"version":1}');
+    const paths = ["/a/місяць.JSON", "C:\\a\\Виплати.xlsx", "/b/БЧС.XLSX", "Звіт.docx", "чужий.json"];
+    const progress: number[] = [];
+    const { items, tables } = await readPayBatch(paths, [], (done) => progress.push(done), new AbortController().signal);
+    expect(progress).toEqual([1, 2, 3, 4, 5]);
+    expect(tables).toEqual([{ fileName: "місяць.JSON", table: summary }, { fileName: "БЧС.XLSX", table: editor }]);
+    expect(native.mock.calls.map(([cmd]) => cmd)).toEqual(["payments_read_summary", "payments_read_xlsx", "payments_read_xlsx",
+      "pbd_summary_import", "payments_read_summary"]);
+    const staged = stagePayBatch(empty(), items);
+    expect(staged.next.files.map((f) => f.kind)).toEqual(["bcs", "pbd"]);
+    expect(staged.next.editorTables).toBeUndefined();
+    expect(staged.errors).toMatchObject([{ fileName: "чужий.json", error: expect.stringContaining("JSON") }]);
+  });
+
+  it("keeps both kinds of monthly tables out of the draft when a batch is cancelled", async () => {
+    const controller = new AbortController();
+    native.mockResolvedValueOnce({ kind: "table", table: { month: "2026-11", unitName: "Група",
+      people: [{ fullName: name(0), id: "test", includedInReport: true, category: "regular", unitName: "Тест",
+        position: "", rank: "", discipline: "", days: { [date(1)]: "БР" } }] } });
+    const batch = await readPayBatch(["місяць.xlsx", "копія.json"], [], () => controller.abort(), controller.signal);
+    expect(batch).toEqual({ items: [], tables: [] });
+    expect(native).toHaveBeenCalledTimes(1);
   });
 
   it("links PBD-first uploads to later roster rows and leaves all unsourced days blank", async () => {
@@ -150,11 +183,11 @@ describe("Summary monthly payroll import", () => {
     const source = workbook(10);
     const revised = workbook(10);
     Object.assign(revised.peopleBySlot["a:0"], { note: "АЛКО" });
-    native.mockResolvedValueOnce(source).mockResolvedValueOnce(revised);
+    native.mockResolvedValueOnce({ kind: "bcs", workspace: source }).mockResolvedValueOnce({ kind: "bcs", workspace: revised });
     const signal = new AbortController().signal;
-    const batch = await readPayBatch(["first.xlsx"], [], vi.fn(), signal);
+    const { items: batch } = await readPayBatch(["first.xlsx"], [], vi.fn(), signal);
     const saved = applyPayBatch(empty(), batch, initialSelection(batch));
-    const next = await readPayBatch(["revised.xlsx"], saved.files, vi.fn(), signal);
+    const { items: next } = await readPayBatch(["revised.xlsx"], saved.files, vi.fn(), signal);
     expect(next[0]).toMatchObject({ duplicate: false, replaces: "first.xlsx" });
     expect(initialSelection(next).size).toBe(0);
     const updated = reopen(applyPayBatch(saved, next, new Set([0])));
@@ -185,9 +218,9 @@ describe("Summary monthly payroll import", () => {
   });
 
   it("retains other valid results around errors and rejects temporary Office files before native reading", async () => {
-    native.mockResolvedValueOnce(workbook(10)).mockRejectedValueOnce("Файл пошкоджено").mockResolvedValueOnce(document(2, "one.docx"));
+    native.mockResolvedValueOnce({ kind: "bcs", workspace: workbook(10) }).mockRejectedValueOnce("Файл пошкоджено").mockResolvedValueOnce(document(2, "one.docx"));
     await expect(readPayFile("C:\\x\\~$temp.xlsx")).rejects.toThrow();
-    const batch = await readPayBatch(["/a/good.xlsx", "C:\\x\\bad.docx", "invalid.xls", "one.docx"], [],
+    const { items: batch } = await readPayBatch(["/a/good.xlsx", "C:\\x\\bad.docx", "invalid.xls", "one.docx"], [],
       vi.fn(), new AbortController().signal);
     expect(native).toHaveBeenCalledTimes(3);
     expect(batch[1]).toEqual({ fileName: "bad.docx", error: "Файл пошкоджено" });
@@ -206,7 +239,7 @@ describe("Summary monthly payroll import", () => {
         return roster(Number(path));
       });
       const saved = [roster(5)];
-      const batch = await readPayBatch(["1", "2", "3"], saved, vi.fn(), controller.signal, read);
+      const { items: batch } = await readPayBatch(["1", "2", "3"], saved, vi.fn(), controller.signal, read);
       expect(batch).toEqual([]);
       expect(read).toHaveBeenCalledTimes(stopAt);
       expect(saved).toEqual([roster(5)]);

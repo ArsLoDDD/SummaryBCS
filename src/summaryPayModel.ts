@@ -205,6 +205,7 @@ export function indexPaySources(files: PayFile[], month?: string, table: PayEdit
     const history = people.get(id) ?? { id, bcs: new Map(), dates: [], pbd: new Map() };
     people.set(id, { ...history, editor, ambiguousName: ambiguous.has(id) });
     if (editor.unit && !history.dates.length) units.add(editor.unit);
+    if (!ambiguous.has(id)) for (const unit of editor.calendar ?? []) if (unit) units.add(unit);
   }
   for (const file of files) {
     if (file.kind !== "pbd") continue;
@@ -269,23 +270,29 @@ function rowFor(history: History, state: SummaryPayState, index: PaySourceIndex,
   let cursor = 0;
   let display = bcs.get(firstSeen) ?? editor!;
   let group = "";
-  const cells = days.map((date) => {
+  const cells = days.map((date, i) => {
     while (cursor < dates.length && dates[cursor] <= date) display = bcs.get(dates[cursor++])!;
     const fact = bcs.get(date);
     const next = bcs.get(dates[cursor]);
-    const autoUnit = fact?.unit ?? (next && next.unit !== display.unit ? "" : display.unit);
+    const sharedUnit = ambiguousName ? undefined : editor?.calendar?.[i];
+    const localUnit = next && next.unit !== display.unit ? "" : display.unit;
+    const autoUnit = fact?.unit ?? (edits?.[date] && dates.length ? localUnit : sharedUnit ?? localUnit);
     const unit = payUnitOnDate(profile, date) ?? autoUnit;
-    const active = payInService(profile, start, date);
+    // An imported staffing gap is local to this month. It must never hide the
+    // recipient's own roster, individual staffing periods or saved decisions.
+    const outsideTable = sharedUnit === null && !fact && !pbd.has(date) && !edits?.[date];
+    const active = payInService(profile, start, date) && (!outsideTable || !!profile?.periods?.length);
     if (active && unit) group = unit;
     const cell = resolveCell(date, fact, pbd.get(date) ?? [], edits?.[date], active, autoUnit, unit, index.bcsDays.has(date), today);
+    if (outsideTable) cell.outsideTable = true;
     const imported = editor?.days[date];
-    if (ambiguousName) cell.issue = "У БЧС є обидва варіанти ПІБ. Позначки з Редактора пропущено.";
+    if (ambiguousName) cell.issue = "У БЧС є обидва варіанти ПІБ. Імпортовані позначки пропущено.";
     else if (imported && fact?.location !== "СЗЧ" && fact?.location !== "АЛКО") {
       cell.imported = imported;
       if (active && !cell.manual) {
         cell.choice = imported;
         if (!unit) cell.issue = "Уточніть підрозділ за цей день у картці.";
-        else if (cell.automatic && cell.automatic !== imported) cell.issue = "Позначка з Редактора і дані БЧС чи ПБД різняться. Звірте цей день.";
+        else if (cell.automatic && cell.automatic !== imported) cell.issue = "Імпортована позначка і дані БЧС чи ПБД різняться. Звірте цей день.";
       }
     }
     return cell;

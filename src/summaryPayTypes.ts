@@ -46,10 +46,12 @@ export type PayFile = PayBcsFile | PayPbdFile;
 export interface PayPeriod { from: string; through?: string }
 export interface PayUnitPeriod extends PayPeriod { unit: string }
 export interface PayProfile { periods?: PayPeriod[]; units?: PayUnitPeriod[] }
-/** Monthly sheet from Editor. The first name key stays stable across corrected exports. */
+/** A monthly sheet from Editor or Summary. The first name key stays stable across corrections. */
 export interface PayEditorRow {
   id: string;
-  editorId: string;
+  editorId?: string;
+  /** One unit per day of a shared month. Null means outside the sender's staffing period. */
+  calendar?: (string | null)[];
   /** Intermediate name keys after multiple successive corrections. */
   aliases?: string[];
   fullName: string;
@@ -74,6 +76,7 @@ export interface SummaryPayState {
 export interface PayCell {
   date: string;
   active: boolean;
+  outsideTable?: boolean;
   autoUnit?: string;
   unit: string;
   choice?: PaymentDayChoice;

@@ -37,6 +37,42 @@ fn write_sheet(path: &Path, sheet: &str) {
 }
 
 #[test]
+fn payments_read_xlsx_identifies_a_renamed_monthly_table_and_reports_corrupt_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("БЧС 01.11.2026.XLSX");
+    let table = sample("2026-11");
+    let xml = worksheet(&table).unwrap();
+    write_sheet(&path, &xml);
+    let result = crate::payments_import::read(&path).unwrap();
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        serde_json::json!({"kind": "table", "table": table})
+    );
+
+    write_sheet(&path, &xml.replacen("БР30</t>", "БР300</t>", 1));
+    let err = crate::payments_import::read(&path).unwrap_err();
+    assert!(err.contains("I4"), "{err}");
+    assert_eq!(err, read(&path).unwrap_err());
+}
+
+#[test]
+fn payments_read_xlsx_rejects_unknown_sheets_temporary_files_and_bad_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Виплати.xlsx");
+    let xml = worksheet(&sample("2026-11")).unwrap();
+    xlsx::write_styled_workbook(&path, "Інший аркуш", &xml, STYLES, THEME).unwrap();
+    let err = crate::payments_import::read(&path).unwrap_err();
+    assert!(err.contains("«Виплати»") && err.contains("«БЧС»"), "{err}");
+    fs::write(&path, "unknown file").unwrap();
+    assert!(crate::payments_import::read(&path).is_err());
+    for name in ["~$Виплати.xlsx", "Виплати.xlsm"] {
+        let path = dir.path().join(name);
+        write_sheet(&path, &xml);
+        assert!(crate::payments_import::read(&path).is_err());
+    }
+}
+
+#[test]
 fn preserves_editor_codes_metadata_and_blank_days_in_calendar_months() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Виплати.XLSX");
