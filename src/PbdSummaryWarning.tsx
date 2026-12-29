@@ -8,25 +8,30 @@ export function PbdSummaryWarning({ part, inspect, edit }: {
   part: PartResult; inspect: InspectSummary; edit?: (id: string) => void;
 }) {
   const { id, label, warning, details = [] } = part;
+  const first = details[0];
   return <div className="ps-warning ps-check">
-    {edit && <button type="button" className="ps-review" onClick={() => edit(id)}>
-      {id}. {label}<ChevronRight size={15} />
-    </button>}
-    <span>{warning}</span>
-    {details.length ? <details className="ps-check-details">
+    <button type="button" className="pbd-show-issue" onClick={() => inspect(first?.section ?? id, first)}>
+      <Search size={15} aria-hidden />
+      <span>{edit && <strong>{id}. {label}<br /></strong>}{warning}
+        <small>{details.length > 1 ? "Показати першу помилку у перегляді" : "Показати у перегляді"}</small>
+      </span>
+    </button>
+    {!!details.length && <details className="ps-check-details" open={details.length <= 4}>
       <summary>Деталі перевірки · {details.length}</summary>
       <ol>
         {details.map((row, i) => <li key={i}>
-          <strong>{row.unit || "Зведення"} · п. {row.section}, рядок {row.lineNumber}</strong>
-          <span>{row.message}</span>
-          <blockquote>{row.line}</blockquote>
-          <button type="button" className="ps-link" onClick={() => inspect(row.section, row)}>
-            <Search size={14} />Показати у перегляді
+          <button type="button" className="pbd-show-issue" onClick={() => inspect(row.section, row)}>
+            <Search size={14} aria-hidden />
+            <span><strong>{row.unit || "Зведення"} · п. {row.section}, рядок {row.lineNumber}</strong><br />
+              {row.message}
+              <span className="ps-issue-line">{row.line}</span>
+            </span>
           </button>
         </li>)}
       </ol>
-    </details> : <button type="button" className="ps-link" onClick={() => inspect(id)}>
-      <Search size={14} />Показати розділ у перегляді
+    </details>}
+    {edit && <button type="button" className="ps-link" onClick={() => edit(id)}>
+      Редагувати п. {id}<ChevronRight size={15} />
     </button>}
   </div>;
 }

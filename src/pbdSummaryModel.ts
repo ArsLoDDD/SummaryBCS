@@ -5,7 +5,7 @@ import { parsePbdSource, type ImportedPbdText, type PbdSummarySource } from "./p
 import { mergeExpenses, mergeIssues } from "./pbdSummaryLists";
 import { cleanExpenseNames, expenseWeightRanges } from "./pbdExpenseCheck";
 import { normalizePbdPosition, operationRows } from "./pbdStripCaptions";
-import { dateChecks, expenseChecks, type SummaryIssue } from "./pbdSummaryChecks";
+import { dateChecks, expenseChecks, summaryRowChecks, type SummaryIssue } from "./pbdSummaryChecks";
 import { periodReview } from "./pbdSummaryPeriods";
 import { totalFormLines } from "./pbdSummaryTotals";
 import { clean, equipmentNotes, isSharedCaption, mergeByCaption, mergeComposition, noChange, sharedText, type MergedSection } from "./pbdSummarySections";
@@ -82,11 +82,13 @@ export interface PbdSummaryState {
 const imprintReference = "Пункт 1.1 Переліку відомостей ЗСУ, що становлять службову інформацію (ПСІ-2026)";
 const previousReference = imprintReference.replace("ПСІ-2026", "ПСІ-2025");
 
-export function newPbdSummary(previous?: SummaryHeader): PbdSummaryState {
+/** Carry the battalion's editable fields separately from the previous day's source reports and corrections. */
+export function newPbdSummary(previous?: Pick<PbdSummaryState, "header" | "battalionData">): PbdSummaryState {
   const fields = Object.fromEntries(Object.keys(SUMMARY_FIELDS).map((key) => [key, ""])) as SummaryHeader;
   fields.reference = imprintReference;
   return {
-    version: 1, header: { ...fields, ...previous, number: "" }, sources: [], additions: {}, overrides: {}, review: [],
+    version: 1, header: { ...fields, ...previous?.header, number: "" }, sources: [], additions: {}, overrides: {}, review: [],
+    ...(previous?.battalionData && { battalionData: { ...previous.battalionData } }),
     introductions: {
       "7": "Відомості щодо витрат боєприпасів, інженерних та авіаційних засобів ураження:",
       "8": "",
@@ -321,6 +323,7 @@ export function generateParts(state: PbdSummaryState): PartResult[] {
       if (first >= 0) details.push({ section: id, unit: p.unit, line: rows[first], lineNumber: first + 1,
         message: "Вказано " + p.original + ". Звітний період " + p.expected + "." });
     }
+    if (!manual && warning) details.push(...summaryRowChecks(id, text, merged.reviewRows, details, !!total?.inconsistent));
     return { id, label, title, auto, text, warning, summed: !!total, absentRows: total?.absentRows, periods, details };
   });
   const activity = parts.find((p) => p.id === "3.3")!;
@@ -329,7 +332,7 @@ export function generateParts(state: PbdSummaryState): PartResult[] {
     const checked = expenseChecks(sources, activity, ledger);
     const edited = state.overrides["7"] !== undefined && state.overrides["7"] !== ledger.auto;
     ledger.warning = [!edited && ledger.warning, checked.warning].filter(Boolean).join(" ");
-    ledger.details = checked.details;
+    ledger.details = [...checked.details, ...(ledger.details ?? [])];
     ledger.expenseStatus = checked.summary;
   }
   return parts;

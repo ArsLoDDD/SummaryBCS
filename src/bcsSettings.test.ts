@@ -22,9 +22,10 @@ describe("configurable BCS headings", () => {
   it("stores independent summary names, allows explicit empty heading and validates before restoration", () => {
     expect(restoreSummaryBcsSettings(null)).toEqual(emptySummaryBcsSettings());
     for (const battalionHeading of ["УМОВНОГО ПОЛКУ", ""]) {
-      const settings = { version: 1, battalionName: "УМОВНИЙ БАТАЛЬЙОН", battalionHeading };
+      const settings = { version: 1, battalionName: "УМОВНИЙ БАТАЛЬЙОН", regimentName: "ЗРАЗОК", battalionHeading };
       expect(restoreSummaryBcsSettings(JSON.stringify(settings))).toEqual(settings);
     }
+    expect(() => restoreSummaryBcsSettings(JSON.stringify({ ...emptySummaryBcsSettings(), regimentName: "x".repeat(251) }))).toThrow();
     for (const raw of ["bad", "null", "[]", JSON.stringify({ version: 2, battalionName: "", battalionHeading: "" }), JSON.stringify({ version: 1, battalionName: 777, battalionHeading: "" })]) expect(() => restoreSummaryBcsSettings(raw)).toThrow();
   });
 });

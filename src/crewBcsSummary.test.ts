@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { crewBcsFooter } from "./crewBcs";
 import { mergeCrewWorkbooks, type CrewWorkbook } from "./crewBcsSummary";
 
 const full = (name: string, ready = "Боєготовий", unit = "Зразок (1 група)") =>
@@ -12,16 +13,16 @@ const file = (path: string, ...sections: CrewWorkbook["sections"]) => ({ path, w
 describe("Зведення БЧС екіпажів", () => {
   it("handles an empty selection without inventing a date, unit or section", () => {
     expect(mergeCrewWorkbooks([])).toEqual({ sections: [], units: [], active: 0, compact: 0, positions: 0,
-      missingReadiness: 0, duplicates: 0, warnings: [], suggestedName: "", battalion: "", conflict: false });
+      missingReadiness: 0, duplicates: 0, warnings: [], suggestedName: "", battalion: "", conflict: false, unknownStrips: 0 });
   });
 
   it("merges matching sectors and positions across units, reorders nonadjacent rows and recalculates totals", () => {
     const another = full("Б", "");
     another[2] = "КОД 2";
     const files = [
-      file("one.xlsx", band("   Смуга А", full("А", "Небоєготовий", "Зразок\n(1 група)"), another), other(compact("Г"))),
-      file("two.xlsx", band("смуга: а", full("В", "Боєготовий", "Зразок (2 група)")),
-        band("Смуга Б", full("Д", "Небоєготовий")), other(compact("Е"))),
+      file("one.xlsx", band("   Смуга 119 обр ТрО", full("А", "Небоєготовий", "Зразок\n(1 група)"), another), other(compact("Г"))),
+      file("two.xlsx", band("смуга: 119   ОБР ТРО", full("В", "Боєготовий", "Зразок (2 група)")),
+        band("Смуга 4 прикз", full("Д", "Небоєготовий")), other(compact("Е"))),
     ];
     const original = structuredClone(files);
     const merged = mergeCrewWorkbooks(files);
@@ -29,7 +30,7 @@ describe("Зведення БЧС екіпажів", () => {
     expect(merged).toMatchObject({ units: ["Зразок (1 група)", "Зразок (2 група)"], active: 4, compact: 2, positions: 3,
       missingReadiness: 1, duplicates: 0, suggestedName: "Зразок", warnings: [] });
     const [a, b, last] = merged.sections;
-    expect(merged.sections.map((s) => s.title)).toEqual(["Смуга А", "Смуга Б", other().title]);
+    expect(merged.sections.map((s) => s.title)).toEqual(["Смуга 119 обр ТрО", "Смуга 4 прикз", other().title]);
     expect(a.rows.map((row) => row[5])).toEqual(["А", "В", "Б"]);
     expect(a.rows[0][0]).toBe("Зразок (1 група)");
     expect(a.rows[0][4]).toBe("Боєздатна");
@@ -45,6 +46,15 @@ describe("Зведення БЧС екіпажів", () => {
     expect(last.merges).toEqual([0, 1].map((col) => ({ col, first: 0, last: 1 })));
   });
 
+  it("leaves old unsupported sectors unassigned and counts both tables after duplicate removal", () => {
+    const x = file("old.xlsx", band("Смуга БРО-1", full("A")), other(compact("Б")));
+    const result = mergeCrewWorkbooks([x, file("new.xlsx", band("Смуга 22 ОМБр", full("В")), other(compact("Б")))]);
+    expect(result.sections.map((s) => s.title)).toEqual(["Смугу не вказано", "Смуга 22 ОМБр", other().title]);
+    expect(result.unknownStrips).toBe(1);
+    expect(result.duplicates).toBe(1);
+    expect(crewBcsFooter(result.battalion, "МАКЕТ П", result.sections)).toBe("ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ Зразок МАКЕТ П - 3");
+  });
+
   it("skips exact repeats, including wrapped labels and stale position formulas, but reports conflicting crew records", () => {
     const same = full("А");
     same[0] = "Зразок\n(1 група)";
@@ -52,8 +62,8 @@ describe("Зведення БЧС екіпажів", () => {
     const changed = full("А");
     changed[12] = "Уточнено";
     const result = mergeCrewWorkbooks([
-      file("/tmp/one.xlsx", band("Смуга А", full("А")), other(compact("Б"))),
-      file("C:\\source\\two.xlsx", band("Смуга А", same, changed, full("А", "", "Зразок (2 група)")), other(compact("Б"))),
+      file("/tmp/one.xlsx", band("Смуга 119 обр ТрО", full("А")), other(compact("Б"))),
+      file("C:\\source\\two.xlsx", band("Смуга 119 обр ТрО", same, changed, full("А", "", "Зразок (2 група)")), other(compact("Б"))),
     ]);
     expect(result.duplicates).toBe(2);
     expect(result.warnings).toHaveLength(1);
@@ -92,7 +102,7 @@ describe("Зведення БЧС екіпажів", () => {
   });
 
   it("adds the saved or edited short name to full and compact rows only in Summary", () => {
-    const files = [file("a.xlsx", band("Смуга А", full("А", "БГ", "1 РУБАК")), other(compact("Б", "ІСВ")))];
+    const files = [file("a.xlsx", band("Смуга 119 обр ТрО", full("А", "БГ", "1 РУБАК")), other(compact("Б", "ІСВ")))];
     const before = structuredClone(files);
     const saved = mergeCrewWorkbooks(files, null, "  000 ББпС  ");
     expect(saved.battalion).toBe("000 ББпС");
@@ -104,8 +114,8 @@ describe("Зведення БЧС екіпажів", () => {
 
   it("deduplicates old and new rows before adding the display prefix and can rename the parent", () => {
     const files = [
-      file("old.xlsx", band("Смуга А", full("А", "БГ", "000 ББпС\n(1 РУБАК)")), other(compact("Б", "000 ББпС (ІСВ)"))),
-      file("new.xlsx", band("Смуга А", full("А", "БГ", "1 РУБАК")), other(compact("Б", "ІСВ"))),
+      file("old.xlsx", band("Смуга 119 обр ТрО", full("А", "БГ", "000 ББпС\n(1 РУБАК)")), other(compact("Б", "000 ББпС (ІСВ)"))),
+      file("new.xlsx", band("Смуга 119 обр ТрО", full("А", "БГ", "1 РУБАК")), other(compact("Б", "ІСВ"))),
     ];
     const merged = mergeCrewWorkbooks(files, "ПРИКЛАД");
     expect(merged).toMatchObject({ duplicates: 2, active: 1, compact: 1, warnings: [], suggestedName: "000 ББпС" });
@@ -123,7 +133,7 @@ describe("Зведення БЧС екіпажів", () => {
   });
 
   it("rejects an incompatible row instead of losing a column", () => {
-    expect(() => mergeCrewWorkbooks([file("bad.xlsx", band("Смуга А", [...full("А"), "Зайве"]))])).toThrow("bad.xlsx");
+    expect(() => mergeCrewWorkbooks([file("bad.xlsx", band("Смуга 119 обр ТрО", [...full("А"), "Зайве"]))])).toThrow("bad.xlsx");
     expect(() => mergeCrewWorkbooks([file("bad.xlsx", other(compact("")))])).toThrow("bad.xlsx");
   });
 });

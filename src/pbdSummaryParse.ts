@@ -67,6 +67,23 @@ export function pbdHeadingNumber(line: string) {
   return heading(line)?.id;
 }
 
+const dateWarning = "Дата в назві файла відрізняється. Використано дату із заголовка.";
+const unitWarning = "Назва підрозділу у файлі й заголовку різниться. Перевірте підрозділ.";
+const missingPrefix = "Не розпізнано розділи: ";
+const missingSuffix = ". Перевірте текст перед експортом.";
+
+// Existing drafts store a single string per file warning, including the full
+// list of unrecognized sections. Expose each missing section independently.
+export function sourceWarningLinks(warning: string): { message: string; section?: string; field?: string }[] {
+  if (warning === dateWarning) return [{ message: warning, field: "report_date" }];
+  if (warning === unitWarning) return [{ message: warning, field: "unit_short_name" }];
+  if (warning.startsWith(missingPrefix) && warning.endsWith(missingSuffix)) {
+    const ids = warning.slice(missingPrefix.length, -missingSuffix.length).split(", ");
+    if (ids.every((id) => headings.has(id))) return ids.map((section) => ({ section, message: "Не розпізнано розділ " + section + ". Перевірте текст." }));
+  }
+  return [{ message: warning }];
+}
+
 function metadata(header: string, fileName: string, paragraphs: string[], warnings: string[], forEditor: boolean) {
   const normalized = compact(header);
   const start = /ПІДСУМКОВЕ БОЙОВЕ ДОНЕСЕННЯ /iu.exec(normalized);
@@ -80,7 +97,7 @@ function metadata(header: string, fileName: string, paragraphs: string[], warnin
   const nameInFile = /^(?:Підсумкове[ _]+(?:бойове[ _]+)?донесення|ПБД)[ _]+(.+)_(\d{2}\.\d{2}\.\d{4})\.docx?$/iu.exec(fileName);
   const stamp = /(\d{2}\.\d{2}\.\d{4})\.docx?$/iu.exec(fileName)?.[1];
   if (stamp && stamp.split(".").reverse().join("-") !== date) {
-    warnings.push("Дата в назві файла відрізняється. Використано дату із заголовка.");
+    warnings.push(dateWarning);
   }
   const matchesTitle = (name: string) => Boolean(name) && (folded(longName) + " ").startsWith(folded(name) + " ");
   // The title contains both the short name and the parent unit. The same
@@ -110,7 +127,7 @@ function metadata(header: string, fileName: string, paragraphs: string[], warnin
   const fromName = /^ТЕСТ_\d+$/iu.test(nameInFile?.[1] ?? "") ? "" : compact(nameInFile?.[1] ?? "");
   const unit = shortName || (matchesTitle(fromName) ? longName.slice(0, fromName.length) : longName);
   if (fromName && folded(unit) !== folded(fromName)) {
-    warnings.push("Назва підрозділу у файлі й заголовку різниться. Перевірте підрозділ.");
+    warnings.push(unitWarning);
   }
   return { unit, date };
 }
@@ -270,7 +287,7 @@ export function parseCompanyPbd(input: ImportedPbdText, mode: "editor" | "summar
   }
   if (!Object.keys(sections).length) throw new Error("Не знайдено розділів ротного ПБД.");
   const missing = [...headings.keys()].filter((id) => !subProblems.has(id) && !(id in sections));
-  if (missing.length) warnings.push(`Не розпізнано розділи: ${missing.join(", ")}. Перевірте текст перед експортом.`);
+  if (missing.length) warnings.push(missingPrefix + missing.join(", ") + missingSuffix);
   const source: PbdSummarySource = { fileName, fingerprint, unit, date, sections, warnings };
   // New exports keep the imprint in a single bottom-anchored paragraph.
   // Split only that paragraph, leaving multiline signatory roles intact.

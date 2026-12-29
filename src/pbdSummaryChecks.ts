@@ -1,5 +1,5 @@
 import { checkExpenses, cleanExpenseNames } from "./pbdExpenseCheck";
-import { dailyRange } from "./pbdCompanyActivity";
+import { dailyRange, type ActivityReview } from "./pbdCompanyActivity";
 import { normalizePbdPosition } from "./pbdStripCaptions";
 import { dateMismatches, type DateMismatch } from "./pbdSummarySections";
 import type { PartResult, SummarySource } from "./pbdSummaryModel";
@@ -56,11 +56,56 @@ export function dateChecks(text: string, date: string, source: DateMismatch[], m
   return result;
 }
 
+// Keep the exact generated row for defaults and incomplete values. A merged
+// warning may refer to several different paragraphs, including repeated text.
+export function summaryRowChecks(section: string, text: string, reviews: ActivityReview[] = [], known: SummaryIssue[] = [], inconsistent = false) {
+  const pending = new Map<string, ActivityReview[]>();
+  for (const item of reviews) {
+    const key = comparisonKey(item.line);
+    const items = pending.get(key) ?? [];
+    items.push(item);
+    pending.set(key, items);
+  }
+  const used = new Set(known.map((item) => item.targetLine));
+  const checks: SummaryIssue[] = [];
+  for (const [i, line] of text.split("\n").entries()) {
+    const review = pending.size ? pending.get(comparisonKey(line))?.shift() : undefined;
+    if (used.has(i + 1)) continue;
+    let message = review?.message;
+    if (!message && (/не заповнено/iu.test(line) || /^—$/u.test(line.trim())
+      || ["1", "3.2", "6.1", "6.2"].includes(section) && /[–-]\s*—|—\s*(?:[;,.)]|од\.)/u.test(line))) {
+      message = "Перевірте незаповнене значення.";
+    }
+    if (inconsistent && /^Всього:/iu.test(line.trim())) message = "Звірте загальну кількість ОВТ із сумою складових.";
+    if (message) checks.push({ section, unit: review?.unit, message, line, lineNumber: i + 1, targetLine: i + 1 });
+  }
+  return checks;
+}
+
 // Keep the two levels separate. Opposite discrepancies in two source reports
 // can cancel in the aggregate, and an edit in the summary never edits a source.
 export function expenseChecks(sources: SummarySource[], activity: PartResult, expenses: PartResult) {
   const sourceIssues: SummaryIssue[] = sources.flatMap(({ unit, sections }) =>
     checkExpenses(sections["3.3"] ?? "", sections["7"] ?? "").map((issue) => ({ ...issue, unit })));
+  // A repeated expense in two sources can generate identical diagnostics
+  // even when the combined figures agree. Retain each separate occurrence.
+  if (sourceIssues.length) {
+    const rows = new Map<string, number[]>();
+    for (const part of [activity, expenses]) {
+      for (const [i, line] of part.text.split("\n").entries()) {
+        const key = part.id + "/" + comparisonKey(line);
+        const indexes = rows.get(key) ?? [];
+        indexes.push(i + 1);
+        rows.set(key, indexes);
+      }
+    }
+    const addresses = new Map<string, number>();
+    for (const issue of sourceIssues) {
+      const address = JSON.stringify([issue.unit, issue.section, issue.lineNumber]);
+      const index = addresses.get(address) ?? rows.get(issue.section + "/" + comparisonKey(issue.line))?.shift();
+      if (index) { issue.targetLine = index; addresses.set(address, index); }
+    }
+  }
   const combined = checkExpenses(activity.text, expenses.text);
   const current = combined.map((issue) => ({ ...issue, targetLine: issue.lineNumber }));
   const summary = current.length ? "Звірте БК у п. 3.3 і 7. Розбіжностей у зведенні — " + current.length + "."

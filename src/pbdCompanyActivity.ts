@@ -60,6 +60,8 @@ function withParent(name: string, parent = "") {
   return !parent || (" " + name.toLowerCase()).endsWith(" " + parent.toLowerCase()) ? name : [name, parent].filter(Boolean).join(" ");
 }
 
+export interface ActivityReview { unit: string; line: string; message: string }
+
 export function companyActivity(leads: string[], options: BattalionActivity, start: string, end: string) {
   const compact = (s: string) => s.replace(/[\u00ad\u200b\ufeff]/gu, "").trim().replace(/\s+/gu, " ");
   const intro = options.intro?.trim() ?? "";
@@ -77,6 +79,7 @@ export function companyActivity(leads: string[], options: BattalionActivity, sta
   const period = start ? " за період з 18:01 год " + start + " по 18:00 год " + end : "";
   const review = new Set<string>();
   const defaults: string[] = [];
+  const reviewRows: ActivityReview[] = [];
 
   const blocks = lines.map((rows, index) => {
     const unit = compact(options.units?.[index] ?? "");
@@ -103,6 +106,10 @@ export function companyActivity(leads: string[], options: BattalionActivity, sta
       && flights.reconnaissance.length + flights.strike.length === 1
       && (counts.reconnaissance !== undefined || counts.strike !== undefined);
     if (!standardAssault || other.length) review.add(unit);
+    function check(line: string, message: string) {
+      for (const row of line.split("\n")) reviewRows.push({ unit, line: row, message });
+      return line;
+    }
     function render(kind: Kind) {
       const records = flights[kind];
       if (records.length === 1 && counts[kind] !== undefined) {
@@ -110,19 +117,20 @@ export function companyActivity(leads: string[], options: BattalionActivity, sta
       }
       if (!records.length && canSupplyMissingKind) {
         defaults.push(unit + " (" + (kind === "strike" ? "вогневе ураження" : "розвідка") + ")");
-        return titles[kind] + " " + name + period + " " + resultText(kind, 0);
+        return check(titles[kind] + " " + name + period + " " + resultText(kind, 0), "Значення підставлено за замовчуванням. Звірте з ПБД підрозділу.");
       }
       review.add(unit);
-      return records.length ? records.join("\n") : titles[kind] + " " + name + period + " —.";
+      return check(records.length ? records.join("\n") : titles[kind] + " " + name + period + " —.", "Перевірте відомості про вильоти за звітний період.");
     }
     return [
       standardAssault ? "Штурмові дії " + name + " по противнику не проводились."
-        : assaults.join("\n") || "Штурмові дії " + name + " по противнику —.",
-      render("reconnaissance"), render("strike"), ...other,
+        : check(assaults.join("\n") || "Штурмові дії " + name + " по противнику —.", "Перевірте запис про штурмові дії."),
+      render("reconnaissance"), render("strike"), ...other.map((row) => check(row, "Перевірте нестандартний вступний запис.")),
     ].join("\n");
   });
   return {
     text: [intro, caption, blocks.join("\n\n")].filter(Boolean).join("\n"),
+    reviewRows,
     warning: [
       defaults.length ? "У п. 3.3 за замовчуванням вказано «не здійснювалися». Звірте з ПБД " + defaults.join(", ") + "." : "",
       review.size ? "Перевірте неповні або нестандартні записи п. 3.3 для " + [...review].join(", ") + "." : "",

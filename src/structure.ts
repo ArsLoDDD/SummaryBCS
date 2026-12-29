@@ -29,6 +29,7 @@ export interface StructureBlock {
   positionName: string;
   slots: number;
   status: string;
+  crewStrip?: string;
   readiness?: "БГ" | "Не БГ";
   uavType: string;
   bro: string;
@@ -131,6 +132,13 @@ export const SINGLETON_BLOCK_KINDS: ReadonlyArray<BlockKind> = [
 ];
 
 export const CREW_STATUSES = ["Працюючий", "Формується", "Не активний"] as const;
+
+export const CREW_STRIPS = bcsSchema.crewStrips;
+export const CREW_STRIP_OPTIONS = CREW_STRIPS.map((value) => ({ value, label: value }));
+
+export function isCrewStrip(value: unknown): value is string {
+  return typeof value === "string" && CREW_STRIPS.includes(value);
+}
 
 export const CREW_READINESS_OPTIONS = [
   { value: "", label: "—" },

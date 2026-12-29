@@ -1,3 +1,4 @@
+import { CREW_STRIPS } from "./structure";
 import { COMPACT_CREW_HEADERS, CREW_BCS_HEADERS, crewUnitParts, groupCrewBcs, type CrewSectionEntry } from "./crewBcs";
 
 /** The XLSX reader expands vertical merges and discards the old totals. */
@@ -88,12 +89,14 @@ export function mergeCrewWorkbooks(files: CrewSources, name: string | null = nul
   const seen = new Set<string>();
   const sources = new Map<string, string>();
   const warnings: string[] = [];
-  let duplicates = 0, compact = 0, missingReadiness = 0;
+  let duplicates = 0, compact = 0, missingReadiness = 0, unknownStrips = 0;
   for (const { path, workbook } of files) {
     const file = basename(path);
     for (const section of workbook.sections) {
       const width = section.compact ? COMPACT_CREW_HEADERS.length : CREW_BCS_HEADERS.length;
-      const sector = section.compact ? "" : sectorName(section.title);
+      const strip = section.compact ? "" : sectorName(section.title);
+      const sector = CREW_STRIPS.find((value) => key(value) === key(strip)) ?? "";
+      if (strip && !sector) unknownStrips += section.rows.length;
       for (const row of section.rows) {
         if (row.length !== width || !row[0].trim() || !row[section.compact ? 2 : 5].trim()) {
           throw new Error("Перевірте назви підрозділів, екіпажів і стовпці у файлі «" + file + "».");
@@ -128,5 +131,5 @@ export function mergeCrewWorkbooks(files: CrewSources, name: string | null = nul
   const units = [...labels.values()];
   const positions = sections.reduce((n, section) => n + section.totals[0].count, 0);
   return { sections, units, active: entries.length - compact, compact, positions, missingReadiness,
-    duplicates, warnings, suggestedName, battalion, conflict };
+    duplicates, warnings, suggestedName, battalion, conflict, unknownStrips };
 }

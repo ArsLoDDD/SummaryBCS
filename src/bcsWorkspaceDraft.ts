@@ -10,7 +10,7 @@ import { restoreAttendancePeriods, type AttendancePeriod } from "./attendancePer
 import { DEFAULT_BATTALION_HEADING, validBattalionHeading } from "./bcsSettings";
 import { isConfiguredBattalionHeading, restoreDocumentRequisites, validDocumentRequisites, type DocumentRequisites } from "./documentRequisites";
 import {
-  BLOCK_TYPES, CREW_STATUSES, isCrewReadiness, STRUCTURE_TYPES, UAV_TYPES, defaultBlockName,
+  BLOCK_TYPES, CREW_STATUSES, isCrewReadiness, isCrewStrip, STRUCTURE_TYPES, UAV_TYPES, defaultBlockName,
   isBattalionUnit, singletonKey, isSingletonBlockKind, isValidAttachedFrom, normalizeLegacyBlockName, reconcileBlocksForStructure,
   type BlockKind, type PersonInput, type StructureBlock, type StructureType,
 } from "./structure";
@@ -85,6 +85,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
       || typeof block.kind !== "string" || !knownKinds.has(block.kind as BlockKind)) return null;
     seenIds.add(block.id);
     const kind = block.kind as BlockKind;
+    if (block.crewStrip != null && block.crewStrip !== "" && !isCrewStrip(block.crewStrip)) return null;
     if (block.readiness !== undefined && block.readiness !== null && block.readiness !== "" && !isCrewReadiness(block.readiness)) return null;
     const slots = typeof block.slots === "number" ? block.slots : 1;
     if (!Number.isInteger(slots) || slots < 1 || slots > 2_000) return null;
@@ -104,6 +105,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     } else if (block.battalionUnit !== undefined || block.battalionDisabled !== undefined || block.battalionStrength !== undefined) return null;
     blocks.push({
       id: block.id, kind, ...battalion,
+      ...(kind === "crew" && isCrewStrip(block.crewStrip) ? { crewStrip: block.crewStrip } : {}),
       ...(kind === "crew" && isCrewReadiness(block.readiness) ? { readiness: block.readiness } : {}),
       name: normalizeLegacyBlockName(kind, stringValue(block.name), battalion.battalionUnit) || defaultBlockName(kind),
       positionName: stringValue(block.positionName), slots,
@@ -165,7 +167,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     if (isSingletonBlockKind(block.kind)) seenSingletons.add(singletonKey(block));
     if (!incompatibleManagement && !duplicateSingleton) return block;
     const reason = incompatibleManagement ? "Управління роти у структурі взводу" : "Повторний одиничний блок";
-    importWarnings.push(`${reason} «${block.name}» (блок ${index + 1}) збережено як «Не розподілені». Усі місця, люди та дані позиції залишено; перевірте тип підрозділу у вкладці «Дані».`);
+    importWarnings.push(`${reason} «${block.name}» (блок ${index + 1}) збережено як «Не розподілені». Місця й людей збережено. Дані позиції залишилися в довіднику. Перевірте тип підрозділу у вкладці «Дані».`);
     return { ...block, kind: "unassigned" };
   });
   const data = normalizeEditorData(

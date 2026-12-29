@@ -182,12 +182,69 @@ pub(crate) fn battalion_order_for_name(name: &str) -> Option<usize> {
     battalion_unit(by_alias).map(|v| v.0)
 }
 
-// Q:AI already hold hidden editor metadata, formulas and the rank lookup.
-// AJ is the next visible column after A:P without shifting those addresses.
-pub(crate) const CREW_READINESS_COLUMN: usize = 35;
+pub(crate) fn crew_strips() -> &'static [String] {
+    static STRIPS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    STRIPS.get_or_init(|| {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/shared/bcs-schema.json"))
+                .expect("built-in BCS schema must be valid JSON");
+        serde_json::from_value(schema["crewStrips"].clone()).expect("built-in crew strips")
+    })
+}
+
+pub(crate) fn canonical_crew_strip(value: &str) -> Option<&'static str> {
+    let key = person_key(value);
+    crew_strips()
+        .iter()
+        .find(|s| person_key(s) == key)
+        .map(String::as_str)
+}
+
+/// Insert a blank B only in legacy personnel tables. Leave the original
+/// title and strength inputs intact, moving just the reserved title metadata.
+pub(crate) fn normalize_bcs_columns(rows: &mut [crate::xlsx::SheetRow]) -> bool {
+    let header_key = |text: &str| {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let Some(start) = rows.iter().position(|row| {
+        row.cells
+            .first()
+            .is_some_and(|cell| header_key(&cell.value) == "підрозділипотипу")
+            && row
+                .cells
+                .get(1)
+                .is_some_and(|cell| header_key(&cell.value) == "назвапозиції")
+    }) else {
+        return false;
+    };
+    for row in &mut rows[..start] {
+        if row.number == 1
+            && row
+                .cells
+                .get(16)
+                .is_some_and(|cell| cell.value.trim() == BATTALION_HEADING_MARKER)
+        {
+            row.cells.insert(16, crate::xlsx::Cell::default());
+        }
+    }
+    for row in &mut rows[start..] {
+        if !row.cells.is_empty() {
+            row.cells.insert(1, crate::xlsx::Cell::default());
+        }
+    }
+    rows[start].cells[1].value = "Смуга".into();
+    true
+}
+
+// R:AJ hold hidden editor metadata, formulas and the rank lookup.
+// AK is the next visible column after A:Q.
+pub(crate) const CREW_READINESS_COLUMN: usize = 36;
 pub(crate) const CREW_READINESS: [&str; 2] = ["БГ", "Не БГ"];
 
-/// Only column Z of a body row denotes a parent heading. Q1 is reserved for
+/// Only column AA of a body row denotes a parent heading. R1 is reserved for
 /// the separate title setting in ordinary files as well as battalion files.
 pub(crate) const BATTALION_HEADING_MARKER: &str = "__BCS_BATTALION_HEADING_V1";
 
@@ -197,13 +254,13 @@ pub(crate) const BATTALION_HEADERS: [&str; 3] = [
     "__BCS_BATTALION_BLOCK_V1",
 ];
 
-/// X:Z are outside the visible 16-column form. Old workbooks may use
+/// Y:AA are outside the visible 17-column form. Old workbooks may use
 /// additional columns, so only a reserved marker opts into the format.
 pub(crate) fn has_battalion_header(row: &crate::xlsx::SheetRow) -> Result<bool, String> {
     if !row
         .cells
         .iter()
-        .skip(23)
+        .skip(24)
         .take(3)
         .any(|c| c.value.starts_with("__BCS_BATTALION_"))
     {
@@ -211,7 +268,7 @@ pub(crate) fn has_battalion_header(row: &crate::xlsx::SheetRow) -> Result<bool, 
     }
     if !BATTALION_HEADERS.iter().enumerate().all(|(index, label)| {
         row.cells
-            .get(23 + index)
+            .get(24 + index)
             .is_some_and(|cell| !cell.has_formula && cell.value == *label)
     }) {
         return Err("Службові стовпці батальйонного БЧС пошкоджені. Повторно експортуйте файл із редактора.".into());
@@ -223,7 +280,7 @@ pub(crate) fn battalion_row(row: &crate::xlsx::SheetRow) -> Result<(String, i64,
     let invalid = || {
         format!("Рядок {}. Перевірте основний підрозділ, штат і назву внутрішнього підрозділу в батальйонному БЧС.", row.number)
     };
-    let cells = row.cells.get(23..26).ok_or_else(invalid)?;
+    let cells = row.cells.get(24..27).ok_or_else(invalid)?;
     let id = cells[0].value.trim();
     let name = cells[2].value.trim();
     if cells.iter().any(|c| c.has_formula)
@@ -245,14 +302,14 @@ pub(crate) fn battalion_row(row: &crate::xlsx::SheetRow) -> Result<(String, i64,
     Ok((id.into(), strength as i64, name.into()))
 }
 
-/// The merged A:P bar is a boundary, never a personnel row. Never skip a
+/// The merged A:Q bar is a boundary, never a personnel row. Never skip a
 /// marked row containing other visible content or normal row helpers.
 pub(crate) fn battalion_heading(
     row: &crate::xlsx::SheetRow,
 ) -> Result<Option<(String, i64)>, String> {
     if row
         .cells
-        .get(25)
+        .get(26)
         .is_none_or(|c| c.value.trim() != BATTALION_HEADING_MARKER)
     {
         return Ok(None);
@@ -268,7 +325,7 @@ pub(crate) fn battalion_heading(
             .cells
             .iter()
             .skip(1)
-            .take(22)
+            .take(23)
             .any(|c| c.has_formula || !c.value.trim().is_empty())
     {
         return Err(format!("Видима назва й службові дані основного підрозділу в рядку {} не збігаються. Перевірте заголовок батальйонного БЧС.", row.number));
@@ -277,7 +334,7 @@ pub(crate) fn battalion_heading(
 }
 
 /// Legacy editor versions embedded the parent in column A. In the new format
-/// that name appears only in its header. Column Q always carries the section.
+/// that name appears only in its header. Column R always carries the section.
 pub(crate) fn battalion_section_matches(
     visible: &str,
     section: &str,

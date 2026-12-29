@@ -22,6 +22,19 @@ function legacyDraft() {
 }
 
 describe("BCS imported and saved workspace restoration", () => {
+  it("restores strips for crews only and preserves both short names without changing old drafts", () => {
+    const draft = legacyDraft();
+    const documentRequisites = { battalionShortName: "БАТ", regimentShortName: "ПОЛК" };
+    const blocks = [{ ...draft.blocks[0], crewStrip: "22 ОМБр" }, { ...createBlock("crew"), crewStrip: "4 прикз" }];
+    const restored = restoreWorkspaceDraft({ ...draft, blocks, documentRequisites })!;
+    const reopened = restoreWorkspaceDraft(JSON.parse(JSON.stringify(restored.draft)))!;
+    expect(reopened.data.blocks.find((b) => b.kind === "crew")?.crewStrip).toBe("4 прикз");
+    expect(reopened.data.blocks.find((b) => b.kind !== "crew")?.crewStrip).toBeUndefined();
+    expect(reopened.draft.documentRequisites).toEqual(documentRequisites);
+    expect(restoreWorkspaceDraft(draft)!.data.blocks[0].crewStrip).toBeUndefined();
+    expect(restoreWorkspaceDraft({ ...draft, blocks: [...draft.blocks, { ...createBlock("crew"), crewStrip: "чужа" }] })).toBeNull();
+  });
+
   it("preserves the independent battalion total and distinguishes legacy per-unit sums", () => {
     const base = legacyDraft();
     const block = { ...base.blocks[0], battalionUnit: "company1", battalionStrength: 3 };
@@ -121,7 +134,7 @@ describe("BCS imported and saved workspace restoration", () => {
     }
   });
 
-  it("restores legacy drafts and retains every entity and link after save/reopen", () => {
+  it("reopens legacy non-crew positions in the directory without reassigning them", () => {
     const raw = legacyDraft();
     const restored = restoreWorkspaceDraft({
       ...raw,
@@ -135,7 +148,9 @@ describe("BCS imported and saved workspace restoration", () => {
     const reopened = restoreWorkspaceDraft(JSON.parse(JSON.stringify(restored!.draft)));
     expect(reopened).toEqual(restored);
     expect(reopened!.data.positions).toHaveLength(2);
-    expect(reopened!.data.blocks[0]).toMatchObject({ positionName: "ПОЗИЦІЯ", bro: "БРО", workSector: "СЕКТОР" });
+    expect(reopened!.data.positionByBlock).toEqual({});
+    expect(reopened!.data.positions[0]).toMatchObject({ name: "ПОЗИЦІЯ", bro: "БРО", workSector: "СЕКТОР" });
+    expect(reopened!.data.blocks[0]).toMatchObject({ positionName: "", bro: "", workSector: "" });
     expect(reopened!.data.peopleBySlot["management:0"].note).toBe("Перший рядок\nДругий рядок");
   });
 
@@ -169,16 +184,16 @@ describe("BCS imported and saved workspace restoration", () => {
     })!;
     expect(restored.data.blocks.filter((block) => block.kind === kind)).toHaveLength(1);
     expect(restored.data.blocks.find((block) => block.id === first.id)?.kind).toBe(kind);
-    expect(restored.data.blocks.find((block) => block.id === duplicate.id)).toEqual({ ...duplicate, kind: "unassigned" });
+    expect(restored.data.blocks.find((block) => block.id === duplicate.id)).toEqual({ ...duplicate, kind: "unassigned", positionName: "", bro: "", workSector: "" });
     expect(restored.data.peopleBySlot["duplicate:2"]).toEqual(person);
     expect(restored.data.positions.map((position) => position.name)).toContain("ПОЗИЦІЯ Б");
-    expect(restored.data.positionByBlock.duplicate).toBeTruthy();
+    expect(restored.data.positionByBlock.duplicate).toBeUndefined();
     expect(restored.draft.importWarnings).toHaveLength(2);
     expect(restored.draft.importWarnings?.[1]).toContain("Другий блок");
     expect(restoreWorkspaceDraft(JSON.parse(JSON.stringify(restored.draft)))).toEqual(restored);
   });
 
-  it("retains explicit position links and unused positions while migrating a duplicate singleton", () => {
+  it("retains the directory but unlinks positions while migrating a duplicate singleton", () => {
     const raw = legacyDraft();
     const first = { ...createBlock("custom"), id: "first-other", name: "Інші" };
     const duplicate = { ...createBlock("custom"), id: "second-other", name: "Інші резервні" };
@@ -191,9 +206,9 @@ describe("BCS imported and saved workspace restoration", () => {
       positionByBlock: { "second-other": "linked" },
     })!;
     expect(restored.data.positions).toEqual(positions);
-    expect(restored.data.positionByBlock["second-other"]).toBe("linked");
+    expect(restored.data.positionByBlock["second-other"]).toBeUndefined();
     expect(restored.data.blocks.find((block) => block.id === "second-other")).toMatchObject({
-      kind: "unassigned", name: "Інші резервні", positionName: "ПОВ’ЯЗАНА ПОЗИЦІЯ", bro: "БРО", workSector: "СЕКТОР",
+      kind: "unassigned", name: "Інші резервні", positionName: "", bro: "", workSector: "",
     });
     expect(restoreWorkspaceDraft(JSON.parse(JSON.stringify(restored.draft)))).toEqual(restored);
   });
@@ -206,7 +221,7 @@ describe("BCS imported and saved workspace restoration", () => {
     expect(restored.data.blocks.filter((block) => block.kind === "companyManagement")).toHaveLength(0);
     expect(restored.data.blocks.filter((block) => block.kind === "platoonManagement")).toHaveLength(1);
     expect(restored.data.blocks.filter((block) => block.kind === "unassigned")).toHaveLength(2);
-    expect(restored.data.blocks.find((block) => block.id === management.id)).toEqual({ ...management, kind: "unassigned" });
+    expect(restored.data.blocks.find((block) => block.id === management.id)).toEqual({ ...management, kind: "unassigned", positionName: "", bro: "", workSector: "" });
     expect(restored.data.peopleBySlot["management:0"]).toMatchObject({ blockId: "management", fullName: "ТЕСТОВИЙ Іван", note: "Перший рядок\nДругий рядок" });
     expect(restored.data.positions.map((position) => position.name)).toContain("ПОЗИЦІЯ РОТИ");
     expect(restored.draft.importWarnings?.[0]).toContain("Управління роти у структурі взводу");

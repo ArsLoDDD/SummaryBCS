@@ -132,10 +132,10 @@ fn verify_main(rows: &[SheetRow], column: usize, totals: [i64; 13], locations: [
     }
     // The location table includes external personnel, the absence counts above do not.
     for (label, expected) in LOCATIONS.into_iter().zip(locations) {
-        assert_eq!(numeric(rows, 11, label), expected, "{label}");
+        assert_eq!(numeric(rows, 12, label), expected, "{label}");
     }
-    assert_eq!(numeric(rows, 11, "Не вказано / інше"), 0);
-    assert_eq!(numeric(rows, 11, "Загалом"), locations.iter().sum::<i64>());
+    assert_eq!(numeric(rows, 12, "Не вказано / інше"), 0);
+    assert_eq!(numeric(rows, 12, "Загалом"), locations.iter().sum::<i64>());
 }
 
 fn verify_analytics(rows: &[SheetRow], order: &[usize]) {
@@ -218,7 +218,7 @@ fn large_battalion_2477_people_97_vacancies_12_units_one_authoritative_strength(
     let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
     verify_main(
         &rows,
-        4,
+        5,
         [
             2840, 1920, 618, 151, 307, 302, 155, 70, 40, 154, 153, 110, 80,
         ],
@@ -226,7 +226,7 @@ fn large_battalion_2477_people_97_vacancies_12_units_one_authoritative_strength(
     );
     let banners = rows
         .iter()
-        .filter(|row| cell(row, 25).value == crate::bcs_rules::BATTALION_HEADING_MARKER)
+        .filter(|row| cell(row, 26).value == crate::bcs_rules::BATTALION_HEADING_MARKER)
         .map(|row| cell(row, 0).value.as_str())
         .collect::<Vec<_>>();
     assert_eq!(banners, PARENT_UNITS.map(|i| UNITS[i].1));
@@ -277,7 +277,7 @@ fn large_battalion_2477_people_97_vacancies_12_units_one_authoritative_strength(
         // 2,211 regular + 96 acting. 1,471 regular absences. Never 2840+234+241.
         verify_main(
             &rows,
-            5,
+            6,
             [
                 2840, 2307, 740, 182, 369, 365, 186, 86, 48, 185, 184, 132, 96,
             ],
@@ -285,12 +285,12 @@ fn large_battalion_2477_people_97_vacancies_12_units_one_authoritative_strength(
         );
         let headings = rows
             .iter()
-            .filter(|row| cell(row, 19).value == "unitHeader")
+            .filter(|row| cell(row, 20).value == "unitHeader")
             .map(|row| cell(row, 0).value.as_str())
             .collect::<Vec<_>>();
         assert_eq!(
             rows.iter()
-                .filter(|row| cell(row, 19).value == "summaryHeader")
+                .filter(|row| cell(row, 20).value == "summaryHeader")
                 .count(),
             usize::from(continuous)
         );

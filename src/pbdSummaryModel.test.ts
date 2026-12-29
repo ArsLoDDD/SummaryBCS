@@ -79,7 +79,7 @@ describe("PBD source batch", () => {
     const sameDay = await importPbdBatch(empty, ["old.docx"], async () => a);
     expect(sameDay.additions["8"]).toBe("Внесено вчора.");
     expect(sameDay.heldDate).toBeUndefined();
-    expect(newPbdSummary(empty.header).additions).toEqual({});
+    expect(newPbdSummary(empty).additions).toEqual({});
   });
 
   it("imports classic Word reports and restores the parsed content without a second read", async () => {
@@ -220,7 +220,7 @@ describe("Editable consolidated document", () => {
     expect(byKind("imprint")).toEqual([expect.stringMatching(/№5.*Текст примітки.*888.*Автор А.*11\.12\.2026/su)]);
     expect(JSON.stringify(lines)).not.toMatch(/Окрем|окремий|77777|№123|\.docx/u);
     expect(summaryFileName(state)).toMatch(/^11_12_26_.*Група_А\.docx$/u);
-    expect(newPbdSummary(state.header)).toEqual({ ...newPbdSummary(), header: { ...state.header, number: "" } });
+    expect(newPbdSummary(state)).toEqual({ ...newPbdSummary(), header: { ...state.header, number: "" } });
   });
 });
 

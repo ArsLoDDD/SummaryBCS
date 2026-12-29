@@ -63,8 +63,39 @@ describe("Consolidation of mixed company Word forms", () => {
     expect(part(draft, "3.3").text).toMatch(/^Передмова.*Запис 1.*Запис 2.*Додатковий текст/su);
     expect(part(draft, "9").text).toBe("");
     expect(part(draft, "10").text).toBe("Додатковий висновок.");
-    expect(newPbdSummary(state.header).battalionData).toBeUndefined();
+    expect(newPbdSummary(state).battalionData).toEqual(state.battalionData);
     expect(() => encodePbdSummary({ ...state, battalionData: { duty: "\0" } })).toThrow();
+  });
+
+  it("reuses the five battalion fields across a fresh summary and a restart without carrying daily data", async () => {
+    const original = await batch();
+    original.header.shortName = "МАКЕТ";
+    original.header.number = "12";
+    original.header.commanderName = "Іван ТЕСТ";
+    original.battalionData = { units: "Перша, Друга", completeness: "о/с – 75%", command: "Рядок 1\nРядок 2", intro: "Вступ", duty: "Чергування" };
+    original.overrides["2"] = "Текст за попередню добу";
+    original.additions["3.3"] = "Подія за попередню добу";
+    original.zeroAbsent = { "6.1": true };
+    const closed = changeSources(original, []);
+    const next = newPbdSummary(restorePbdSummary(encodePbdSummary(closed)));
+    expect(next).toEqual({ ...newPbdSummary(), header: { ...original.header, number: "" }, battalionData: original.battalionData });
+    const reopened = restorePbdSummary(encodePbdSummary(next));
+    const nextCompany = company(3);
+    nextCompany.fileName = nextCompany.fileName.replace("02.01.2027", "03.01.2027");
+    nextCompany.paragraphs = nextCompany.paragraphs.map((s) => s.replaceAll("02.01.2027", "03.01.2027"));
+    const loaded = await importPbdBatch(reopened, ["next.docx"], async () => nextCompany);
+    expect(loaded.sources[0].date).toBe("2027-01-03");
+    const text = summaryDocument(loaded).lines.map((line) => line.text).join("\n");
+    expect(text).toContain("Перша, Друга");
+    expect(text).toContain("о/с – 75%");
+    expect(text).toContain("Рядок 2");
+    expect(text).toContain("Вступ");
+    expect(text).toContain("Чергування");
+    expect(text).not.toMatch(/за попередню добу|Запис [12]/u);
+    const later = newPbdSummary(loaded);
+    later.battalionData!.duty = "";
+    expect(loaded.battalionData!.duty).toBe("Чергування");
+    expect(newPbdSummary(later).battalionData!.duty).toBe("");
   });
 
   it("restores Word numbering in standard lists and keeps repeated records, with no duplicated introductions or signatures", async () => {

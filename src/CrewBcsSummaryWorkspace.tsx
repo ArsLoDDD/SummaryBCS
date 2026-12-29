@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { ArrowDown, ArrowUp, Download, FilePlus2, FileSpreadsheet, LoaderCircle, Trash2, X } from "lucide-react";
-import { COMPACT_CREW_HEADERS, CREW_BCS_HEADERS, type CrewSection } from "./crewBcs";
+import { COMPACT_CREW_HEADERS, CREW_BCS_HEADERS, crewBcsFooter, type CrewSection } from "./crewBcs";
 import { addCrewFiles, crewSummaryName, crewSummaryOutput, type CrewBcsFile } from "./crewBcsFiles";
 import { mergeCrewWorkbooks, type CrewWorkbook } from "./crewBcsSummary";
 import { displayCrewDate, validCrewDate } from "./crewRegister";
@@ -38,7 +38,12 @@ export function CrewSummaryTable({ section }: { section: CrewSection }) {
   </section>;
 }
 
-export default function CrewBcsSummary({ active, savedName = "" }: { active: boolean; savedName?: string }) {
+export default function CrewBcsSummary({ active, savedName = "", regimentName, onRegimentChange }: {
+  active: boolean;
+  savedName?: string;
+  regimentName: string;
+  onRegimentChange: (name: string) => void;
+}) {
   const [files, setFiles] = useState<CrewBcsFile[]>([]);
   const [manualDate, setManualDate] = useState("");
   const [name, setName] = useState<string | null>(null);
@@ -54,6 +59,7 @@ export default function CrewBcsSummary({ active, savedName = "" }: { active: boo
   const date = knownDate || manualDate;
   const missingDate = files.some((file) => !file.date);
   const unit = model.battalion;
+  const footerLabel = crewBcsFooter(unit, regimentName, model.sections);
   const canExport = native && !busy && !!unit && unit.length <= 250 && !!model.sections.length && validCrewDate(date)
     && (!missingDate || confirmedDate) && (!model.warnings.length || confirmedRows);
   function changeFiles(next: CrewBcsFile[]) {
@@ -90,7 +96,7 @@ export default function CrewBcsSummary({ active, savedName = "" }: { active: boo
     run(async () => {
       const path = await save({ title: "Зберегти зведений БЧС екіпажів", filters, defaultPath: crewSummaryName(unit, date) });
       if (!path) return;
-      const request = { unitName: unit, footerLabel: unit, reportDate: date,
+      const request = { unitName: unit, footerLabel, reportDate: date,
         sections: model.sections, outputPath: crewSummaryOutput(path, files) };
       const saved = await invoke<string>("export_crew_bcs", { request });
       notifyTransient("success", "Зведений БЧС екіпажів збережено у " + saved);
@@ -114,6 +120,8 @@ export default function CrewBcsSummary({ active, savedName = "" }: { active: boo
           <label>Коротка назва батальйону<input value={name ?? model.suggestedName} maxLength={250}
             required disabled={busy || model.conflict} placeholder="Наприклад, 000 ББпС"
             onChange={(event) => setName(event.target.value)} /></label>
+          <label>Коротка назва полку<input value={regimentName} maxLength={250} disabled={busy}
+            placeholder="Для підсумку екіпажів" onChange={(event) => onRegimentChange(event.target.value)} /></label>
           <button className="crew-button" onClick={() => choose()} disabled={busy}><FilePlus2 size={16} />Додати XLSX</button>
           <button className="crew-button icon" aria-label="Очистити список БЧС екіпажів" title="Очистити список"
             disabled={busy} onClick={() => changeFiles([])}><Trash2 size={16} /></button>
@@ -125,6 +133,10 @@ export default function CrewBcsSummary({ active, savedName = "" }: { active: boo
           У файлах вказано різні батальйони. Залиште у зведенні підрозділи одного батальйону.
         </div> : (!unit || unit.length > 250) && <div className="cs-warning" role="status">
           Вкажіть коротку назву батальйону до 250 символів. Вона з’явиться перед назвою кожного підрозділу.
+        </div>}
+        {model.unknownStrips > 0 && <div className="cs-warning" role="status">
+          Рядків із невідомою смугою — {model.unknownStrips}. Вони потрапили до групи «Смугу не вказано».
+          Щоб указати смугу, виберіть її в БЧС ОС і повторно експортуйте БЧС екіпажів.
         </div>}
         <div className="cs-stats" role="status">
           <span>Підрозділів <b>{model.units.length}</b></span><span>Екіпажів <b>{model.active + model.compact}</b></span>
@@ -158,6 +170,7 @@ export default function CrewBcsSummary({ active, savedName = "" }: { active: boo
         </div>}
       </div>
       {model.sections.map((section, index) => <CrewSummaryTable section={section} key={index} />)}
+      {model.sections.length > 0 && <strong className="crew-bcs-footer">{footerLabel}</strong>}
     </>}
   </section>;
 }

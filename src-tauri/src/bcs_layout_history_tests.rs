@@ -220,8 +220,8 @@ fn named_continuous_battalion_heading_keeps_original_sources_analytics_and_total
     let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
     let heading = rows.iter().find(|row| row.number == 6).unwrap();
     assert_eq!(cell(heading, 0).value, "777 ТЕСТОВИЙ БАТАЛЬЙОН");
-    assert_eq!(cell(heading, 19).value, "summaryHeader");
-    assert_eq!(cell(heading, 20).value, "2 РУБАК");
+    assert_eq!(cell(heading, 20).value, "summaryHeader");
+    assert_eq!(cell(heading, 21).value, "2 РУБАК");
     let parsed = parse_file(&named).unwrap();
     assert!(parsed.is_summary);
     assert_eq!(parsed.rows.len(), 14);
@@ -422,13 +422,13 @@ fn footer(path: &Path) -> Vec<Vec<String>> {
     let start = rows
         .iter()
         .position(|row| {
-            cell(row, 8).value == "БЧС по функціоналу:" && cell(row, 11).value == "Де знаходиться"
+            cell(row, 9).value == "БЧС по функціоналу:" && cell(row, 12).value == "Де знаходиться"
         })
         .unwrap();
     rows[start..]
         .iter()
         .map(|row| {
-            (0..16)
+            (0..17)
                 .map(|index| cell(row, index).value.clone())
                 .collect()
         })
@@ -476,9 +476,9 @@ fn continuous_layout_removes_only_banners_and_preserves_all_totals_rows_and_bloc
     );
     let sheet = xml(&continuous, "xl/worksheets/sheet1.xml");
     assert!(!sheet.contains(">unitHeader</t>"));
-    assert!(!sheet.contains("ref=\"A6:P6\""));
+    assert!(!sheet.contains("ref=\"A6:Q6\""));
     assert!(sheet.contains("ySplit=\"5\" topLeftCell=\"A6\""));
-    assert!(sheet.contains("<col min=\"21\" max=\"21\" width=\"0\" hidden=\"1\""));
+    assert!(sheet.contains("<col min=\"22\" max=\"22\" width=\"0\" hidden=\"1\""));
     assert!(sheet.contains("<mergeCell ref=\"A6:A7\"/>"));
     assert!(sheet.contains("<mergeCell ref=\"A13:A14\"/>"));
     let parsed = parse_file(&continuous).unwrap();
@@ -677,7 +677,7 @@ fn grouped_short_name_is_optional_trimmed_and_does_not_rename_companies() {
         );
         let headers: Vec<_> = rows
             .iter()
-            .filter(|row| cell(row, 19).value == "unitHeader")
+            .filter(|row| cell(row, 20).value == "unitHeader")
             .map(|row| cell(row, 0).value.as_str())
             .collect();
         assert_eq!(headers, ["1 РУБАК", "2 РУБАК"]);

@@ -147,6 +147,7 @@ export default function CrewBcsSheet({ model, reportDate, setReportDate, setUnit
     </div>
     {model.sections.length > 0 && <p className="crew-bcs-help">
       Для ротації натисніть на чергування. Примітки й ротації зберігаються за датою. Excel формується за шаблоном.
+      {model.missingFooterNames && <span> Для підсумку заповніть короткі назви батальйону й полку в «Дані → Параметри».</span>}
       {model.missingReadiness > 0 && <span> Не вказано БГ у «БЧС ОС» для екіпажів — {model.missingReadiness}.</span>}
       {model.missing > 0 && <span> Неповні дані у рядках основної таблиці — {model.missing}.</span>}
     </p>}
@@ -159,6 +160,7 @@ export default function CrewBcsSheet({ model, reportDate, setReportDate, setUnit
           <span>{model.filter ? "Оберіть інший підрозділ або перевірте його включення у БЧС ОС." :
             "Додайте екіпаж у «Даних» або в «БЧС ОС». Таблиця заповниться автоматично."}</span>
         </div>}
+      {model.sections.length > 0 && <strong className="crew-bcs-footer">{model.footerLabel}</strong>}
     </div>
     {selected && !cannotEdit && <RotationDialog crew={selected} working={model.working} onClose={() => setDialog(undefined)} onChange={onChange} />}
   </>;

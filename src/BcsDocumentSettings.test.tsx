@@ -23,7 +23,7 @@ describe("shared document settings fields", () => {
     expect(markup).toContain('value="Командира умовного підрозділу"');
     expect(markup).toContain('value="УМОВНИЙ"');
     expect(markup).toContain('value="Умовний населений пункт"');
-    expect(markup.match(/<label /gu)).toHaveLength(12);
+    expect(markup.match(/<label /gu)).toHaveLength(DOCUMENT_REQUISITE_FIELDS.length + 2);
     expect(markup.match(/<textarea /gu)).toHaveLength(1);
     expect(markup).not.toContain("disabled");
     expect(markup).not.toContain("Екіпаж");
@@ -32,7 +32,7 @@ describe("shared document settings fields", () => {
 
   it("does not expose editable controls without a provided writer", () => {
     const markup = renderToStaticMarkup(createElement(BcsDocumentSettings));
-    expect(markup.match(/disabled=""/gu)).toHaveLength(13);
+    expect(markup.match(/disabled=""/gu)).toHaveLength(DOCUMENT_REQUISITE_FIELDS.length + 3);
   });
 
   it("adds, edits and removes settings signers without modifying the main signer", () => {

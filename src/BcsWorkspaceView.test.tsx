@@ -18,6 +18,19 @@ describe("separate data and BCS workspaces", () => {
     expect(markup).toContain("Позиції");
   });
 
+  it("leaves the position columns empty for management in both the editor and template", () => {
+    const table = renderToStaticMarkup(<BcsWorkspace variant="editor" view="bcs" />);
+    expect(table).toContain("Посада по штату, рядок 1");
+    expect(table).toContain("<th>Підрозділи по типу</th><th>Смуга</th><th>Назва позиції</th>");
+    expect(table).not.toContain('aria-label="Смуга екіпажу');
+    expect(table).not.toContain('aria-label="Назва позиції"');
+    expect(table).not.toContain('aria-label="БРО"');
+    expect(table).not.toContain('aria-label="Сектор роботи"');
+    const template = renderToStaticMarkup(<BcsWorkspace variant="template" />);
+    expect(template).toContain('aria-label="Тип блоку"');
+    expect(template).not.toContain('placeholder="Введіть назву позиції"');
+  });
+
   it("keeps the BCS sheet, date, parameters and Excel export in BCS", () => {
     const markup = renderToStaticMarkup(createElement(BcsWorkspace, { variant: "editor", view: "bcs" }));
     expect(markup).toContain('data-view="bcs"');

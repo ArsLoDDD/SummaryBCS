@@ -1,12 +1,14 @@
 import { validCrewDate } from "./crewRegister";
-import { createPbdEvent, createPbdShelling, pbdDisplayDate, pbdPeriod, PBD_TEXT_LIMIT,
-  validatePbdDraftPayload, type PbdDay } from "./pbdModel";
+import { createPbdEvent, createPbdShelling, pbdDisplayDate, pbdPeriod, PBD_SECTIONS, PBD_TEXT_LIMIT,
+  validatePbdDraftPayload, type PbdDay, type PbdIssueTarget } from "./pbdModel";
 import { parseCompanyPbd, pbdSignatureRow, type ImportedPbdText } from "./pbdSummaryParse";
 import { equipmentCaption, recoverPbdImportNotes } from "./pbdImportNotes";
 import { readPbdFormFields } from "./pbdSummaryTotals";
 import template from "./pbdTemplate.json";
+import { normalizePbdOperations } from "./pbdStripCaptions";
 
-export interface EditorPbdImport { day: PbdDay; fileName: string; warnings: string[] }
+export interface EditorPbdImport { day: PbdDay; fileName: string; warnings: string[]; targets: Map<string, PbdIssueTarget> }
+type ImportWarning = (message: string, target: PbdIssueTarget) => void;
 type Values = PbdDay["values"];
 const compact = (s: string) => s.replace(/[\u00ad\u200b\ufeff]/gu, "").replace(/\s+/gu, " ").trim();
 const clean = (s = "") => /^не заповнено\.?$/iu.test(compact(s)) ? "" : s.trim();
@@ -153,7 +155,7 @@ function events(text: string, day: PbdDay) {
   return join(leftovers);
 }
 
-function operations(text: string, day: PbdDay, warnings: string[]) {
+function operations(text: string, day: PbdDay, warn: ImportWarning) {
   const { values } = day;
   const { startDate } = pbdPeriod(day.date);
   const period = "18:01 год " + pbdDisplayDate(startDate) + " по 18:00 год " + pbdDisplayDate(day.date);
@@ -192,16 +194,21 @@ function operations(text: string, day: PbdDay, warnings: string[]) {
     values[key] = clean(groups[key].join("\n"));
   }
   const rest = events(groups.events.join("\n").trim(), day);
+  const after = !review && count >= 0 && rest && values.flight_operations
+    ? normalizePbdOperations(values.flight_operations).split("\n").length : 0;
   if (rest) values.flight_operations = join([values.flight_operations, rest]);
-  if (day.events.some((item) => item.text.includes("Залучений особовий склад:"))) {
-    warnings.push("Учасників подій залишено в тексті. Зв’язки з картками особового складу з Word не відновлюються.");
+  const linked = day.events.find((item) => item.text.includes("Залучений особовий склад:"));
+  if (linked) {
+    warn("Учасників подій залишено в тексті. Зв’язки з картками особового складу з Word не відновлюються.", { field: "period_events", eventId: linked.id });
   }
-  if (review || rest || count < 0 && text.trim()) warnings.push("Пункт 3.3 відрізняється від шаблону. Перевірте текст і періоди в полі «Польоти».");
+  if (review || rest || count < 0 && text.trim()) warn("Пункт 3.3 відрізняється від шаблону. Перевірте текст і періоди в полі «Польоти».", { field: "flight_operations", row: after });
 }
 
 export function parseEditorPbd(input: ImportedPbdText): EditorPbdImport {
   const { source, header, footer, problemParts } = parseCompanyPbd(input, "editor");
   const { sections, unit, date, warnings, fileName } = source;
+  const targets = new Map<string, PbdIssueTarget>();
+  const warn: ImportWarning = (message, target) => { warnings.push(message); targets.set(message, target); };
   const values: Values = { unit_short_name: unit };
   const day: PbdDay = { date, values, events: [], shellings: [], importedWord: true };
   const additional: string[] = [];
@@ -210,19 +217,19 @@ export function parseEditorPbd(input: ImportedPbdText): EditorPbdImport {
   }
   keep("Заголовок", join(headerFields(header, values)));
   keep("Підпис або вихідні дані", join(footerFields(footer, day)));
-  if (!values.military_unit_short_name) warnings.push("Перевірте короткі назви підрозділу й військової частини у параметрах.");
+  if (!values.military_unit_short_name) warn("Перевірте короткі назви підрозділу й військової частини у параметрах.", { field: "military_unit_short_name" });
   if (!values.signer_position || !values.signer_rank || !values.signer_given_name || !values.signer_surname) {
-    warnings.push("Підпис розпізнано не повністю. Заповніть параметри підписанта.");
+    warn("Підпис розпізнано не повністю. Заповніть параметри підписанта.", { field: "signer_rank" });
   }
 
   for (const [id, key] of Object.entries(directFields)) values[key] = clean(sections[id]);
   values.problems = join(problemParts.map(clean));
-  if (problemParts.length > 1) warnings.push("Тексти підпунктів 8.1 та 8.2 включено в «Проблемні питання».");
+  if (problemParts.length > 1) warn("Тексти підпунктів 8.1 та 8.2 включено в «Проблемні питання».", { field: "problems" });
   const composition = sections["2.1"] ?? "";
   values.composition_changes = clean(composition.startsWith("-") ? composition.slice(1).replace(/\.$/u, "") : composition);
-  if (!situation(sections["2.2"] ?? "", values)) warnings.push("Управління з п. 2.2 перенесено в «Положення підрозділів».");
-  if (shellings(sections["3.2"] ?? "", day)) warnings.push("Звірте порядок рядків таблиці 3.2 і додатковий текст у полі «Дії противника».");
-  operations(sections["3.3"] ?? "", day, warnings);
+  if (!situation(sections["2.2"] ?? "", values)) warn("Управління з п. 2.2 перенесено в «Положення підрозділів».", { field: "positions" });
+  if (shellings(sections["3.2"] ?? "", day)) warn("Звірте порядок рядків таблиці 3.2 і додатковий текст у полі «Дії противника».", { field: "enemy_actions" });
+  operations(sections["3.3"] ?? "", day, warn);
 
   for (const id of ["1", "6.1", "6.2"] as const) {
     if (!sections[id]) continue;
@@ -238,7 +245,11 @@ export function parseEditorPbd(input: ImportedPbdText): EditorPbdImport {
     const form = readPbdFormFields(id, sourceText, date);
     Object.assign(values, form.values);
     keep(id, form.extra);
-    if (!form.complete) warnings.push("Перевірте числові поля розділу " + id + ". Відсутні значення залишено порожніми.");
+    if (!form.complete) {
+      const fields = PBD_SECTIONS.find((section) => section.title.startsWith(id + "."))!.fields;
+      const field = fields.find((item) => item.numeric && !form.values[item.key]) ?? fields[0];
+      warn("Перевірте числові поля розділу " + id + ". Відсутні значення залишено порожніми.", { field: field.key });
+    }
   }
   for (const id of ["2", "3", "3.1", "6", "10"]) {
     if (id === "3.1" && same(sections[id] ?? "", "Згідно розвідувальних даних.")) continue;
@@ -258,5 +269,5 @@ export function parseEditorPbd(input: ImportedPbdText): EditorPbdImport {
     else if (value.length > PBD_TEXT_LIMIT) throw new Error("Текст одного з полів ПБД перевищує 32 767 символів. Скоротіть відповідний розділ у Word.");
   }
   validatePbdDraftPayload(JSON.stringify({ version: 1, selectedDate: date, days: { [date]: day } }));
-  return { day, warnings, fileName };
+  return { day, warnings, targets, fileName };
 }

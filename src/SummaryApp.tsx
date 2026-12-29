@@ -688,7 +688,9 @@ export default function SummaryApp() {
           <SummaryWorkflow active={documentType === "bcs" && tab === "summary"} settings={settings} setSettings={setSettings} />
         </div>
         <div className="summary-bcs-body" role="tabpanel" hidden={tab !== "crews"}>
-          <CrewBcsSummary active={documentType === "bcs" && tab === "crews"} savedName={settings.battalionName} />
+          <CrewBcsSummary active={documentType === "bcs" && tab === "crews"} savedName={settings.battalionName}
+            regimentName={settings.regimentName ?? ""}
+            onRegimentChange={(regimentName) => setSettings((current) => ({ ...current, regimentName }))} />
         </div>
         <div className="summary-bcs-body" role="tabpanel" hidden={tab !== "comparison"}>
           <ComparisonWorkflow active={documentType === "bcs" && tab === "comparison"} />

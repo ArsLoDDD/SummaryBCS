@@ -426,9 +426,9 @@ fn worksheet(request: &CrewBcsRequest) -> Result<String, String> {
         .footer_label
         .as_deref()
         .unwrap_or(&request.unit_name);
-    validate_text(footer_label, "Нижній підпис", 510)?;
+    validate_text(footer_label, "Нижній підпис", 550)?;
     layout.rows[33].text(&mut xml, row, &[footer_label])?;
-    merges.push(format!("A{row}:G{row}"));
+    merges.push(format!("A{row}:M{row}"));
     write!(xml, r#"</sheetData><mergeCells count="{}">"#, merges.len()).unwrap();
     for reference in merges {
         write!(xml, r#"<mergeCell ref="{reference}"/>"#).unwrap();
@@ -578,7 +578,7 @@ mod tests {
         xlsx::validate_archive(&mut archive).unwrap();
         let sheet = xlsx::read_text(&mut archive, "xl/worksheets/sheet1.xml").unwrap();
         assert!(sheet.contains("A1:J1") && sheet.contains("E3:E4") && sheet.contains("A8:K8"));
-        for reference in ["A1:M14", "F9:H9", "F10:H10", "A14:G14"] {
+        for reference in ["A1:M14", "F9:H9", "F10:H10", "A14:M14"] {
             assert!(sheet.contains(&format!(r#"ref="{reference}""#)));
         }
         assert!(sheet.contains(r#"orientation="portrait""#));

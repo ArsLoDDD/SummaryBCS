@@ -15,7 +15,7 @@ function source(): CrewBcsSource {
     workSector: id === "3" ? "Смуга Б" : "А", locality: "Район " + id, mgrs: "КОД-" + id,
   }));
   const blocks = ["a", "b", "c", "d", "e"].map((id) => ({
-    ...createBlock("crew"), id, status: id === "e" ? "Не активний" : "Працюючий", name: "Екіпаж " + id, uavName: "Модель " + id,
+    ...createBlock("crew"), id, crewStrip: id === "d" ? "4 прикз" : "119 обр ТрО", status: id === "e" ? "Не активний" : "Працюючий", name: "Екіпаж " + id, uavName: "Модель " + id,
   }));
   const data = normalizeEditorData([...blocks, createBlock("department")], {
     [personKey("a", 0)]: { ...emptyPerson("a"), fullName: "Приховане ім’я" },
@@ -39,7 +39,7 @@ describe("БЧС Екіпажі", () => {
     const plan = project();
     const model = crewBcsModel(input);
     expect(model.issue).toBe("");
-    expect(model.sections.map((s) => s.title)).toEqual(["Смуга А", "Смуга Б", "Екіпажі, що формуються, та неактивні екіпажі"]);
+    expect(model.sections.map((s) => s.title)).toEqual(["Смуга 119 обр ТрО", "Смуга 4 прикз", "Екіпажі, що формуються, та неактивні екіпажі"]);
     const [first, second, rest] = model.sections;
     expect(first.rows[0]).toEqual(["Підрозділ А", "ФПВ", "КОД-1", "ПОЗИЦІЯ 1", "", "ЕКІПАЖ A", "БЧ",
       "Модель 1 (ФПВ)\nМодель 2 (ФПВ)", "", "Підрозділ БРО", "Район 1", "Пункт А, Пункт Б", ""]);
@@ -50,6 +50,20 @@ describe("БЧС Екіпажі", () => {
     expect(JSON.stringify(model.sections)).not.toMatch(/Приховане|Інший пункт|00[123]/u);
     expect(project()).toEqual(plan);
     expect(input).toEqual(snapshot);
+  });
+
+  it("uses only the crew strip even if a shared position has a valid strip in its sector or BRO", () => {
+    const input = source();
+    input.data.positions[0].workSector = "Смуга 22 ОМБр";
+    input.data.positions[0].bro = "115 обр ТрО";
+    input.data.blocks.find((b) => b.id === "c")!.crewStrip = "105 обр ТрО";
+    delete input.data.blocks.find((b) => b.id === "b")!.crewStrip;
+    const model = crewBcsModel(input);
+    expect(model.sections.slice(0, -1).map((s) => s.title)).toEqual([
+      "Смуга 119 обр ТрО", "Смугу не вказано", "Смуга 105 обр ТрО", "Смуга 4 прикз",
+    ]);
+    expect(model.groups.map((group) => group.map((e) => e.id))).toEqual([["a"], ["b"], ["c"], ["d"], ["e"]]);
+    expect(model.footerLabel).toBe("ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ - 5");
   });
 
   it("uses one type per model, preserves distinct names, and skips missing types and empty models", () => {
@@ -110,14 +124,14 @@ describe("БЧС Екіпажі", () => {
     expect(model.sections.at(-1)?.rows.map((row) => row[2])).toEqual(["ЕКІПАЖ D", "ЕКІПАЖ E"]);
   });
 
-  it.each(["1 РУБАК", "ІСВ"])("uses just %s in the full and compact crew tables, footer and file name", (unit) => {
-    const input = { ...source(), unitName: `  ${unit}  `, seniorUnitShortName: "  000 ББпС  " };
+  it.each(["1 РУБАК", "ІСВ"])("uses just %s in the full and compact crew tables and file name but totals all crews under the parent names", (unit) => {
+    const input = { ...source(), unitName: `  ${unit}  `, seniorUnitShortName: "  000 ББпС  ", regimentShortName: "  00  пБпС  " };
     const before = projectFlightPlan({ ...input, commanderByBlock: {} }, input.reportDate);
     const model = crewBcsModel(input);
     expect(model.sections.some((section) => section.compact)).toBe(true);
     for (const section of model.sections) expect(section.rows[0][0]).toBe(unit);
     expect(model.unitName).toBe(unit);
-    expect(model.footerLabel).toBe(unit);
+    expect(model.footerLabel).toBe("ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ 000 ББпС 00 пБпС - 5");
     expect(model.units).toEqual([unit]);
     expect(crewBcsName(model.unitName, input.reportDate)).toBe(`БЧС Екіпажі ${unit} 25.12.2026.xlsx`);
     expect(projectFlightPlan({ ...input, commanderByBlock: {} }, input.reportDate)).toEqual(before);
@@ -128,7 +142,7 @@ describe("БЧС Екіпажі", () => {
     for (const seniorUnitShortName of [undefined, "  ", "000 ББпС"]) {
       const model = crewBcsModel({ ...input, seniorUnitShortName });
       for (const section of model.sections) expect(section.rows[0][0]).toBe("1 РУБАК");
-      expect(model.footerLabel).toBe("1 РУБАК");
+      expect(model.footerLabel).toBe("ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ 000 ББпС - 5");
       expect(model.unitName).toBe("1 РУБАК");
     }
     expect(crewBcsModel({ ...input, unitName: "Група (нічна)" }).unitName).toBe("Група (нічна)");
@@ -150,9 +164,9 @@ describe("БЧС Екіпажі", () => {
     expect(one.unitName).toBe("1 РУБАК");
     expect(one.sections[0].rows[0][0]).toBe("1 РУБАК");
     expect(one.entries).toHaveLength(1);
-    expect(one.footerLabel).toBe("1 РУБАК");
-    expect(crewBcsModel(input).footerLabel).toBe("Усі підрозділи");
-    expect(JSON.stringify(crewBcsModel(input))).not.toContain("000 ББпС");
+    expect(one.footerLabel).toBe("ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ 000 ББпС Старший підрозділ батальйону - 1");
+    expect(crewBcsModel(input).footerLabel).toBe("ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ 000 ББпС Старший підрозділ батальйону - 4");
+    expect(JSON.stringify(crewBcsModel(input).sections)).not.toContain("000 ББпС");
     const two = crewBcsModel(input, "2 РУБАК");
     expect(two.sections.some((section) => section.compact)).toBe(true);
     for (const section of two.sections) expect(section.rows[0][0]).toBe("2 РУБАК");
@@ -191,7 +205,7 @@ describe("БЧС Екіпажі", () => {
     expect(html.match(/<th scope="row">/g)).toHaveLength(5);
     expect(html.match(/<textarea/g)).toHaveLength(5);
     expect(html.match(/aria-label="Ротація · /g)).toHaveLength(4);
-    expect(html).not.toContain("000 ББпС");
+    expect(html).toContain('<strong class="crew-bcs-footer">ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ 000 ББпС - 5</strong>');
     expect(html.match(/<small>Підрозділ А<\/small>/g)).toHaveLength(5);
     expect(html.match(/КОД-1/g)).toHaveLength(2);
     expect(html.match(/>Боєздатна</g)).toHaveLength(2);

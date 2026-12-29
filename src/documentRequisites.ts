@@ -7,6 +7,8 @@ export interface DocumentRequisites {
   unitFullNameGenitive?: string;
   militaryUnit?: string;
   seniorUnitShortName?: string;
+  battalionShortName?: string;
+  regimentShortName?: string;
   brIssuer?: string;
   brKspName?: string;
   brKspLocality?: string;
@@ -21,6 +23,8 @@ export const DOCUMENT_REQUISITE_FIELDS = [
   { key: "unitFullNameGenitive", label: "Повна назва підрозділу в родовому відмінку", maxLength: 500 },
   { key: "militaryUnit", label: "Номер військової частини", maxLength: 100 },
   { key: "seniorUnitShortName", label: "Коротка назва старшого підрозділу", maxLength: 250 },
+  { key: "battalionShortName", label: "Коротка назва батальйону", maxLength: 250 },
+  { key: "regimentShortName", label: "Коротка назва полку", maxLength: 250 },
   { key: "brIssuer", label: "Чия БР", maxLength: 500 },
   { key: "brKspName", label: "Назва КСП для БР", maxLength: 250 },
   { key: "brKspLocality", label: "Населений пункт КСП для БР", maxLength: 250 },

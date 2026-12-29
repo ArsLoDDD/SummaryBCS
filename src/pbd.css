@@ -162,6 +162,7 @@ details.pbd-structured-row { padding: 0; }
 .pbd-import-file svg { flex-shrink: 0; }
 .pbd-import-warning { border-radius: 8px; padding: 10px 12px; background: #fff6e6; color: #814a0a; }
 ul.pbd-import-warning { padding-left: 28px; }
+.pbd-import-dialog .pbd-import-preview { height: min(40vh, 360px); min-width: 0; }
 .pbd-import-dialog summary { color: #244e91; cursor: pointer; }
 
 .pbd-report-date {

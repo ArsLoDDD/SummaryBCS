@@ -15,7 +15,7 @@ describe("shared administrative document requisites", () => {
   it("defaults missing optional settings to empty without invented unit names", () => {
     expect(restoreDocumentRequisites(undefined)).toEqual({});
     expect(restoreWorkspaceDraft(originalDraft())?.draft.documentRequisites).toEqual({});
-    expect(DOCUMENT_REQUISITE_FIELDS.map(({ key }) => key)).toEqual(["unitFullName", "unitFullNameGenitive", "militaryUnit", "seniorUnitShortName", "brIssuer", "brKspName", "brKspLocality", "signerPosition", "signerRank", "signerFullName"]);
+    expect(DOCUMENT_REQUISITE_FIELDS.map(({ key }) => key)).toEqual(["unitFullName", "unitFullNameGenitive", "militaryUnit", "seniorUnitShortName", "battalionShortName", "regimentShortName", "brIssuer", "brKspName", "brKspLocality", "signerPosition", "signerRank", "signerFullName"]);
   });
 
   it("preserves explicit blank values, whitespace and signer lines, cloning the defaults", () => {

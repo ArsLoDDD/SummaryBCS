@@ -61,7 +61,8 @@ describe("ПБД — назва та серійний номер з довідн
     const current = select("a");
     day.structured = current.report;
     const text = createJournalSheet(date, day).fields["6.2"];
-    expect(text).toContain(current.text);
+    expect(text).toContain(current.text.replace("18:01 год 31.12.2025", "00:00 год 01.01.2026"));
+    expect(text).not.toContain("31.12.2025");
     for (const value of ["X11", "S11", "S12", "X21", "S21"]) expect(text.split(value)).toHaveLength(2);
     expect(text).not.toMatch(/X31|S31|OLD-/);
   });

@@ -1,7 +1,7 @@
 import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
 import { validCrewDate } from "./crewRegister";
 import { crewStripTitle } from "./pbdStripCaptions";
-import type { PbdBlockLine, PbdParticipant } from "./pbdModel";
+import type { PbdBlockLine, PbdIssueTarget, PbdParticipant, PbdValidationIssue } from "./pbdModel";
 
 /** Report-owned snapshots only. No IDs here are resolved against operational data. */
 export interface PbdPeriod { id: string; startDate: string; startTime: string; endDate: string; endTime: string }
@@ -156,19 +156,20 @@ export function latestPbdCatalogueCrews(structured: PbdStructured): PbdCrewConte
   }
   return [...latest.values()];
 }
-function catalogueContextIssues(structured: PbdStructured): string[] {
+function catalogueContextIssues(structured: PbdStructured, crewRows: Map<PbdCrew, number>): PbdValidationIssue[] {
   const groups = new Map<string, PbdCrewContext[]>();
   structured.strips.forEach((strip) => strip.crews.forEach((crew) => {
     if (!crew.sourceCrewId) return;
     const contexts = groups.get(crew.sourceCrewId) ?? []; contexts.push({ strip, crew }); groups.set(crew.sourceCrewId, contexts);
   }));
-  const issues: string[] = [];
+  const issues: PbdValidationIssue[] = [];
   for (const contexts of groups.values()) {
     if (contexts.length < 2 || new Set(contexts.map(contextKey)).size < 2) continue;
     const label = `Екіпаж «${contexts[0].crew.crewName || "без назви"}»`;
+    const add = (message: string) => issues.push({ field: "flight_operations", row: crewRows.get(contexts[0].crew), message });
     const keys = contexts.map(({ crew }) => latestPresenceKey(crew));
     const latest = [...keys].sort().at(-1) ?? "";
-    if (!latest || new Set(contexts.filter((_, index) => keys[index] === latest).map(contextKey)).size > 1) issues.push(label + ": неможливо однозначно визначити останню позицію для розділу 2. Уточніть періоди перебування; порядок смуг не є часом події.");
+    if (!latest || new Set(contexts.filter((_, index) => keys[index] === latest).map(contextKey)).size > 1) add(label + ": неможливо однозначно визначити останню позицію для розділу 2. Уточніть періоди перебування; порядок смуг не є часом події.");
     const spans = (crew: PbdCrew) => {
       const rows = crewPresencePeriods(crew).map((period) => ({ start: period.startDate + "T" + period.startTime, end: period.endDate + "T" + period.endTime })).sort((left, right) => left.start.localeCompare(right.start));
       const merged: typeof rows = [];
@@ -186,7 +187,7 @@ function catalogueContextIssues(structured: PbdStructured): string[] {
         if (first.end < second.end) a += 1; else b += 1;
       }
     }
-    if (overlap) issues.push(label + ": періоди різних позицій або смуг перекриваються. Один екіпаж не може одночасно перебувати у двох контекстах.");
+    if (overlap) add(label + ": періоди різних позицій або смуг перекриваються. Один екіпаж не може одночасно перебувати у двох контекстах.");
   }
   return issues;
 }
@@ -232,7 +233,8 @@ function crewBroGroups(strip: PbdStrip): { header: string; crews: PbdCrew[] }[] 
   return [...groups.values()];
 }
 
-export function buildPbdStructured(structured: PbdStructured | undefined, reportDate: string, values: Record<string, string>): {
+export function buildPbdStructured(structured: PbdStructured | undefined, reportDate: string, values: Record<string, string>,
+  period = pbdPeriodBounds(reportDate)): {
   blocks: Partial<Record<PbdStructuredBlock, PbdBlockLine[]>>;
   events: { id: string; date: string; time: string; text: string }[];
   flightCount?: string;
@@ -260,7 +262,6 @@ export function buildPbdStructured(structured: PbdStructured | undefined, report
     line(`Для виконання бойових (спеціальних) завдань в смузі оборони ${fallback(strip.name, "смугу")}${strip.armyCorps.trim() ? " " + strip.armyCorps.trim() + " АК" : ""} на глибину батальйонних районів оборони підрозділів виставлено:`),
     ...strip.positions.map((position) => line(`- стартову позицію БпАК «${fallback(position.uavName, "назву БпАК")}» – «${fallback(position.positionName, "назву позиції").toLocaleUpperCase("uk")}» (${fallback(position.mgrs, "координати")}) в районі ${fallback(position.locality, "населений пункт")};`, "item")),
   ]));
-  const period = pbdPeriodBounds(reportDate);
   appendBlock("flight_operations", structured.strips.flatMap((strip) => crewBroGroups(strip).flatMap((group) => [
     line(group.header, "paragraph", true),
     ...group.crews.flatMap((crew) => {
@@ -291,64 +292,97 @@ function validInterval(period: PbdPeriod): boolean {
   return validCrewDate(period.startDate) && validCrewDate(period.endDate) && isTime(period.startTime) && isTime(period.endTime) && period.startDate + "T" + period.startTime <= period.endDate + "T" + period.endTime;
 }
 export function pbdStructuredIssues(structured: PbdStructured | undefined, reportDate: string): string[] {
+  return [...new Set(pbdStructuredChecks(structured, reportDate).map((issue) => issue.message))];
+}
+
+export function pbdStructuredChecks(structured: PbdStructured | undefined, reportDate: string): PbdValidationIssue[] {
   if (!structured) return [];
-  const issues: string[] = structured.catalogVersion === 1 ? catalogueContextIssues(structured) : [];
+  const issues: PbdValidationIssue[] = [];
+  const add = (target: PbdIssueTarget, message: string) => issues.push({ ...target, message });
+  const crewRows = new Map<PbdCrew, number>();
   const window = pbdPeriodBounds(reportDate);
   const start = window.startDate + "T" + window.startTime; const end = window.endDate + "T" + window.endTime;
-  const occupancy: { person: PbdParticipant; period: PbdPeriod; label: string }[] = [];
-  const periods = (rows: PbdPeriod[], prefix: string, person?: PbdParticipant) => {
-    if (!rows.length) issues.push(prefix + ": додайте період участі.");
-    rows.forEach((period) => {
-      if (!validInterval(period)) issues.push(prefix + ": перевірте дати та час періоду.");
-      else if (period.startDate + "T" + period.startTime < start || period.endDate + "T" + period.endTime > end) issues.push(prefix + ": період виходить за межі звітної доби 18:01–18:00.");
-      else if (person) occupancy.push({ person, period, label: prefix });
+  const occupancy: { person: PbdParticipant; period: PbdPeriod; label: string; target: PbdIssueTarget }[] = [];
+  const periods = (target: PbdIssueTarget, rows: PbdPeriod[], prefix: string, person?: PbdParticipant) => {
+    if (!rows.length) add(target, prefix + ": додайте період участі.");
+    rows.forEach((period, index) => {
+      // Duties list all intervals in one paragraph. Members get a row per interval.
+      const at = target.field.endsWith("_duties") ? target : { ...target, row: (target.row ?? 0) + index };
+      if (!validInterval(period)) add(at, prefix + ": перевірте дати та час періоду.");
+      else if (period.startDate + "T" + period.startTime < start || period.endDate + "T" + period.endTime > end) add(at, prefix + ": період виходить за межі звітної доби 18:01–18:00.");
+      else if (person) occupancy.push({ person, period, label: prefix, target: at });
     });
   };
-  const required = (fields: string[], prefix: string) => { if (fields.some((value) => !value.trim())) issues.push(prefix + ": заповніть відсутні реквізити у «Даних» або в картці додавання."); };
+  const memberPeriods = (target: PbdIssueTarget, members: PbdMember[], prefix: string) => {
+    let row = (target.row ?? 0) + 1;
+    for (const member of members) {
+      if (target.field === "period_events") row++; // name before the event intervals
+      periods({ ...target, row }, member.periods, prefix + ", " + member.person.fullName, member.person);
+      row += Math.max(1, member.periods.length);
+    }
+    return row;
+  };
+  const required = (target: PbdIssueTarget, fields: string[], prefix: string) => { if (fields.some((value) => !value.trim())) add(target, prefix + ": заповніть відсутні реквізити у «Даних» або в картці додавання."); };
   const composition = structured.catalogVersion === 1 ? derivePbdCatalogueComposition(structured) : structured.composition;
   if (structured.modes.force_composition === "structured") composition.forEach((row, index) => {
-    if (!/^[1-9]\d*$/u.test(row.count)) issues.push(`Група екіпажів ${index + 1}: вкажіть додатну цілу кількість.`);
-    required(row.inBro && row.broScope ? [row.uavKind, row.broUnit ?? "", row.interactionUnit ?? ""] : [row.uavKind, row.battleOrder, row.workStrip], `Група екіпажів ${index + 1}`);
+    const target = { field: "force_composition", row: index };
+    if (!/^[1-9]\d*$/u.test(row.count)) add(target, `Група екіпажів ${index + 1}: вкажіть додатну цілу кількість.`);
+    required(target, row.inBro && row.broScope ? [row.uavKind, row.broUnit ?? "", row.interactionUnit ?? ""] : [row.uavKind, row.battleOrder, row.workStrip], `Група екіпажів ${index + 1}`);
   });
+  let positionRow = 0;
+  let flightRow = 0;
   structured.strips.forEach((strip, index) => {
     const positions = structured.catalogVersion === 1 ? derivePbdCataloguePositions(strip, structured) : strip.positions;
     if (structured.modes.positions === "structured" && positions.length) {
-      required([strip.name], `Смуга ${index + 1}`);
-      positions.forEach((row) => required([row.uavName, row.positionName, row.mgrs, row.locality], `Позиція «${row.positionName || "без назви"}»`));
+      required({ field: "positions", row: positionRow++ }, [strip.name], `Смуга ${index + 1}`);
+      positions.forEach((row) => required({ field: "positions", row: positionRow++ }, [row.uavName, row.positionName, row.mgrs, row.locality], `Позиція «${row.positionName || "без назви"}»`));
     }
     if (structured.modes.flight_operations !== "structured") return;
-    strip.crews.forEach((crew) => {
-      const prefix = `Екіпаж «${crew.crewName || "без назви"}»`;
-      required([strip.name, crew.crewName, crew.unitName, crew.positionName, crew.mgrs, crew.locality, ...(crew.dutyTask === "propertyGuard" ? [] : [crew.taskArea]), ...(crew.dutyTask ? [] : [crew.task])], prefix);
-      if (!crew.uavs.length || crew.uavs.some((uav) => !uav.name.trim())) issues.push(prefix + ": вкажіть БпЛА; серійний номер — за наявності.");
-      if (structured.catalogVersion === 1 && !crew.uavKind?.trim()) issues.push(prefix + ": оберіть функціональний тип БпЛА у «Даних».");
-      const members = includedPbdMembers(crew.members);
-      if (!members.length) issues.push(prefix + ": оберіть хоча б одного учасника для цього донесення або приберіть екіпаж із донесення.");
-      members.forEach((member) => periods(member.periods, prefix + ", " + member.person.fullName, member.person));
-      if (crew.dutyTask !== "propertyGuard" && crew.flightState === "unconfirmed") issues.push(prefix + ": зазначте, чи були вильоти.");
-      if (crew.flightState === "recorded" && !crew.flights.length) issues.push(prefix + ": додайте дату й час хоча б одного вильоту.");
-      if (crew.flightState === "recorded") crew.flights.forEach((flight) => {
-        const at = flight.date + "T" + flight.time;
-        if (!validCrewDate(flight.date) || !isTime(flight.time) || at < start || at > end) issues.push(prefix + ": дата й час вильоту повинні входити у звітну добу 18:01–18:00.");
-      });
-    });
+    // Follow the same grouped order as buildPbdStructured, including strip captions.
+    for (const group of crewBroGroups(strip)) {
+      flightRow++;
+      for (const crew of group.crews) {
+        const target = { field: "flight_operations", row: flightRow };
+        crewRows.set(crew, flightRow);
+        const prefix = `Екіпаж «${crew.crewName || "без назви"}»`;
+        required(target, [strip.name, crew.crewName, crew.unitName, crew.positionName, crew.mgrs, crew.locality, ...(crew.dutyTask === "propertyGuard" ? [] : [crew.taskArea]), ...(crew.dutyTask ? [] : [crew.task])], prefix);
+        if (!crew.uavs.length || crew.uavs.some((uav) => !uav.name.trim())) add(target, prefix + ": вкажіть БпЛА; серійний номер — за наявності.");
+        if (structured.catalogVersion === 1 && !crew.uavKind?.trim()) add(target, prefix + ": оберіть функціональний тип БпЛА у «Даних».");
+        const members = includedPbdMembers(crew.members);
+        if (!members.length) add(target, prefix + ": оберіть хоча б одного учасника для цього донесення або приберіть екіпаж із донесення.");
+        flightRow = memberPeriods(target, members, prefix);
+        const flights = { field: "flight_operations", row: flightRow };
+        if (crew.dutyTask !== "propertyGuard" || crew.flightState === "recorded") flightRow++;
+        if (crew.dutyTask !== "propertyGuard" && crew.flightState === "unconfirmed") add(flights, prefix + ": зазначте, чи були вильоти.");
+        if (crew.flightState === "recorded" && !crew.flights.length) add(flights, prefix + ": додайте дату й час хоча б одного вильоту.");
+        if (crew.flightState === "recorded") crew.flights.forEach((flight) => {
+          const at = flight.date + "T" + flight.time;
+          if (!validCrewDate(flight.date) || !isTime(flight.time) || at < start || at > end) add(flights, prefix + ": дата й час вильоту повинні входити у звітну добу 18:01–18:00.");
+        });
+      }
+    }
   });
+  if (structured.catalogVersion === 1) issues.unshift(...catalogueContextIssues(structured, crewRows));
+  const dutyRows = { command: 0, guard: 0 };
   structured.duties.forEach((duty) => {
-    if (structured.modes[duty.kind === "command" ? "command_duties" : "guard_duties"] !== "structured") return;
+    const field = duty.kind === "command" ? "command_duties" : "guard_duties";
+    if (structured.modes[field] !== "structured") return;
+    const target = { field, row: dutyRows[duty.kind]++ };
     const prefix = (duty.kind === "command" ? "Управління боєм КСП" : "Охорона КСП") + (duty.person ? ", " + duty.person.fullName : "");
-    if (!duty.person) issues.push(prefix + ": оберіть військовослужбовця.");
-    periods(duty.periods, prefix, duty.person ?? undefined);
+    if (!duty.person) add(target, prefix + ": оберіть військовослужбовця.");
+    periods(target, duty.periods, prefix, duty.person ?? undefined);
   });
   structured.events.filter((event) => event.included).forEach((event) => {
+    const target = { field: "period_events", eventId: event.id };
     const prefix = PBD_EVENT_TYPES.find((kind) => kind.value === event.kind)?.label ?? "Подія";
     const at = event.date + "T" + event.time;
-    if (!validCrewDate(event.date) || !isTime(event.time) || at < start || at > end) issues.push(prefix + ": вкажіть дату й час у межах звітного періоду 18:01–18:00.");
-    if (event.overrideText !== null) { if (!event.overrideText.trim()) issues.push(prefix + ": власний текст порожній."); return; }
+    if (!validCrewDate(event.date) || !isTime(event.time) || at < start || at > end) add(target, prefix + ": вкажіть дату й час у межах звітного періоду 18:01–18:00.");
+    if (event.overrideText !== null) { if (!event.overrideText.trim()) add(target, prefix + ": власний текст порожній."); return; }
     const members = includedPbdMembers(event.members);
-    if (!members.length) issues.push(prefix + ": додайте залучених людей.");
-    required(event.locationKind === "area" && event.kind === "recon" ? [event.workStrip, event.locality] : [event.positionName, event.mgrs, event.locality], prefix);
-    if (event.kind === "arrival" || event.kind === "departure") required([event.crewName, event.unitName], prefix);
-    if (event.kind === "recon" || event.kind === "arrangement") members.forEach((member) => periods(member.periods, prefix + ", " + member.person.fullName, member.person));
+    if (!members.length) add(target, prefix + ": додайте залучених людей.");
+    required(target, event.locationKind === "area" && event.kind === "recon" ? [event.workStrip, event.locality] : [event.positionName, event.mgrs, event.locality], prefix);
+    if (event.kind === "arrival" || event.kind === "departure") required(target, [event.crewName, event.unitName], prefix);
+    if (event.kind === "recon" || event.kind === "arrangement") memberPeriods(target, members, prefix);
   });
   const byPerson = new Map<string, typeof occupancy>();
   occupancy.forEach((item) => { const rows = byPerson.get(item.person.id); if (rows) rows.push(item); else byPerson.set(item.person.id, [item]); });
@@ -357,11 +391,11 @@ export function pbdStructuredIssues(structured: PbdStructured | undefined, repor
     let latest = rows[0];
     for (const current of rows.slice(1)) {
       const latestEnd = latest.period.endDate + "T" + latest.period.endTime;
-      if (current.period.startDate + "T" + current.period.startTime <= latestEnd) issues.push(`Конфлікт періодів: ${current.person.fullName} одночасно зазначений у «${latest.label}» та «${current.label}». Перевірте час; дані не змінено автоматично.`);
+      if (current.period.startDate + "T" + current.period.startTime <= latestEnd) add(current.target, `Конфлікт періодів: ${current.person.fullName} одночасно зазначений у «${latest.label}» та «${current.label}». Перевірте час; дані не змінено автоматично.`);
       if (current.period.endDate + "T" + current.period.endTime > latestEnd) latest = current;
     }
   });
-  return [...new Set(issues)];
+  return [...new Map(issues.map((issue) => [JSON.stringify(issue), issue])).values()];
 }
 
 /** Strict shape checks preserve partial input, but never silently discard an unreadable draft. */

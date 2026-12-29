@@ -16,6 +16,7 @@ async function readDraft() {
   try {
     const settings = restoreSummaryBcsSettings(await invoke<string | null>("load_workspace_draft", { variant: "summary-settings" }));
     empty.header.shortName = settings.battalionName;
+    empty.header.regiment = settings.regimentName ?? "";
   } catch { /* Independent settings must not prevent opening a new report. */ }
   return empty;
 }

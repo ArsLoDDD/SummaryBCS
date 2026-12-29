@@ -1,7 +1,7 @@
 import { displayCrewDate, validCrewDate } from "./crewRegister";
 import { shiftReportDate } from "./documentDate";
 import { isPbdStripCaption, normalizePbdPosition, stripCaption, stripTitle, type StripCaption } from "./pbdStripCaptions";
-import { activityCaption, companyActivity, dailyRange, type BattalionActivity } from "./pbdCompanyActivity";
+import { activityCaption, companyActivity, dailyRange, type ActivityReview, type BattalionActivity } from "./pbdCompanyActivity";
 export { activityResultStart } from "./pbdCompanyActivity";
 
 /** Presentation rules for the report. Only headings written in the sources
@@ -38,7 +38,7 @@ export function sharedText(blocks: string[], section = "") {
 }
 
 export interface DateMismatch { unit: string; line: string; lineNumber: number; message: string }
-export interface MergedSection { text: string; warning?: string; details?: DateMismatch[] }
+export interface MergedSection { text: string; warning?: string; details?: DateMismatch[]; reviewRows?: ActivityReview[] }
 
 const compositionCaptions = [
   "Склад та бойовий порядок:", "Укомплектованість",
@@ -386,5 +386,5 @@ export function mergeByCaption(values: string[], date: string, options: Battalio
     issues.length ? "Звірте дати в пункті 3.3. Інший звітний період у " + issues.join(", ") + "." : "",
     unlabelled.length && strips.size ? "Записи без заголовка смуги залишено перед смугами. Перевірте їх розташування." : "",
   ].filter(Boolean).join(" ");
-  return { text: together(result), warning, ...(details.length && { details }) };
+  return { text: together(result), warning, ...(details.length && { details }), ...(opening?.reviewRows?.length && { reviewRows: opening.reviewRows }) };
 }

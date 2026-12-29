@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import BcsDataPanel, { BcsExportTextField, BcsPositionFields, filterPersonnel, personnelPage, type BcsDataNavigation, type BcsDataTab } from "./BcsDataPanel";
+import BcsDataPanel, { BcsExportTextField, BcsPositionFields, filterPersonnel, personnelPage, saveBlockCard, type BcsDataNavigation, type BcsDataTab } from "./BcsDataPanel";
 import { editorPersonnelRows, normalizeEditorData, removeEditorBlock, updateEditorBlock, type BcsEditorData, type BcsPosition } from "./bcsEditorData";
 import { createBattalionChild, createBlock, emptyPerson, LOCATIONS } from "./structure";
 import { assignmentChoices } from "./BlockRoster";
@@ -117,8 +117,10 @@ describe("large data tables", () => {
 
   it("shows crew readiness and work status separately in the directory", () => {
     const a = createBlock("crew"), b = createBlock("crew");
-    const data = normalizeEditorData([{ ...a, readiness: "БГ" }, { ...b, readiness: "Не БГ" }, createBlock("crew")], {});
+    const data = normalizeEditorData([{ ...a, crewStrip: "4 прикз", readiness: "БГ" }, { ...b, readiness: "Не БГ" }, createBlock("crew")], {});
     const html = panel(data, "blocks");
+    expect(html).toContain('scope="col">Смуга</th>');
+    expect(html).toContain("<td>4 прикз</td>");
     expect(html).toContain('scope="col">БГ екіпажу</th>');
     expect(html.match(/>Працюючий<\/span>/gu)).toHaveLength(3);
     expect(html.match(/>БГ<\/span>/gu)).toHaveLength(1);
@@ -174,6 +176,25 @@ describe("large data tables", () => {
     expect(personnelPage([], 2)).toMatchObject({ page: 1, pages: 1, offset: 0, items: [] });
   });
 
+  it("ignores stale non-crew links in personnel, block search and position counts", () => {
+    const department = { ...createBlock("department"), id: "dept", name: "Тест відділення", positionName: "МАРКЕР" };
+    const data = {
+      blocks: [department],
+      peopleBySlot: { "dept:0": { ...emptyPerson("dept"), position: "Посада за штатом" } },
+      positions: [{ id: "p", name: "МАРКЕР", bro: "", workSector: "" }],
+      positionByBlock: { dept: "p" },
+    };
+    expect(panel(data, "blocks")).not.toContain("МАРКЕР");
+    const people = panel(data, "people");
+    expect(people).toContain("Посада за штатом");
+    expect(people).not.toContain("МАРКЕР");
+    expect(filterPersonnel(editorPersonnelRows(data), ["маркер"], "", "")).toEqual([]);
+    const positions = panel(data, "positions");
+    expect(positions).toContain("МАРКЕР");
+    expect(positions).toContain("Без екіпажів");
+    expect(positions).not.toContain(department.name);
+  });
+
   it("keeps counts per block, shared position links and the unpaginated small directory", () => {
     const blocks = ["ALPHA", "BETA"].map((name) => ({ ...createBlock("crew"), id: name, name, positionName: "P1", slots: 1 }));
     const data = normalizeEditorData(blocks, { "ALPHA:0": { ...emptyPerson("ALPHA"), rank: "солдат", fullName: "ТЕСТ", location: LOCATIONS[0] } });
@@ -183,6 +204,40 @@ describe("large data tables", () => {
     expect(blockList).toContain("Заповнено: 0");
     const positions = panel(data, "positions");
     expect(positions).toContain("ALPHA, BETA");
-    expect(positions).toContain("Підрозділів: 2");
+    expect(positions).toContain("Екіпажів: 2");
+  });
+});
+
+describe("crew-only position field in the block card", () => {
+  const first = { id: "p1", name: "ПЕРША", bro: "А", workSector: "А" };
+  const second = { id: "p2", name: "ДРУГА", bro: "Б", workSector: "Б" };
+  const dept = { ...createBlock("department"), id: "dept" };
+  const crew = { ...createBlock("crew"), id: "crew" };
+  const other = { ...createBlock("crew"), id: "other" };
+  const data = normalizeEditorData([dept, crew, other], {}, [first, second], { crew: "p1", other: "p1" });
+
+  it("applies a pending kind change before linking and drops the link on conversion back", () => {
+    const asCrew = saveBlockCard(data, { ...dept, kind: "crew" }, "p1");
+    expect(asCrew.positionByBlock.dept).toBe("p1");
+    expect(asCrew.blocks.find((b) => b.id === "dept")?.positionName).toBe(first.name);
+    const back = saveBlockCard(asCrew, dept, "p1");
+    expect(back.positionByBlock).toEqual({ crew: "p1", other: "p1" });
+    expect(back.blocks.find((b) => b.id === "dept")).toMatchObject({ positionName: "", bro: "", workSector: "" });
+    expect(back.positions).toEqual([first, second]);
+  });
+
+  it("retains a shared position through unrelated edits, reassignment, and manual sector edits", () => {
+    const edited = { ...data.blocks.find((b) => b.id === "crew")!, name: "Зміна" };
+    const same = saveBlockCard(data, edited, "p1");
+    expect(same.positionByBlock).toEqual(data.positionByBlock);
+    expect(same.positions).toEqual(data.positions);
+    const changed = saveBlockCard(same, edited, "p2");
+    expect(changed.positions).toEqual(data.positions);
+    expect(changed.positionByBlock).toEqual({ crew: "p2", other: "p1" });
+    const sector = saveBlockCard(same, { ...edited, workSector: "В" }, "p2", true);
+    expect(sector.positions).toEqual([first, { ...second, workSector: "В" }]);
+    const detached = saveBlockCard(same, edited, "");
+    expect(detached.positions).toEqual(data.positions);
+    expect(detached.positionByBlock).toEqual({ other: "p1" });
   });
 });

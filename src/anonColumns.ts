@@ -50,6 +50,11 @@ export function columnMatcher(crewSheet = false) {
     });
     const first = filled[0], label = row[first]?.trim();
     if (crewSheet && label) {
+      const total = filled.length === 1 && /^(ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ) (.+) - \d+$/iu.exec(label);
+      if (total) {
+        const start = offsets[first] + row[first].indexOf(label) + total[1].length + 1;
+        return [{ kind: "unit", start, end: start + total[2].length, priority: explicitFieldPriority }];
+      }
       const prefix = filled.length === 1 && /^смуга[\s:]+/iu.exec(label);
       if (prefix) {
         columns.clear();

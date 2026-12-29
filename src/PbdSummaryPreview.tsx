@@ -5,7 +5,7 @@ import type { SummaryDoc } from "./pbdSummaryModel";
 import { locatePreviewRow, type PreviewRequest } from "./pbdSummaryNavigation";
 import { notifyTransient } from "./notifications";
 import { errorText } from "./usePbdSummaryDraft";
-import { alignPbdImprint, pbdPreviewOptions, PbdTextPages } from "./PbdPreviewPages";
+import { alignPbdImprint, highlightPbdRow, pbdPreviewOptions, PbdTextPages, previewRows } from "./PbdPreviewPages";
 import { wordPreviews } from "./wordPreviewQueue";
 
 export function PbdSummaryPreview({ report, native, focus }: { report: SummaryDoc; native: boolean; focus?: PreviewRequest }) {
@@ -52,21 +52,15 @@ export function PbdSummaryPreview({ report, native, focus }: { report: SummaryDo
     if (!focus || focus.report !== report || (native && rendered !== report)) return;
     const area = viewport.current;
     if (!area) return;
-    const elements = Array.from(area.querySelectorAll<HTMLElement>(native && !error
-      ? ".ps-word article p, .ps-word article tr" : "pre > span"));
-    const found = locatePreviewRow(elements.map((el) => el.tagName === "TR"
-      ? Array.from(el.children, (cell) => cell.textContent).join("\t") : el.textContent ?? ""), focus);
+    const { elements, rows } = previewRows(area, native && !error);
+    const found = locatePreviewRow(rows, focus);
     const el = elements[found.index];
     if (!el) {
       notifyTransient("warning", "Розділ у перегляді не знайдено. Перевірте текст у редакторі.");
       return;
     }
     if (!found.exact) notifyTransient("warning", "Рядок змінився під час зведення. Показано початок відповідного розділу.");
-    el.classList.add("ps-highlight");
-    el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-    const clear = () => el.classList.remove("ps-highlight");
-    const timer = window.setTimeout(clear, 3000);
-    return () => { window.clearTimeout(timer); clear(); };
+    return highlightPbdRow(el);
   }, [error, focus, native, rendered, report]);
 
   return <section className="ps-preview" aria-label="Перегляд зведеного ПБД">

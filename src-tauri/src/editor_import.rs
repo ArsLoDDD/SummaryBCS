@@ -1,3 +1,4 @@
+use crate::bcs::{BLOCK_COLUMNS, KIND_COLUMN, VISIBLE_COLUMNS};
 use crate::bcs_rules::{CREW_READINESS, CREW_READINESS_COLUMN};
 use crate::xlsx::{self, Cell, SheetRow};
 use serde::Serialize;
@@ -47,6 +48,8 @@ struct ImportedBlock {
     battalion_unit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     battalion_strength: Option<i64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    crew_strip: String,
     position_name: String,
     slots: u32,
     status: String,
@@ -295,26 +298,43 @@ fn canonical(raw: &str, allowed: &[&str]) -> String {
         .map_or_else(|| raw.trim().to_string(), |allowed| (*allowed).to_string())
 }
 
-// This is a crew-level column. Reading only the anchor would mask
-// conflicting values in a block that someone unmerged in Excel.
-fn crew_readiness(group: &[&SheetRow], warnings: &mut Vec<String>) -> Option<String> {
+// Checking the entire group catches conflicting values if a crew's cells
+// were unmerged in Excel. Never guess a choice from a cached formula.
+fn crew_choice(
+    group: &[&SheetRow],
+    column: usize,
+    label: &str,
+    canonicalize: impl Fn(&str) -> Option<&'static str>,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
     let mut result = None;
     for row in group {
-        let input = cell(row, CREW_READINESS_COLUMN);
-        let ready = canonical(&input.value, &CREW_READINESS);
-        if !input.has_formula && ready.is_empty() {
+        let input = cell(row, column);
+        if !input.has_formula && input.value.trim().is_empty() {
             continue;
         }
-        if input.has_formula
-            || !CREW_READINESS.contains(&ready.as_str())
-            || result.as_ref().is_some_and(|prior| prior != &ready)
-        {
-            push_warning(warnings, format!("Рядок {}. Не вдалося однозначно визначити «БГ» екіпажу. Вкажіть значення вручну.", row.number));
+        let choice = canonicalize(&input.value);
+        if input.has_formula || choice.is_none() || (result.is_some() && result != choice) {
+            push_warning(warnings, format!("Рядок {}. Не вдалося однозначно визначити «{label}» екіпажу. Вкажіть значення вручну.", row.number));
             return None;
         }
-        result = Some(ready);
+        result = choice;
     }
-    result
+    result.map(str::to_owned)
+}
+
+fn crew_readiness(group: &[&SheetRow], warnings: &mut Vec<String>) -> Option<String> {
+    crew_choice(
+        group,
+        CREW_READINESS_COLUMN,
+        "БГ",
+        |input| {
+            CREW_READINESS
+                .into_iter()
+                .find(|item| normalized(item) == normalized(input))
+        },
+        warnings,
+    )
 }
 
 fn block_kind(section: &str, is_crew: bool) -> &'static str {
@@ -348,7 +368,7 @@ fn block_kind(section: &str, is_crew: bool) -> &'static str {
 }
 
 fn has_person_data(row: &SheetRow) -> bool {
-    (10..16).any(|column| {
+    (BLOCK_COLUMNS..VISIBLE_COLUMNS).any(|column| {
         cell(row, column)
             .value
             .chars()
@@ -359,12 +379,12 @@ fn has_person_data(row: &SheetRow) -> bool {
 fn person_from_row(row: &SheetRow, block_id: &str) -> ImportedPerson {
     ImportedPerson {
         block_id: block_id.to_string(),
-        position: value(row, 10),
-        rank: value(row, 11),
-        full_name: crate::bcs_rules::format_full_name(&value(row, 12)),
-        duties: value(row, 13),
-        location: value(row, 14),
-        note: value(row, 15),
+        position: value(row, 11),
+        rank: value(row, 12),
+        full_name: crate::bcs_rules::format_full_name(&value(row, 13)),
+        duties: value(row, 14),
+        location: value(row, 15),
+        note: value(row, 16),
     }
 }
 
@@ -407,7 +427,7 @@ fn battalion_block(
     let anchor = group[0];
     let info = crate::bcs_rules::battalion_row(anchor)?;
     let caption = cell(anchor, 0);
-    let section = cell(anchor, 16);
+    let section = cell(anchor, VISIBLE_COLUMNS);
     let marked = !headings.is_empty();
     if (marked
         && headings
@@ -427,8 +447,8 @@ fn battalion_block(
     }
     for row in &group[1..] {
         if crate::bcs_rules::battalion_row(row)? != info
-            || cell(row, 16).has_formula
-            || cell(row, 16).value != section.value
+            || cell(row, VISIBLE_COLUMNS).has_formula
+            || cell(row, VISIBLE_COLUMNS).value != section.value
         {
             return Err(format!(
                 "Рядок {}. Дані підрозділу батальйону всередині одного блоку не збігаються.",
@@ -475,9 +495,28 @@ pub fn import_bcs_editor(path: String) -> Result<ImportedEditorWorkspace, String
     xlsx::validate_archive(&mut archive)?;
     let rows = xlsx::read_bcs_sheet(&mut archive)?;
     let merges = read_merges(&mut archive)?;
-    let mut workspace = parse_workspace(&rows, &merges)?;
+    let mut workspace = import_sheet(rows, merges)?;
     summary::restore_unit_strengths(&mut workspace, &mut archive);
     Ok(workspace)
+}
+
+fn import_sheet(
+    mut rows: Vec<SheetRow>,
+    mut merges: Vec<MergeRange>,
+) -> Result<ImportedEditorWorkspace, String> {
+    if crate::bcs_rules::normalize_bcs_columns(&mut rows) {
+        // Legacy workbooks have no «Смуга». Keep merged anchors aligned
+        // with their cells when the roster is expanded from A:P to A:Q.
+        for range in &mut merges {
+            if range.first_column > 0 {
+                range.first_column += 1;
+            }
+            if range.last_column > 0 {
+                range.last_column += 1;
+            }
+        }
+    }
+    parse_workspace(&rows, &merges)
 }
 
 fn parse_workspace(
@@ -489,9 +528,9 @@ fn parse_workspace(
     let semantic_kinds = rows
         .iter()
         .find(|row| row.number == 4)
-        .is_some_and(|row| value(row, 19) == "__BCS_KIND_V1");
+        .is_some_and(|row| value(row, KIND_COLUMN) == "__BCS_KIND_V1");
     let header = rows.iter().find(|row| schema.headers.iter().enumerate().all(|(column, expected)| header_key(&cell(row, column).value) == header_key(expected)))
-        .ok_or_else(|| "Не розпізнано таблицю БЧС. Потрібні всі 16 колонок стандартного БЧС у початковому порядку.".to_string())?;
+        .ok_or_else(|| "Не розпізнано таблицю БЧС. Потрібні всі 17 колонок стандартного БЧС або 16 колонок попередньої версії у початковому порядку.".to_string())?;
     let battalion = crate::bcs_rules::has_battalion_header(header)?;
     if battalion && !semantic_kinds {
         return Err("У БЧС батальйону відсутній службовий заголовок типів підрозділів.".into());
@@ -514,7 +553,7 @@ fn parse_workspace(
     if is_summary
         && (battalion
             || !semantic_kinds
-            || cell(header, 19).has_formula
+            || cell(header, KIND_COLUMN).has_formula
             || !normalized(first_cell).starts_with("зведений бчс"))
     {
         return Err("Зведений БЧС не містить коректних службових позначок підрозділів. Сформуйте файл повторно у Summary.".into());
@@ -534,21 +573,21 @@ fn parse_workspace(
         .iter()
         .find(|row| {
             row.number > header.number
-                && (0..4).all(|column| value(row, column).is_empty())
-                && [4, 5].iter().any(|column| {
+                && (0..5).all(|column| value(row, column).is_empty())
+                && [5, 6].iter().any(|column| {
                     let label = normalized(&value(row, *column));
                     label.starts_with("бчс")
                         || (is_summary && label.trim_end_matches(':') == "зведений бчс")
                 })
                 && matches!(
-                    normalized(&value(row, 8)).as_str(),
+                    normalized(&value(row, 9)).as_str(),
                     "бчс по функціоналу:" | "бчс по функціоналу"
                 )
-                && normalized(&value(row, 11)) == "де знаходиться"
-                && [10, 12, 13, 14, 15]
+                && normalized(&value(row, 12)) == "де знаходиться"
+                && [11, 13, 14, 15, 16]
                     .iter()
                     .all(|column| value(row, *column).is_empty())
-                && (!semantic_kinds || value(row, 19).is_empty())
+                && (!semantic_kinds || value(row, KIND_COLUMN).is_empty())
         })
         .map_or(usize::MAX, |row| row.number);
     let candidate_rows = rows
@@ -566,10 +605,10 @@ fn parse_workspace(
         .copied()
         .filter(|row| {
             !value(row, 0).is_empty()
-                && (1..16).all(|column| value(row, column).is_empty())
+                && (1..VISIBLE_COLUMNS).all(|column| value(row, column).is_empty())
                 && merges.iter().any(|merge| {
                     merge.first_column == 0
-                        && merge.last_column >= 14
+                        && merge.last_column >= 15
                         && merge.first_row == row.number
                         && merge.last_row == row.number
                 })
@@ -612,8 +651,11 @@ fn parse_workspace(
     let has_battalion_total = is_summary || !headings.is_empty();
     let battalion_heading = rows
         .iter()
-        .find(|row| row.number == 1 && value(row, 16) == crate::bcs_rules::BATTALION_HEADING_MARKER)
-        .map(|row| value(row, 17));
+        .find(|row| {
+            row.number == 1
+                && value(row, VISIBLE_COLUMNS) == crate::bcs_rules::BATTALION_HEADING_MARKER
+        })
+        .map(|row| value(row, VISIBLE_COLUMNS + 1));
     if battalion_heading.as_ref().is_some_and(|heading| {
         heading.chars().count() > 500 || heading.chars().any(char::is_control)
     }) {
@@ -662,14 +704,17 @@ fn parse_workspace(
             current_end = 0;
             continue;
         }
-        if battalion && cell(row, 25).value.trim() == crate::bcs_rules::BATTALION_HEADING_MARKER {
+        if battalion && cell(row, 26).value.trim() == crate::bcs_rules::BATTALION_HEADING_MARKER {
             return Err(format!(
                 "Рядок {}. Пошкоджено об’єднаний заголовок основного підрозділу.",
                 row.number
             ));
         }
         let has_person = has_person_data(row);
-        let has_block = (0..10).any(|column| !value(row, column).is_empty());
+        // A repeated or conflicting strip on an unmerged personnel row
+        // belongs to its crew and must not start a new block.
+        let has_block = !value(row, 0).is_empty()
+            || (2..BLOCK_COLUMNS).any(|column| !value(row, column).is_empty());
         if let Some(layout) = &summary {
             if !has_block
                 && (row.number > current_end
@@ -687,15 +732,15 @@ fn parse_workspace(
             merge.first_column == 0 && merge.last_column == 0 && merge.first_row == row.number
         });
         let merged_crew = merges.iter().find(|merge| {
-            merge.first_column == 4
-                && merge.last_column == 4
+            merge.first_column == 5
+                && merge.last_column == 5
                 && merge.first_row == row.number
-                && !value(row, 4).is_empty()
+                && !value(row, 5).is_empty()
         });
         let changed_identity = groups.last().is_some_and(|group| {
             let previous = group[0];
-            (!value(row, 4).is_empty()
-                && value(row, 4) != metadata_value(rows, merges, previous, 4))
+            (!value(row, 5).is_empty()
+                && value(row, 5) != metadata_value(rows, merges, previous, 5))
                 || (!value(row, 0).is_empty()
                     && normalized(&value(row, 0))
                         != normalized(&metadata_value(rows, merges, previous, 0)))
@@ -706,7 +751,7 @@ fn parse_workspace(
             || changed_identity
             || (has_block && (groups.is_empty() || row.number > current_end));
         if start {
-            let declared_end = parsed_count(&value(row, 6))
+            let declared_end = parsed_count(&value(row, 7))
                 .filter(|count| *count > 0 && *count <= 2_000)
                 .map_or(row.number, |count| row.number + count as usize - 1);
             current_end = merged_crew
@@ -747,9 +792,9 @@ fn parse_workspace(
     for (group_index, group) in groups.into_iter().enumerate() {
         let anchor = group[0];
         let metadata = |column| metadata_value(rows, merges, anchor, column);
-        let section = metadata(if battalion { 16 } else { 0 });
+        let section = metadata(if battalion { VISIBLE_COLUMNS } else { 0 });
         let kind = if semantic_kinds {
-            let stored_kind = value(anchor, 19);
+            let stored_kind = value(anchor, KIND_COLUMN);
             let kind = crate::bcs_rules::validated_kind(&stored_kind).ok_or_else(|| {
                 format!(
                     "Рядок {}: службовий тип підрозділу пошкоджено або не підтримується.",
@@ -758,7 +803,7 @@ fn parse_workspace(
             })?;
             if group
                 .iter()
-                .any(|row| cell(row, 19).has_formula || value(row, 19) != kind)
+                .any(|row| cell(row, KIND_COLUMN).has_formula || value(row, KIND_COLUMN) != kind)
             {
                 return Err(format!(
                     "Рядок {}: службові типи всередині блоку не збігаються.",
@@ -767,7 +812,7 @@ fn parse_workspace(
             }
             kind.to_string()
         } else {
-            block_kind(&section, !metadata(4).is_empty()).to_string()
+            block_kind(&section, !metadata(5).is_empty()).to_string()
         };
         let crew = kind == "crew";
         let source_index = summary.as_ref().map(|layout| layout.by_row[&anchor.number]);
@@ -777,7 +822,7 @@ fn parse_workspace(
             (Some(unit), Some(strength), name)
         } else {
             let name = if crew {
-                metadata(4)
+                metadata(5)
             } else if section.is_empty() {
                 "Інші".into()
             } else {
@@ -801,8 +846,8 @@ fn parse_workspace(
         } else {
             name
         };
-        if (0..10)
-            .filter(|column| *column != 5 && *column != 6)
+        if (0..BLOCK_COLUMNS)
+            .filter(|column| !matches!(column, 1 | 6 | 7))
             .any(|column| metadata_cell(rows, merges, anchor, column).has_formula)
         {
             push_warning(&mut warnings, format!("Рядок {}: структурні поля містять формули. Перенесено лише збережені результати; формули не виконувалися. Перевірте дані блоку.", anchor.number));
@@ -811,8 +856,8 @@ fn parse_workspace(
             push_warning(&mut warnings, format!("Рядок {}: безіменний структурний блок збережено як «Інші»; усі його рядки перенесено.", anchor.number));
         }
         let crew_merge = merges.iter().find(|merge| {
-            crew && merge.first_column == 4
-                && merge.last_column == 4
+            crew && merge.first_column == 5
+                && merge.last_column == 5
                 && merge.first_row == anchor.number
         });
         let section_merge = merges.iter().find(|merge| {
@@ -841,7 +886,7 @@ fn parse_workspace(
                 anchor.number
             ));
         }
-        let official_cell = metadata_cell(rows, merges, anchor, 6);
+        let official_cell = metadata_cell(rows, merges, anchor, 7);
         let stated_slots = parsed_count(&official_cell.value);
         if official_cell.has_formula {
             push_warning(&mut warnings, format!("Рядок {}: «Кількість в/с» прочитано зі збереженого результату формули; формула не виконувалася.", anchor.number));
@@ -863,7 +908,7 @@ fn parse_workspace(
             push_warning(&mut warnings, format!("Рядок {}: у «Кількість в/с» зазначено {}, фізичних рядків — {}. Збережено {} місць, жоден запис не відкинуто.", anchor.number, stated_slots.unwrap(), physical_slots, slots));
         }
         let actual = if crew {
-            let count = metadata_cell(rows, merges, anchor, 5);
+            let count = metadata_cell(rows, merges, anchor, 6);
             if count.has_formula {
                 push_warning(&mut warnings, format!("Рядок {}: фактичну чисельність прочитано зі збереженого результату формули; формула не виконувалася.", anchor.number));
             }
@@ -875,12 +920,12 @@ fn parse_workspace(
             0
         };
         let status = if crew {
-            canonical(&metadata(7), &CREW_STATUSES)
+            canonical(&metadata(8), &CREW_STATUSES)
         } else {
             String::new()
         };
         let uav_type = if crew {
-            canonical(&metadata(9), &UAV_TYPES)
+            canonical(&metadata(10), &UAV_TYPES)
         } else {
             String::new()
         };
@@ -896,10 +941,10 @@ fn parse_workspace(
         let merge_index = singleton_indices.get(&singleton_key).copied();
         let (block_index, offset) = if let Some(index) = merge_index {
             let previous = &blocks[index];
-            if previous.position_name != metadata(1)
-                || previous.bro != metadata(2)
-                || previous.work_sector != metadata(3)
-                || previous.uav_name != metadata(8)
+            if previous.position_name != metadata(2)
+                || previous.bro != metadata(3)
+                || previous.work_sector != metadata(4)
+                || previous.uav_name != metadata(9)
             {
                 return Err(format!("Рядок {}: повторний блок «{}» має інші дані позиції або БпАК. Об’єднайте його в Excel перед імпортом, щоб не втратити ці дані.", anchor.number, previous.name));
             }
@@ -934,13 +979,25 @@ fn parse_workspace(
                 name,
                 battalion_unit,
                 battalion_strength,
-                position_name: metadata(1),
+                crew_strip: if crew {
+                    crew_choice(
+                        &group,
+                        1,
+                        "Смуга",
+                        crate::bcs_rules::canonical_crew_strip,
+                        &mut warnings,
+                    )
+                    .unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                position_name: metadata(2),
                 slots,
                 status,
                 uav_type,
-                bro: metadata(2),
-                work_sector: metadata(3),
-                uav_name: metadata(8),
+                bro: metadata(3),
+                work_sector: metadata(4),
+                uav_name: metadata(9),
                 crew_actual: actual,
                 readiness: if crew && has_readiness {
                     crew_readiness(&group, &mut warnings)
@@ -993,8 +1050,8 @@ fn parse_workspace(
                 personnel_formula_cells += row
                     .cells
                     .iter()
-                    .skip(10)
-                    .take(6)
+                    .skip(BLOCK_COLUMNS)
+                    .take(VISIBLE_COLUMNS - BLOCK_COLUMNS)
                     .filter(|cell| cell.has_formula)
                     .count();
             }
@@ -1038,6 +1095,7 @@ fn parse_workspace(
             name: management.1.into(),
             battalion_unit: None,
             battalion_strength: None,
+            crew_strip: String::new(),
             position_name: String::new(),
             slots: 1,
             status: String::new(),
@@ -1108,6 +1166,13 @@ mod tests {
         SheetRow { number, cells }
     }
 
+    fn import_legacy(
+        rows: &[SheetRow],
+        merges: &[MergeRange],
+    ) -> Result<ImportedEditorWorkspace, String> {
+        import_sheet(rows.to_vec(), merges.to_vec())
+    }
+
     fn fixture() -> (Vec<SheetRow>, Vec<MergeRange>) {
         let schema: Schema =
             serde_json::from_str(include_str!("../../src/shared/bcs-schema.json")).unwrap();
@@ -1118,7 +1183,12 @@ mod tests {
             ),
             row(4, &[]),
         ];
-        for (column, header) in schema.headers.iter().enumerate() {
+        for (column, header) in schema
+            .headers
+            .iter()
+            .filter(|h| h.as_str() != "Смуга")
+            .enumerate()
+        {
             rows[1].cells[column].value.clone_from(header);
         }
         rows.extend([
@@ -1206,6 +1276,78 @@ mod tests {
     }
 
     #[test]
+    fn imports_crew_strip_only_from_column_b_and_only_for_crews() {
+        let (mut rows, _) = fixture();
+        rows[3].cells[2].value = "119 обр ТрО".into();
+        for row in rows.iter_mut().skip(1) {
+            row.cells.insert(1, Cell::default());
+        }
+        rows[1].cells[1].value = "Смуга".into();
+        rows[5].cells[1].value = "4 прикз".into(); // Non-crew
+        let merges = parse_merges(
+            r#"<mergeCells><mergeCell ref="A6:Q6"/><mergeCell ref="A7:A8"/><mergeCell ref="A10:A11"/></mergeCells>"#,
+        );
+        for strip in [
+            "119 обр ТрО",
+            "115 обр ТрО",
+            "105 обр ТрО",
+            "4 прикз",
+            "22 ОМБр",
+        ] {
+            rows[3].cells[1].value = strip.to_uppercase();
+            let workspace = import_sheet(rows.clone(), merges.clone()).unwrap();
+            let json = serde_json::to_value(&workspace).unwrap();
+            assert_eq!(json["blocks"][0]["crewStrip"], strip);
+            assert!(json["blocks"][1].get("crewStrip").is_none());
+            let block = &workspace.blocks[0];
+            assert_eq!(block.bro, "119 обр ТрО");
+            assert_eq!(block.work_sector, "СЕКТОР А");
+            assert_eq!(block.position_name, "ПОЗИЦІЯ А");
+        }
+        rows[3].cells[1].value.clear();
+        let empty = import_sheet(rows.clone(), merges.clone()).unwrap();
+        assert!(empty.blocks[0].crew_strip.is_empty());
+        for (first, last, formula) in [
+            ("4 прикз", "22 ОМБр", false),
+            ("", "невідомо", false),
+            ("", "115 обр ТрО", true),
+        ] {
+            rows[3].cells[1].value = first.into();
+            rows[4].cells[1].value = last.into();
+            rows[4].cells[1].has_formula = formula;
+            let workspace = import_sheet(rows.clone(), merges.clone()).unwrap();
+            assert!(workspace.blocks[0].crew_strip.is_empty());
+            assert_eq!(workspace.blocks[0].slots, 2);
+            assert!(workspace.warnings.iter().any(|w| w.contains("«Смуга»")));
+        }
+    }
+
+    #[test]
+    fn legacy_crew_has_no_strip_even_if_bro_matches_and_readiness_is_preserved() {
+        let (mut rows, merges) = fixture();
+        rows[3].cells[2].value = "115 обр ТрО".into();
+        rows[0].cells.resize(18, Cell::default());
+        rows[0].cells[16].value = crate::bcs_rules::BATTALION_HEADING_MARKER.into();
+        rows[0].cells[17].value = "Тестовий підрозділ".into();
+        for index in [1, 3] {
+            rows[index].cells.resize(36, Cell::default());
+            rows[index].cells[35].value = "БГ".into();
+        }
+        let workspace = import_sheet(rows, merges).unwrap();
+        let block = &workspace.blocks[0];
+        assert!(serde_json::to_value(block)
+            .unwrap()
+            .get("crewStrip")
+            .is_none());
+        assert_eq!(block.bro, "115 обр ТрО");
+        assert_eq!(block.readiness.as_deref(), Some("БГ"));
+        assert_eq!(
+            workspace.battalion_heading.as_deref(),
+            Some("Тестовий підрозділ")
+        );
+    }
+
+    #[test]
     fn never_guess_readiness_from_conflicting_unknown_or_formula_cells() {
         let mut first = row(7, &[]);
         first
@@ -1232,7 +1374,7 @@ mod tests {
     #[test]
     fn keeps_all_personnel_fields_blocks_and_independent_actual_count() {
         let (rows, merges) = fixture();
-        let workspace = parse_workspace(&rows, &merges).unwrap();
+        let workspace = import_legacy(&rows, &merges).unwrap();
         let json = serde_json::to_value(&workspace).unwrap();
         assert!(json.get("battalionTotal").is_none());
         assert!(json["blocks"][0].get("battalionUnit").is_none());
@@ -1264,7 +1406,15 @@ mod tests {
         assert_eq!(workspace.blocks[0].uav_name, "БпАК А");
         assert_eq!(
             workspace.people_by_slot["imported-row-7:0"],
-            person_from_row(&rows[3], "imported-row-7")
+            ImportedPerson {
+                block_id: "imported-row-7".into(),
+                position: "Командир".into(),
+                rank: "сержант".into(),
+                full_name: "ТЕСТОВИЙ Один".into(),
+                duties: "Обов’язки один".into(),
+                location: "На позиції".into(),
+                note: "Примітка один".into(),
+            }
         );
         assert_eq!(workspace.people_by_slot["imported-row-10:1"].location, "");
         assert_eq!(
@@ -1313,7 +1463,7 @@ mod tests {
         );
         rows[3].cells[7].value = "Невідомий статус".into();
         rows[3].cells[9].value = "Новий БпАК".into();
-        let workspace = parse_workspace(&rows, &merges).unwrap();
+        let workspace = import_legacy(&rows, &merges).unwrap();
         assert_eq!(workspace.blocks.len(), 4);
         assert_eq!(workspace.blocks[1].slots, 2);
         assert_eq!(workspace.people_by_slot.len(), 7);
@@ -1372,7 +1522,7 @@ mod tests {
             ),
         );
         let merges = parse_merges("<mergeCells><mergeCell ref=\"A6:P6\"/><mergeCell ref=\"A7:A10\"/><mergeCell ref=\"B7:B10\"/><mergeCell ref=\"C7:C10\"/><mergeCell ref=\"D7:D10\"/><mergeCell ref=\"E7:E8\"/><mergeCell ref=\"E9:E10\"/><mergeCell ref=\"A12:A13\"/></mergeCells>");
-        let imported = parse_workspace(&rows, &merges).unwrap();
+        let imported = import_legacy(&rows, &merges).unwrap();
         assert_eq!(imported.blocks.len(), 5);
         assert_eq!(imported.blocks[0].slots, 2);
         assert_eq!(imported.blocks[1].slots, 2);
@@ -1394,7 +1544,7 @@ mod tests {
         rows[3].cells[6].value = "1".into();
         rows[3].cells[5].has_formula = true;
         rows[3].cells[5].value.clear();
-        let workspace = parse_workspace(&rows, &merges).unwrap();
+        let workspace = import_legacy(&rows, &merges).unwrap();
         assert_eq!(workspace.blocks[0].slots, 2);
         assert_eq!(workspace.blocks[0].crew_actual, 0);
         assert_eq!(
@@ -1428,7 +1578,7 @@ mod tests {
             first_row: 7,
             last_row: 8,
         });
-        let workspace = parse_workspace(&rows, &merges).unwrap();
+        let workspace = import_legacy(&rows, &merges).unwrap();
         assert_eq!(workspace.blocks[0].slots, 3);
         assert_eq!(workspace.blocks[0].crew_actual, 7);
         assert_eq!(
@@ -1477,21 +1627,19 @@ mod tests {
         rows[0].cells[0].value =
             "БЧС\nГрупа 01.01.2026\nстаном на 08:00 год 14.12.2026 року".into();
         assert_eq!(
-            parse_workspace(&rows, &merges).unwrap().report_date,
+            import_legacy(&rows, &merges).unwrap().report_date,
             "2026-12-14"
         );
         rows[0].cells[0].value =
             "БЧС\nГрупа 01.01.2026\nстаном на 08:00 год 31.11.2026 року".into();
-        assert!(parse_workspace(&rows, &merges)
-            .unwrap_err()
-            .contains("дату"));
+        assert!(import_legacy(&rows, &merges).unwrap_err().contains("дату"));
     }
 
     #[test]
     fn missing_required_management_gets_one_explicit_empty_slot() {
         let (mut rows, merges) = fixture();
         rows[5].cells[0].value = "Відділення тест".into();
-        let workspace = parse_workspace(&rows, &merges).unwrap();
+        let workspace = import_legacy(&rows, &merges).unwrap();
         assert_eq!(workspace.blocks.last().unwrap().kind, "companyManagement");
         assert_eq!(
             workspace.people_by_slot["imported-required-management:0"].full_name,
@@ -1507,7 +1655,7 @@ mod tests {
     fn rejects_unmarked_summary_and_unsupported_headers() {
         let (mut rows, merges) = fixture();
         rows[0].cells[0].value.insert_str(0, "Зведений ");
-        assert!(parse_workspace(&rows, &merges)
+        assert!(import_legacy(&rows, &merges)
             .unwrap_err()
             .contains("Зведений БЧС"));
         rows[0].cells[0].value = "БЧС 08.10.2026".into();
@@ -1519,11 +1667,11 @@ mod tests {
             first_row: 14,
             last_row: 14,
         });
-        assert!(parse_workspace(&rows, &with_second_banner)
+        assert!(import_legacy(&rows, &with_second_banner)
             .unwrap_err()
             .contains("декілька блоків"));
         rows[1].cells[12].value = "Непідтримувана колонка".into();
-        assert!(parse_workspace(&rows, &merges)
+        assert!(import_legacy(&rows, &merges)
             .unwrap_err()
             .contains("16 колонок"));
     }
@@ -1533,7 +1681,8 @@ mod tests {
         let (mut rows, merges) = fixture();
         rows[6].cells[14].value = "Реко".into();
         rows[7].cells[14].value = "ОХ".into();
-        let imported = parse_workspace(&rows, &merges).unwrap();
+        let mut imported = import_legacy(&rows, &merges).unwrap();
+        imported.blocks[0].crew_strip = "105 обр ТрО".into();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("roundtrip.xlsx");
         let mut people = Vec::new();
@@ -1554,6 +1703,9 @@ mod tests {
         assert_eq!(reimported.blocks.len(), imported.blocks.len());
         assert_eq!(reimported.blocks[0].slots, 2);
         assert_eq!(reimported.blocks[0].crew_actual, 3);
+        assert_eq!(reimported.blocks[0].crew_strip, "105 обр ТрО");
+        assert_eq!(reimported.blocks[0].bro, "БРО-01");
+        assert_eq!(reimported.blocks[0].work_sector, "СЕКТОР А");
         assert_eq!(
             reimported.people_by_slot.len(),
             imported.people_by_slot.len()
@@ -1670,19 +1822,19 @@ mod tests {
         let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
         let merges = read_merges(&mut archive).unwrap();
         for (number, column, new_value) in [
-            (4, 23, ""),
-            (7, 25, ""),                    // Missing heading marker
-            (7, 12, "Людина"),              // Never discard a person in a header
+            (4, 24, ""),
+            (7, 26, ""),                    // Missing heading marker
+            (7, 13, "Людина"),              // Never discard a person in a header
             (9, 0, "Медпункт"),             // Heading differs from its parent id
-            (9, 24, "5"),                   // Heading disagrees with the child metadata
+            (9, 25, "5"),                   // Heading disagrees with the child metadata
             (10, 0, "Штаб\nСектор обліку"), // Legacy prefix in a marked workbook
-            (11, 24, "5"),                  // Conflicting strengths within a merged block
-            (11, 23, "management"),         // Splitting a merged block across parents
-            (11, 25, "Інша назва"),
-            (11, 16, "Інша назва"),
-            (12, 24, "7"), // Two strengths for one parent
-            (11, 23, "missing"),
-            (14, 23, "company2"), // Child outside its declared parent
+            (11, 25, "5"),                  // Conflicting strengths within a merged block
+            (11, 24, "management"),         // Splitting a merged block across parents
+            (11, 26, "Інша назва"),
+            (11, 17, "Інша назва"),
+            (12, 25, "7"), // Two strengths for one parent
+            (11, 24, "missing"),
+            (14, 24, "company2"), // Child outside its declared parent
         ] {
             let mut corrupt = rows.clone();
             let row = corrupt.iter_mut().find(|r| r.number == number).unwrap();
@@ -1701,8 +1853,8 @@ mod tests {
         let mut duplicated = rows.clone();
         for row in &mut duplicated {
             if matches!(row.number, 15 | 16) {
-                row.cells[23].value = "company1".into();
-                row.cells[24].value = "7".into();
+                row.cells[24].value = "company1".into();
+                row.cells[25].value = "7".into();
                 if row.number == 15 {
                     row.cells[0].value = "1 рота".into();
                 }
@@ -1712,9 +1864,9 @@ mod tests {
         let mut zero = rows.clone();
         let total = zero
             .iter_mut()
-            .find(|row| value(row, 4) == "По штату")
+            .find(|row| value(row, 5) == "По штату")
             .unwrap();
-        total.cells[5].value = "0".into();
+        total.cells[6].value = "0".into();
         assert!(parse_workspace(&zero, &merges).is_err());
     }
 
@@ -1771,7 +1923,7 @@ mod tests {
             row.cells[24].value = "13".into();
             row.cells[25].value = name.into();
         }
-        let restored = parse_workspace(&rows, &merges).unwrap();
+        let restored = import_legacy(&rows, &merges).unwrap();
         assert_eq!(restored.structure_type, "battalion");
         assert_eq!(restored.authorized_strength, 13);
         assert_eq!(restored.blocks.len(), 2);
@@ -1782,12 +1934,12 @@ mod tests {
             .get("battalionTotal")
             .is_none());
         rows.last_mut().unwrap().cells[5].value = "14".into();
-        assert!(parse_workspace(&rows, &merges).is_err());
+        assert!(import_legacy(&rows, &merges).is_err());
         rows.last_mut().unwrap().cells[5].value = "0".into();
         for row in rows.iter_mut().filter(|row| matches!(row.number, 7 | 8)) {
             row.cells[24].value = "0".into();
         }
-        let restored = parse_workspace(&rows, &merges).unwrap();
+        let restored = import_legacy(&rows, &merges).unwrap();
         assert_eq!(restored.authorized_strength, 0);
     }
 
@@ -1796,7 +1948,7 @@ mod tests {
         let (mut rows, merges) = fixture();
         rows[0].cells[0].value = "БЧС\nЗведена рота\nстаном на 08:00 год 08.10.2026 року".into();
         rows.iter_mut().find(|row| row.number == 6).unwrap().cells[0].value = "Зведена рота".into();
-        let restored = parse_workspace(&rows, &merges).unwrap();
+        let restored = import_legacy(&rows, &merges).unwrap();
         assert_eq!(restored.unit_name, "Зведена рота");
         assert_eq!(restored.people_by_slot.len(), 6);
     }
@@ -1819,14 +1971,14 @@ mod tests {
                 row.cells[0].value = "Прикомандировані".into();
             }
         }
-        let restored = parse_workspace(&rows, &merges).unwrap();
+        let restored = import_legacy(&rows, &merges).unwrap();
         assert_eq!(restored.blocks[2].kind, "department");
         assert_eq!(restored.blocks[2].name, "Прикомандировані");
         assert_eq!(restored.blocks[2].slots, 2);
         assert_eq!(restored.people_by_slot.len(), 6);
 
         rows.iter_mut().find(|row| row.number == 11).unwrap().cells[19].value = "attached".into();
-        assert!(parse_workspace(&rows, &merges)
+        assert!(import_legacy(&rows, &merges)
             .unwrap_err()
             .contains("не збігаються"));
     }
@@ -1851,7 +2003,7 @@ mod tests {
             crate::generator::export_filled(request).unwrap();
 
             // A legacy layout may merge the category across multiple crews.
-            // The second E-cell remains a real crew name, not a footer label.
+            // The second F-cell remains a real crew name, not a footer label.
             let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
             let mut entries = Vec::new();
             for index in 0..archive.len() {
@@ -1865,7 +2017,7 @@ mod tests {
             for (name, mut bytes) in entries {
                 if name == "xl/worksheets/sheet1.xml" {
                     let mut xml = String::from_utf8(bytes).unwrap();
-                    for coordinate in if legacy { vec!["A9", "T4"] } else { vec!["A9"] } {
+                    for coordinate in if legacy { vec!["A9", "U4"] } else { vec!["A9"] } {
                         let start = xml.find(&format!("<c r=\"{coordinate}\"")).unwrap();
                         let end = start + xml[start..].find("</c>").unwrap() + 4;
                         xml.replace_range(start..end, "");
@@ -2087,9 +2239,11 @@ mod tests {
                     .iter()
                     .find(|row| row.number == first + slot as usize)
                     .unwrap();
+                let mut row = row.clone();
+                row.cells.insert(1, Cell::default());
                 assert!(
                     imported.people_by_slot[&format!("{}:{slot}", block.id)]
-                        == person_from_row(row, &block.id),
+                        == person_from_row(&row, &block.id),
                     "Personal field mismatch at row {}",
                     row.number
                 );

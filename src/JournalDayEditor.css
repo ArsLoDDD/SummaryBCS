@@ -21,3 +21,14 @@
 @media screen and (max-width: 1120px) {
   .journal-day-layout.pbd-show-editor > .manual-preview-panel { display: none; }
 }
+.journal-sources .pbd-section-content { display: grid; gap: 6px; font-size: 12px; line-height: 1.45; }
+.journal-sources .pbd-section-content > div { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; }
+.journal-sources strong { font-variant-numeric: tabular-nums; color: #344054; }
+.journal-sources span, .journal-review-links, .journal-section .journal-review summary { color: #92400e; }
+.journal-sources .journal-source-link { text-align: left; overflow-wrap: anywhere; }
+.journal-review-links button {
+  border: 1px solid #f4d49a; border-radius: 5px; background: #fffbeb; color: inherit;
+  font: inherit; cursor: pointer; padding: 3px 7px;
+}
+.journal-review-links button:hover { background: #fef3c7; }
+.journal-section .journal-review p { background: #fffbeb; }

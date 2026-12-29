@@ -12,6 +12,7 @@ export function validBattalionHeading(value: unknown): value is string {
 export interface SummaryBcsSettings {
   version: 1;
   battalionName: string;
+  regimentName?: string;
   battalionHeading: string;
   /** Omitted when the total should follow the currently imported files. */
   authorizedStrength?: number;
@@ -34,8 +35,12 @@ export function restoreSummaryBcsSettings(payload: string | null): SummaryBcsSet
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Параметри зведеного БЧС пошкоджено.");
   const raw = value as Record<string, unknown>;
   if (raw.version !== 1 || !validBattalionHeading(raw.battalionName) || raw.battalionName.length > 250 || !validBattalionHeading(raw.battalionHeading)) throw new Error("Параметри зведеного БЧС пошкоджено.");
-  const { authorizedStrength } = raw;
+  const { authorizedStrength, regimentName } = raw;
+  if (regimentName !== undefined && (!validBattalionHeading(regimentName) || regimentName.length > 250)) {
+    throw new Error("Перевірте коротку назву полку в параметрах БЧС.");
+  }
   if (authorizedStrength !== undefined && !validSummaryStrength(authorizedStrength)) throw new Error("Збережена штатна чисельність БЧС некоректна.");
   return { version: 1, battalionName: raw.battalionName, battalionHeading: raw.battalionHeading,
+    ...(regimentName !== undefined ? { regimentName } : {}),
     ...(authorizedStrength !== undefined ? { authorizedStrength } : {}) };
 }

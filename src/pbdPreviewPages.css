@@ -23,3 +23,20 @@
   padding-bottom: calc((100% - 28px) * 20 / 210);
   line-height: 1.25;
 }
+
+:is(.ps-paper, .pbd-preview-viewport) .ps-highlight {
+  outline: 2px solid #e5a32c; outline-offset: 3px; border-radius: 2px;
+  background-color: #fff0a0 !important; scroll-margin-block: 30px;
+}
+:is(.ps-paper, .pbd-preview-viewport) .ps-highlight span { background-color: transparent !important; }
+
+.pbd-show-issue {
+  display: flex; gap: 7px; align-items: flex-start; width: 100%; min-width: 0;
+  padding: 5px 4px; border-radius: 4px; border: 0; color: inherit; text-align: left;
+  background: transparent; cursor: pointer; font: inherit; overflow-wrap: anywhere;
+}
+.pbd-show-issue > svg { color: #2359ae; flex-shrink: 0; margin-top: 2px; }
+.pbd-show-issue > span { min-width: 0; }
+.pbd-show-issue small { display: block; color: #2359ae; font-size: 12px; }
+.pbd-show-issue:hover, .pbd-show-issue:focus-visible { background: #fff0c9; }
+.pbd-show-issue:focus-visible { outline: 2px solid #2359ae; }

@@ -1,4 +1,4 @@
-import type { PbdBlockLine } from "./pbdModel";
+import type { PbdBlockLine, PbdValidationIssue } from "./pbdModel";
 
 export type PbdFactBlock = "composition_changes" | "completeness" | "enemy_actions" | "assault_actions";
 export type PbdFactState = "unknown" | "none" | "yes";
@@ -38,27 +38,31 @@ export function buildPbdSectionFacts(facts: PbdSectionFacts | undefined, values:
   return result;
 }
 export function pbdSectionFactsIssues(facts: PbdSectionFacts | undefined): string[] {
+  return pbdSectionFactsChecks(facts).map((issue) => issue.message);
+}
+export function pbdSectionFactsChecks(facts: PbdSectionFacts | undefined): PbdValidationIssue[] {
   if (!facts) return [];
-  const issues: string[] = [];
+  const issues: PbdValidationIssue[] = [];
+  const add = (field: PbdFactBlock, row: number, message: string) => issues.push({ field, row, message });
   if (facts.active.completeness) {
     for (const [key, label] of [["personnel", "ОС"], ["automotive", "АТ"], ["uav", "БпАК"], ["zbbr", "ЗББР"], ["fuel", "ПММ"]] as const) {
       const percent = facts.completeness[key].trim();
-      if (!percent || !/^\d+(?:[.,]\d{1,2})?$/u.test(percent) || Number(percent.replace(",", ".")) > 100) issues.push(`Укомплектованість ${label}: вкажіть відсоток від 0 до 100.`);
+      if (!percent || !/^\d+(?:[.,]\d{1,2})?$/u.test(percent) || Number(percent.replace(",", ".")) > 100) add("completeness", 0, `Укомплектованість ${label}: вкажіть відсоток від 0 до 100.`);
     }
-    if (!facts.completeness.uavType.trim()) issues.push("Укомплектованість БпАК: оберіть тип БпЛА.");
+    if (!facts.completeness.uavType.trim()) add("completeness", 0, "Укомплектованість БпАК: оберіть тип БпЛА.");
   }
   if (facts.active.enemy_actions) {
     for (const [key, label] of [["rocketStrikes", "ракетних ударів"], ["airStrikes", "авіаційних ударів"], ["va", "ВА"], ["sha", "ША"], ["aa", "АА"]] as const) {
       const count = facts.enemyActions[key].trim();
-      if (!/^\d+$/u.test(count) || !Number.isSafeInteger(Number(count))) issues.push(`Дії противника: вкажіть цілу невід’ємну кількість ${label}.`);
+      if (!/^\d+$/u.test(count) || !Number.isSafeInteger(Number(count))) add("enemy_actions", key === "rocketStrikes" ? 0 : 1, `Дії противника: вкажіть цілу невід’ємну кількість ${label}.`);
     }
-    if (facts.enemyActions.assault === "unknown") issues.push("Дії противника: зазначте, чи проводив противник наступальні дії.");
-    if (facts.enemyActions.assault === "yes" && !facts.enemyActions.assaultText.trim()) issues.push("Опишіть наступальні дії противника.");
+    if (facts.enemyActions.assault === "unknown") add("enemy_actions", 2, "Дії противника: зазначте, чи проводив противник наступальні дії.");
+    if (facts.enemyActions.assault === "yes" && !facts.enemyActions.assaultText.trim()) add("enemy_actions", 2, "Опишіть наступальні дії противника.");
   }
   for (const [block, data, label] of [["composition_changes", facts.compositionChanges, "змін у складі та положенні"], ["assault_actions", facts.ownAssault, "штурмових дій підрозділу"]] as const) {
     if (!facts.active[block]) continue;
-    if (data.state === "unknown") issues.push(`Зазначте наявність ${label}.`);
-    if (data.state === "yes" && !data.text.trim()) issues.push(`Додайте опис ${label}.`);
+    if (data.state === "unknown") add(block, 0, `Зазначте наявність ${label}.`);
+    if (data.state === "yes" && !data.text.trim()) add(block, 0, `Додайте опис ${label}.`);
   }
   return issues;
 }

@@ -104,8 +104,10 @@ function matchingBlocks(current: BcsEditorData, incoming: Workbook, currentDate:
   const key = (unit: string | undefined, name: string) => JSON.stringify([unit, rosterNameKey(name)]);
   const names = new Set(current.blocks.filter((b) => b.kind === "independent").map((b) => key(b.battalionUnit, b.name)));
   const blocks = incoming.data.blocks.map((block) => {
-    // An earlier roster can correct personnel history, never present-day readiness.
-    if (block.readiness && incoming.draft.reportDate < currentDate) return { ...block, readiness: undefined };
+    // An earlier roster can correct personnel history, never the present-day strip or readiness.
+    if ((block.readiness || block.crewStrip) && incoming.draft.reportDate < currentDate) {
+      return { ...block, readiness: undefined, crewStrip: undefined };
+    }
     if (!isSingletonBlockKind(block.kind)) return block;
     const name = (incoming.sourceNames?.get(block.id) ?? incoming.draft.unitName) + " · " + block.name;
     return names.has(key(target ?? block.battalionUnit, name)) ? { ...block, kind: "independent" as const, name } : block;

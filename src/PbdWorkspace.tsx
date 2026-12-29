@@ -1,5 +1,6 @@
 import { useEditorScroll, type EditorScrollMemory } from "./useEditorScroll";
-import { alignPbdImprint, pbdPreviewOptions, PbdTextPages } from "./PbdPreviewPages";
+import { locatePbdPreviewRow } from "./pbdPreviewNavigation";
+import { alignPbdImprint, highlightPbdRow, pbdPreviewOptions, PbdEditorTextPages, previewRows } from "./PbdPreviewPages";
 import { wordPreviews } from "./wordPreviewQueue";
 import { archiveDocument, flushArchive } from "./editorArchive";
 import { hasReportContent } from "./documentArchive";
@@ -19,7 +20,7 @@ import { copyPbdToDate } from "./pbdDateCopy";
 import { PbdCrewOverviewDialog } from "./PbdCrewOverviewDialog";
 import { editorPersonnelOverview } from "./pbdPersonnelOverview";
 import { EditorDialog } from "./EditorDialog";
-import { useTransientNotification } from "./notifications";
+import { notifyTransient, useTransientNotification } from "./notifications";
 import PbdStructuredEditor from "./PbdStructuredEditor";
 import PbdSectionFactsEditor, { pbdFactFieldIsControlled } from "./PbdSectionFactsEditor";
 import PbdKspReference, { PBD_KSP_KEYS } from "./PbdKspReference";
@@ -29,11 +30,11 @@ import type { SharedEditorBridge } from "./editorShared";
 import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
 import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 import {
-  PBD_TEXT_LIMIT, PBD_PARAMETER_FIELDS, PBD_SECTIONS, buildPbdDocument, createPbdEvent, createPbdShelling,
-  createPbdWorkspace, fillEmptyPbdCounts, initialPbdDate, openPbdDate, pbdDisplayDate, pbdDocumentPages, pbdDocumentText,
-  pbdExportIssues, pbdFileName, pbdParticipants, pbdPeriod, restorePbdWorkspace,
+  PBD_TEXT_LIMIT, PBD_PARAMETER_FIELDS, PBD_SECTIONS, buildPbdDocument, buildPbdPreview, createPbdEvent, createPbdShelling,
+  createPbdWorkspace, fillEmptyPbdCounts, initialPbdDate, openPbdDate, pbdBattalionDefaults, pbdDisplayDate, pbdDocumentPages, pbdDocumentText,
+  pbdValidationIssues, pbdFileName, pbdParticipants, pbdPeriod, restorePbdWorkspace,
   setPbdCountDefaults, updatePbdDay, validatePbdDraftPayload, withPbdCountDefaults, type PbdDay, type PbdEvent, type PbdField,
-  type PbdParticipant, type PbdWorkspaceState,
+  type PbdIssueTarget, type PbdParticipant, type PbdWorkspaceState,
 } from "./pbdModel";
 import "./pbd.css";
 import "./crewRegister.css";
@@ -110,7 +111,7 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   const newEventId = useRef<string | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState("");
-  useTransientNotification(previewError ? "error" : null, previewError ? `${previewError} На екрані може залишатися попередня версія.` : "");
+  useTransientNotification(previewError ? "error" : null, previewError ? `${previewError} Відкрито текстовий перегляд.` : "");
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -119,7 +120,7 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   const previewRef = useRef<HTMLDivElement>(null);
   const crewsRef = useRef<HTMLDetailsElement>(null);
   const [previewScroll] = useState<EditorScrollMemory>(() => new Map());
-  const { bindings: viewport, restore: restorePreview } = useEditorScroll(previewScroll, workspace.selectedDate);
+  const { bindings: viewport, element: previewArea, restore: restorePreview } = useEditorScroll(previewScroll, workspace.selectedDate);
   const readPromise = useRef<Promise<PbdWorkspaceState> | null>(null);
   const exportPromise = useRef<Promise<void> | null>(null);
   const previewGeneration = useRef(0);
@@ -140,10 +141,13 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   latestPayload.current = payload;
   const storedDay = workspace.days[workspace.selectedDate];
   const day = useMemo(() => withPbdCountDefaults(storedDay), [storedDay]);
-  const builtDocument = useMemo(() => buildPbdDocument(day), [day]);
+  const preview = useMemo(() => buildPbdPreview(day), [day]);
+  const builtDocument = preview.document;
+  const [rendered, setRendered] = useState<typeof builtDocument>();
+  const [focus, setFocus] = useState<{ preview: typeof preview; issue: PbdIssueTarget }>();
   const personnel = useMemo(() => active && crewOverviewOpen ? editorPersonnelOverview(day, builtDocument) : [],
     [active, crewOverviewOpen, day, builtDocument]);
-  const issues = useMemo(() => pbdExportIssues(day), [day]);
+  const issues = useMemo(() => pbdValidationIssues(day), [day]);
   const archivedDays = useRef<Record<string, PbdDay>>({});
   const queueChangedDays = useCallback((days: PbdWorkspaceState["days"]) => {
     const before = archivedDays.current;
@@ -198,7 +202,7 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
         browserInitialized.current = true;
         setWorkspace((current) => updatePbdDay(current, (report) => ({
           ...report, values: {
-            ...report.values, unit_short_name: report.values.unit_short_name?.trim() || sourceUnitName,
+            ...pbdBattalionDefaults(sourceSettings), ...report.values, unit_short_name: report.values.unit_short_name?.trim() || sourceUnitName,
             ...(Object.keys(report.values).some((key) => key.startsWith("signer_")) ? {} : pbdSignerDefaults(sourceSettings)),
           },
         })));
@@ -234,7 +238,7 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
     // Recheck defaults once, before the first edit. Never do this on restore or when returning to the tab.
     setWorkspace((current) => updatePbdDay(current, (report) => {
       const values = Object.fromEntries(Object.entries(report.values).filter(([key]) => !key.startsWith("signer_")));
-      return { ...report, values: { ...values, ...pbdSignerDefaults(sourceSettings) } };
+      return { ...report, values: { ...values, ...pbdBattalionDefaults(sourceSettings), ...pbdSignerDefaults(sourceSettings) } };
     }));
   }, [active, ready, loadBlocked, sourceSettings]);
 
@@ -276,7 +280,11 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   useEffect(() => {
     const generation = ++previewGeneration.current;
     if (!native || !ready || loadBlocked || !active || !previewRef.current) {
-      if (!active) previewRef.current?.replaceChildren();
+      if (!active) {
+        previewRef.current?.replaceChildren();
+        setFocus(undefined);
+        setRendered(undefined);
+      }
       setPreviewBusy(false);
       return;
     }
@@ -296,12 +304,23 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
         alignPbdImprint(staging);
         previewRef.current.replaceChildren(...staging.childNodes);
         restorePreview();
+        setRendered(builtDocument);
       }).catch((error: unknown) => {
         if (!cancelled && generation === previewGeneration.current) setPreviewError(`Перегляд не оновлено: ${errorMessage(error)}`);
       }).finally(() => { if (!cancelled && generation === previewGeneration.current) setPreviewBusy(false); });
     }, 300);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [native, ready, loadBlocked, active, builtDocument, previewAttempt, restorePreview]);
+
+  useEffect(() => {
+    if (!active || !focus || focus.preview !== preview || !previewArea.current) return;
+    const word = native && !previewError;
+    if (word && rendered !== preview.document) return;
+    const { elements, rows } = previewRows(previewArea.current, word);
+    const row = elements[locatePbdPreviewRow(rows, preview, focus.issue)];
+    if (row) return highlightPbdRow(row);
+    notifyTransient("warning", "Не вдалося знайти цей рядок у перегляді документа.");
+  }, [active, focus, native, preview, previewArea, previewError, rendered]);
 
   function changeDay(update: (current: PbdDay) => PbdDay) {
     if (disabled) return;
@@ -430,7 +449,7 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
         office={day.values.ksp_name} unitName={day.values.unit_short_name || sourceUnitName} disabled={disabled || eventLimitReached} onConfirm={addEvent} />
       {onCreateJournalEntry && <button type="button" className="crew-button" disabled={disabled}
         onClick={() => onCreateJournalEntry(day.date)}>Запис у ЖБД</button>}
-      <button type="button" className="crew-button primary" disabled={disabled || !native || issues.length > 0} title={!native ? "Експорт DOCX доступний у встановленій програмі." : issues[0]} onClick={exportDocument}><Download size={16} />{exporting ? "Збереження…" : "Експортувати Word"}</button>
+      <button type="button" className="crew-button primary" disabled={disabled || !native || issues.length > 0} title={!native ? "Експорт DOCX доступний у встановленій програмі." : issues[0]?.message} onClick={exportDocument}><Download size={16} />{exporting ? "Збереження…" : "Експортувати Word"}</button>
       <span className={`pbd-save-status ${saveStatus === "error" ? "is-error" : ""}`} role="status">{!ready ? "Завантаження…" : loadBlocked ? "Чернетку не відкрито" : !native ? "Вебперегляд · без збереження на диск" : saveStatus === "saving" ? "Збереження…" : saveStatus === "error" ? "Не вдалося зберегти зміни" : "Збережено"}</span>
       {saveStatus === "error" && !loadBlocked && <button type="button" className="crew-button" onClick={() => void retrySave()}><RefreshCw size={15} />Повторити збереження</button>}
       {loadBlocked && <button type="button" className="crew-button" onClick={retryLoad}><RefreshCw size={15} />Повторити завантаження</button>}
@@ -438,7 +457,16 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
     <div className="pbd-narrow-tabs" role="tablist" aria-label="Відображення ПБД"><button role="tab" aria-selected={narrowView === "editor"} onClick={() => setNarrowView("editor")}><Settings2 size={15} />Заповнення</button><button role="tab" aria-selected={narrowView === "document"} onClick={() => setNarrowView("document")}><FileText size={15} />Документ</button></div>
     <div className={`pbd-layout pbd-show-${narrowView}`}>
       <aside key={importRevision} className="pbd-controls" aria-label="Заповнення донесення">
-        {issues.length > 0 && <details className="pbd-validation"><summary>Перед експортом потрібно заповнити · {issues.length}</summary><ul>{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul></details>}
+        {issues.length > 0 && <details className="pbd-validation"><summary>Перед експортом потрібно заповнити · {issues.length}</summary><ul>
+          {issues.map((issue, index) => <li key={index}>
+            <button type="button" className="pbd-show-issue" title="Показати у перегляді" onClick={() => {
+              setNarrowView("document");
+              setFocus({ preview, issue });
+            }}>
+              <Search size={14} aria-hidden /><span>{issue.message}</span>
+            </button>
+          </li>)}
+        </ul></details>}
         <PbdStructuredEditor key={day.date} day={day} crewsRef={crewsRef} data={source?.ready && !source.blocked ? source.data : null} source={source} onOpenData={onOpenData} participants={participants} disabled={disabled} onChange={(structured) => changeDay((current) => ({ ...current, structured }))} onValue={changeValue} />
         <section className="pbd-section pbd-events"><header><div><h3>Події за звітний період</h3><small>До документа входять тільки позначені події.</small></div><button type="button" className="crew-button" disabled={disabled || eventLimitReached} onClick={() => addEvent(createPbdEvent(day.date))}><Plus size={16} />Подія</button></header>
           {eventLimitReached && <p role="status" className="pbd-empty">У донесенні вже 1000 подій. Щоб додати нову, звільніть місце.</p>}
@@ -488,10 +516,10 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
         <div className="pbd-preview-viewport" ref={viewport.ref} onScroll={(event) => {
           if (active && (!native || previewRef.current?.hasChildNodes())) viewport.onScroll(event);
         }}>
-          {native ? <div ref={previewRef} className="pbd-word-preview" style={{ zoom: zoom / 100 } as CSSProperties} />
-            : <div className="pbd-browser-preview">
-              <p>Текстовий перегляд. Точний Word-перегляд та експорт доступні у встановленій програмі.</p>
-              <PbdTextPages pages={pbdDocumentPages(day)} fontSize={zoom / 5} />
+          {native && <div ref={previewRef} hidden={!!previewError} className="pbd-word-preview" style={{ zoom: zoom / 100 } as CSSProperties} />}
+          {(!native || previewError) && <div className="pbd-browser-preview">
+              {!native && <p>Текстовий перегляд. Точний Word-перегляд та експорт доступні у встановленій програмі.</p>}
+              <PbdEditorTextPages pages={pbdDocumentPages(day)} fontSize={zoom / 5} />
             </div>}
         </div>
       </section>

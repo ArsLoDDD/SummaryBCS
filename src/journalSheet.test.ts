@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type BrWorkspaceState, createBrWorkspace, restoreBrWorkspace, serializeBrWorkspace, validateBrDraftPayload } from "./brModel";
 import headings from "./journalHeadings.json";
-import { createJournalSheet, editJournalSheet, journalDocument, restoreJournalSheets, syncJournalSheet } from "./journalSheet";
+import { buildJournalDay, createJournalSheet, editJournalSheet, journalDocument, restoreJournalSheets, syncJournalSheet } from "./journalSheet";
 import { createPbdEvent, createPbdSectionFacts, createPbdWorkspace, PBD_SECTIONS } from "./pbdModel";
 import { emptyPbdStructured, PBD_STRUCTURED_BLOCKS } from "./pbdStructured";
 
@@ -64,7 +64,9 @@ describe("daily journal snapshot", () => {
     expect(createJournalSheet(date, day).fields).toEqual(template);
     day.values.own_personnel_total = "2";
     day.values.equipment_losses_details = "Відсутні.";
-    expect(createJournalSheet(date, day).fields).toEqual({ ...template, "10.1": "Загальні втрати — 2" });
+    const result = buildJournalDay(date, day);
+    expect(result.sheet.fields).toEqual({ ...template, "10.1": "" });
+    expect(result.review).toContainEqual({ section: "10.1", reportDate: date, text: "Загальні втрати — 2" });
     expect(day.values.own_personnel_other).toBe("0");
   });
   it("removes an obsolete 9.1 heading but preserves body text, dates and references", () => {
@@ -73,7 +75,8 @@ describe("daily journal snapshot", () => {
     day.values.ammunition_expenses = "9.12.2026";
     const sheet = createJournalSheet(date, day);
     expect(sheet.fields["10.1"]).toBe("Абзац, див. 9.1");
-    expect(sheet.fields["10.3"]).toBe("9.12.2026");
+    expect(sheet.fields["10.3"]).toBe("");
+    expect(buildJournalDay(date, day).review).toContainEqual({ section: "10.3", reportDate: date, text: "9.12.2026" });
     const fields = { ...sheet.fields, "10": "9.1.", "9.1": "9.1 Втрати своїх військ: Вручну" };
     Reflect.deleteProperty(fields, "10.1");
     const old = { [date]: { ...sheet, fields, manual: ["9.1"] } };
@@ -94,7 +97,11 @@ describe("daily journal snapshot", () => {
     day.facts.compositionChanges = { state: "yes", text: "Новий текст" };
     const sheet = createJournalSheet(date, day);
     expect(sheet.fields).toMatchObject({ "1": "Новий текст", "2": "Відділ\nВідомість", "6.1": "Запис А", "6.2": "Запис Б",
-      "7": "", "10.1": "Пояснення", "10.2": "Особовий склад — 2", "10.3": "Відомість № 1", "11": "" });
+      "7": "", "10.1": "Пояснення", "10.2": "", "10.3": "", "11": "" });
+    expect(buildJournalDay(date, day).review).toEqual([
+      { section: "10.2", reportDate: date, text: "Особовий склад — 2" },
+      { section: "10.3", reportDate: date, text: "Відомість № 1" },
+    ]);
     expect(Object.values(sheet.fields).join(" ")).not.toContain("Тільки на завтра");
     day.facts.compositionChanges.text = "Виправили після збереження";
     expect(sheet.fields["1"]).toBe("Новий текст");
@@ -244,8 +251,10 @@ describe("automatic journal day refresh", () => {
     const restored = restoreJournalSheets(JSON.parse(JSON.stringify({ [date]: edited })))![date];
     const day = report();
     Object.assign(day.values, { equipment_losses_details: "Текст", enemy_personnel: "3", ammunition_expenses: "Інше" });
-    const updated = syncJournalSheet(restored, createJournalSheet(date, day));
-    expect(journalDocument(updated).fields).toEqual({ ...template, "10.1": "Вручну", "10.2": "Особовий склад — 3", "10.3": "" });
+    const { sheet, review } = buildJournalDay(date, day);
+    const updated = syncJournalSheet(restored, sheet);
+    expect(review).toContainEqual({ section: "10.2", reportDate: date, text: "Особовий склад — 3" });
+    expect(journalDocument(updated).fields).toEqual({ ...template, "10.1": "Вручну", "10.2": "", "10.3": "" });
     expect(syncJournalSheet(updated, initial).fields).toEqual({ ...template, "10.1": "Вручну", "10.3": "" });
   });
 

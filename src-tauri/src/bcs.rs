@@ -4,8 +4,9 @@ use ranks::RankBreakdown;
 
 use crate::bcs_rules::{
     assignment_key, battalion_heading, battalion_order_for_name, battalion_row,
-    battalion_section_matches, battalion_unit, current_battalion_label, format_full_name,
-    has_battalion_header, is_tvo_position, person_key, validated_kind,
+    battalion_section_matches, battalion_unit, canonical_crew_strip, current_battalion_label,
+    format_full_name, has_battalion_header, is_tvo_position, normalize_bcs_columns, person_key,
+    validated_kind,
 };
 use crate::xlsx::{self, Cell, SheetRow};
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,12 @@ use std::{
     path::{Path, PathBuf},
 };
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+// Worksheet indexes after normalize_bcs_columns has upgraded older workbooks.
+pub(crate) const VISIBLE_COLUMNS: usize = 17;
+pub(crate) const BLOCK_COLUMNS: usize = 11; // A:K are shared by all slots in a block.
+pub(crate) const KIND_COLUMN: usize = 20;
+pub(crate) const SOURCE_UNIT_COLUMN: usize = 21;
 
 #[derive(Debug, Clone, Deserialize)]
 struct Schema {
@@ -39,6 +46,8 @@ struct BcsRow {
     color_key: String,
     group_key: String,
     section: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    crew_strip: String,
     position_name: String,
     battle_order: String,
     sector: String,
@@ -57,9 +66,10 @@ struct BcsRow {
 }
 
 impl BcsRow {
-    fn values(&self) -> [&str; 16] {
+    fn values(&self) -> [&str; VISIBLE_COLUMNS] {
         [
             &self.section,
+            &self.crew_strip,
             &self.position_name,
             &self.battle_order,
             &self.sector,
@@ -590,8 +600,8 @@ fn hash_file(path: &Path) -> Result<String, String> {
         .collect())
 }
 
-// X:Z repeat the parent, strength and raw block name on each physical row.
-// Check them against the visible block and Q before separating the units.
+// Y:AA repeat the parent, strength and raw block name on each physical row.
+// Check them against the visible block and R before separating the units.
 #[derive(Default)]
 struct BattalionGroups {
     strengths: BTreeMap<String, i64>,
@@ -627,7 +637,7 @@ impl BattalionGroups {
                 row.number
             ));
         }
-        let child = cell(row, 16);
+        let child = cell(row, 17);
         if child.has_formula || child.value.trim().is_empty() {
             return Err(format!(
                 "Пошкоджено назву вкладеного підрозділу в рядку {}.",
@@ -650,7 +660,7 @@ impl BattalionGroups {
                 || previous.is_none_or(|last| {
                     last.source_unit != parent
                         || last.section != child.value.trim()
-                        || last.kind != cell(row, 19).value.trim()
+                        || last.kind != cell(row, KIND_COLUMN).value.trim()
                 })
             {
                 return Err(format!(
@@ -695,8 +705,10 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
     let mut archive = ZipArchive::new(file)
         .map_err(|_| format!("«{file_name}»: пошкоджений або невалідний XLSX."))?;
     xlsx::validate_archive(&mut archive).map_err(|message| format!("«{file_name}»: {message}"))?;
-    let sheet_rows = xlsx::read_bcs_sheet(&mut archive)
+    let mut sheet_rows = xlsx::read_bcs_sheet(&mut archive)
         .map_err(|message| format!("«{file_name}»: {message}"))?;
+
+    normalize_bcs_columns(&mut sheet_rows);
 
     let title = sheet_rows
         .iter()
@@ -714,17 +726,26 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         .iter()
         .find(|row| row.number == 4)
         .ok_or_else(|| format!("«{file_name}»: відсутній рядок заголовків."))?;
-    let has_unit_metadata = is_summary && cell(header, 20).value == "__BCS_SOURCE_UNIT_V1";
-    let has_display_heading = has_unit_metadata && cell(unit_row, 19).value == "summaryHeader";
+    let has_unit_metadata =
+        is_summary && cell(header, SOURCE_UNIT_COLUMN).value == "__BCS_SOURCE_UNIT_V1";
+    let has_display_heading =
+        has_unit_metadata && cell(unit_row, KIND_COLUMN).value == "summaryHeader";
     if has_display_heading
         && (cell(unit_row, 0).value.trim().is_empty()
-            || (1..16).any(|index| !cell(unit_row, index).value.trim().is_empty()))
+            || (1..VISIBLE_COLUMNS).any(|index| !cell(unit_row, index).value.trim().is_empty()))
     {
         return Err(format!(
             "«{file_name}»: пошкоджений заголовок суцільного БЧС."
         ));
     }
-    let unit_cell = cell(unit_row, if has_unit_metadata { 20 } else { 0 });
+    let unit_cell = cell(
+        unit_row,
+        if has_unit_metadata {
+            SOURCE_UNIT_COLUMN
+        } else {
+            0
+        },
+    );
     if has_unit_metadata && unit_cell.has_formula {
         return Err(format!(
             "«{file_name}»: назва вихідного підрозділу не може бути формулою."
@@ -762,11 +783,11 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         }
     }
 
-    let mut carry = vec![String::new(); 10];
+    let mut carry = vec![String::new(); BLOCK_COLUMNS];
     let mut rows = Vec::new();
     let mut group_number = 0usize;
     let mut last_body_row_number = 6usize;
-    let has_kind_metadata = cell(header, 19).value == "__BCS_KIND_V1";
+    let has_kind_metadata = cell(header, KIND_COLUMN).value == "__BCS_KIND_V1";
     let battalion = has_battalion_header(header).map_err(|e| format!("«{file_name}»: {e}"))?;
     if battalion && (is_summary || !has_kind_metadata) {
         return Err(format!(
@@ -789,16 +810,16 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         .iter()
         .find(|row| {
             row.number >= 7
-                && (0..4).all(|index| cell(row, index).value.trim().is_empty())
-                && [4, 5]
+                && (0..5).all(|index| cell(row, index).value.trim().is_empty())
+                && [5, 6]
                     .iter()
                     .any(|index| normalize(&cell(row, *index).value).starts_with("бчс"))
-                && normalize(&cell(row, 8).value) == "бчс по функціоналу:"
-                && normalize(&cell(row, 11).value) == "де знаходиться"
-                && [10, 12, 13, 14, 15]
+                && normalize(&cell(row, 9).value) == "бчс по функціоналу:"
+                && normalize(&cell(row, 12).value) == "де знаходиться"
+                && [11, 13, 14, 15, 16]
                     .iter()
                     .all(|index| cell(row, *index).value.trim().is_empty())
-                && (!has_kind_metadata || cell(row, 19).value.trim().is_empty())
+                && (!has_kind_metadata || cell(row, KIND_COLUMN).value.trim().is_empty())
         })
         .map(|row| row.number);
     let body_end = footer_start.and_then(|footer| {
@@ -807,9 +828,9 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
             .rev()
             .find(|row| {
                 row.number < footer
-                    && ((0..16).any(|index| !cell(row, index).value.trim().is_empty())
-                        || (preserve_empty_rows && !cell(row, 19).value.trim().is_empty())
-                        || (battalion && !cell(row, 25).value.trim().is_empty()))
+                    && ((0..VISIBLE_COLUMNS).any(|index| !cell(row, index).value.trim().is_empty())
+                        || (preserve_empty_rows && !cell(row, KIND_COLUMN).value.trim().is_empty())
+                        || (battalion && !cell(row, 26).value.trim().is_empty()))
             })
             .map(|row| row.number)
     });
@@ -837,23 +858,23 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
                 .map_err(|e| format!("«{file_name}»: {e}"))?;
             continue;
         }
-        let raw_values = (0..16)
+        let raw_values = (0..VISIBLE_COLUMNS)
             .map(|index| cell(source, index).value.trim().to_string())
             .collect::<Vec<_>>();
         if raw_values.iter().all(String::is_empty)
-            && (!preserve_empty_rows || cell(source, 19).value.trim().is_empty())
-            && (!battalion || cell(source, 25).value.trim().is_empty())
+            && (!preserve_empty_rows || cell(source, KIND_COLUMN).value.trim().is_empty())
+            && (!battalion || cell(source, 26).value.trim().is_empty())
         {
             if body_end.is_some() {
                 continue;
             }
             break;
         }
-        // Column F in files created by our template generator is a safe COUNTA
+        // Column G in files created by our template generator is a safe COUNTA
         // helper.  It is never evaluated here: after parsing we calculate the
         // actual crew count from the non-empty P.I.B. cells ourselves.  Every
         // other formula in the input table remains forbidden.
-        if (0..16).any(|index| index != 5 && cell(source, index).has_formula) {
+        if (0..VISIBLE_COLUMNS).any(|index| index != 6 && cell(source, index).has_formula) {
             return Err(format!(
                 "«{file_name}»: у рядку {} основної таблиці знайдено формулу; такий файл не імпортується.",
                 source.number
@@ -863,7 +884,7 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         // kind metadata and in battalion files, A is merged within a block,
         // so adjacent child blocks with identical names still stay separate.
         let metadata_kind = if has_kind_metadata {
-            let kind = cell(source, 19);
+            let kind = cell(source, KIND_COLUMN);
             if kind.has_formula {
                 return Err(format!(
                     "«{file_name}»: тип підрозділу у рядку {} не може бути формулою.",
@@ -888,7 +909,7 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
                 .unit_for_row(source, rows.last())
                 .map_err(|e| format!("«{file_name}»: {e}"))?
         } else if has_unit_metadata {
-            let source_name = cell(source, 20);
+            let source_name = cell(source, SOURCE_UNIT_COLUMN);
             if source_name.has_formula || source_name.value.trim().is_empty() {
                 return Err(format!(
                     "«{file_name}»: у рядку {} відсутній коректний вихідний підрозділ.",
@@ -906,35 +927,59 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
                 && rows
                     .last()
                     .is_some_and(|row: &BcsRow| row.source_unit != source_unit))
-            || raw_values[1..10].iter().any(|value| !value.is_empty())
+            // An unmerged B can repeat the strip for each member of one crew.
+            || raw_values[2..BLOCK_COLUMNS]
+                .iter()
+                .any(|value| !value.is_empty())
             || (!raw_values[0].is_empty() && normalize(&raw_values[0]) != normalize(&carry[0]));
         if starts_group {
             group_number += 1;
-            // Empty B:J cells on the first row of a new block are intentional.
+            // Empty B:K cells on the first row of a new block are intentional.
             // Never inherit crew metadata (status, type, counts, etc.) from the
             // preceding block across this boundary.
             carry.fill(String::new());
         }
         let mut values = raw_values;
-        for index in 0..10 {
+        for index in 0..BLOCK_COLUMNS {
             if values[index].is_empty() {
                 values[index] = carry[index].clone();
             } else {
                 carry[index] = values[index].clone();
             }
         }
-        nonnegative_count(&values[5], "Кількість в/с, що працює в екіпажі")?;
-        nonnegative_count(&values[6], "Кількість в/с за штатом")?;
+        nonnegative_count(&values[6], "Кількість в/с, що працює в екіпажі")?;
+        nonnegative_count(&values[7], "Кількість в/с за штатом")?;
         let style = source.cells.iter().find_map(|value| value.style);
         let section = if battalion {
-            // Q contains the original child section in both editor formats.
-            cell(source, 16).value.trim().to_owned()
+            // R contains the original child section in both editor formats.
+            cell(source, 17).value.trim().to_owned()
         } else {
             values[0].clone()
         };
         let kind = metadata_kind.unwrap_or_else(|| legacy_kind(&section));
-        let crew_status = values[7].clone();
-        let full_name = format_full_name(&values[12]);
+        let crew_strip = if kind == "crew" && !values[1].is_empty() {
+            canonical_crew_strip(&values[1])
+                .ok_or_else(|| {
+                    format!(
+                        "«{file_name}»: невідома смуга екіпажу в рядку {}.",
+                        source.number
+                    )
+                })?
+                .to_owned()
+        } else {
+            String::new()
+        };
+        if !starts_group
+            && kind == "crew"
+            && rows.last().is_some_and(|row| row.crew_strip != crew_strip)
+        {
+            return Err(format!(
+                "«{file_name}»: різні смуги в одному екіпажі в рядку {}.",
+                source.number
+            ));
+        }
+        let crew_status = values[8].clone();
+        let full_name = format_full_name(&values[13]);
         rows.push(BcsRow {
             source_row: source.number,
             source_unit,
@@ -944,21 +989,22 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
             color_key: color_key(style, &section, &crew_status),
             group_key: format!("{}:{group_number}", &id[..16]),
             section,
-            position_name: values[1].to_uppercase(),
-            battle_order: values[2].to_uppercase(),
-            sector: values[3].to_uppercase(),
-            crew_name: values[4].to_uppercase(),
-            crew_actual: values[5].clone(),
-            crew_official: values[6].clone(),
+            crew_strip,
+            position_name: values[2].to_uppercase(),
+            battle_order: values[3].to_uppercase(),
+            sector: values[4].to_uppercase(),
+            crew_name: values[5].to_uppercase(),
+            crew_actual: values[6].clone(),
+            crew_official: values[7].clone(),
             crew_status,
-            uav_name: values[8].clone(),
-            uav_type: values[9].clone(),
-            personnel_position: values[10].clone(),
-            rank: values[11].clone(),
+            uav_name: values[9].clone(),
+            uav_type: values[10].clone(),
+            personnel_position: values[11].clone(),
+            rank: values[12].clone(),
             full_name,
-            duties: values[13].clone(),
-            location: values[14].clone(),
-            notes: values[15].clone(),
+            duties: values[14].clone(),
+            location: values[15].clone(),
+            notes: values[16].clone(),
         });
         last_body_row_number = source.number;
     }
@@ -970,9 +1016,9 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
         .iter()
         .find(|row| {
             // A crew name or a personnel field can legitimately contain
-            // "По штату". Only the footer's E:F / legacy F:G table owns it.
+            // "По штату". Only the footer's F:G / legacy G:H table owns it.
             row.number > footer_start.unwrap_or(last_body_row_number)
-                && [4, 5]
+                && [5, 6]
                     .iter()
                     .any(|index| normalize(&cell(row, *index).value) == "по штату")
         })
@@ -1323,6 +1369,7 @@ struct ComparisonPerson {
     position: String,
     location: String,
     crew_name: String,
+    crew_strip: String,
     position_name: String,
     battle_order: String,
     sector: String,
@@ -1340,6 +1387,7 @@ struct ComparisonStructure {
     unit_name: String,
     kind: String,
     name: String,
+    crew_strip: String,
     position_name: String,
     battle_order: String,
     sector: String,
@@ -1462,6 +1510,7 @@ fn snapshot(units: &[ParsedBcs], locations: &[String]) -> Result<ComparisonSnaps
                         unit_name: current_unit_name.clone(),
                         kind,
                         name,
+                        crew_strip: row.crew_strip.clone(),
                         position_name: row.position_name.clone(),
                         battle_order: row.battle_order.clone(),
                         sector: row.sector.clone(),
@@ -1494,6 +1543,7 @@ fn snapshot(units: &[ParsedBcs], locations: &[String]) -> Result<ComparisonSnaps
                     position: row.personnel_position.clone(),
                     location: row.location.clone(),
                     crew_name: row.crew_name.clone(),
+                    crew_strip: row.crew_strip.clone(),
                     position_name: row.position_name.clone(),
                     battle_order: row.battle_order.clone(),
                     sector: row.sector.clone(),
@@ -1750,6 +1800,7 @@ fn person_change_details(previous: &ComparisonPerson, current: &ComparisonPerson
         ("Посада", &previous.position, &current.position),
         ("Де знаходиться", &previous.location, &current.location),
         ("Екіпаж", &previous.crew_name, &current.crew_name),
+        ("Смуга", &previous.crew_strip, &current.crew_strip),
         (
             "Назва позиції",
             &previous.position_name,
@@ -1905,6 +1956,7 @@ fn structure_change_details(
     current: &ComparisonStructure,
 ) -> Vec<String> {
     [
+        ("Смуга", &previous.crew_strip, &current.crew_strip),
         (
             "Назва позиції",
             &previous.position_name,
@@ -2208,6 +2260,9 @@ fn validate_comparison_snapshot(value: &BcsComparisonSnapshot) -> Result<(), Str
                 || row.is_external != kind_is_external(kind)
                 || row.is_temporary != matches!(kind, "temporary" | "temporaryActing")
                 || (!row.source_unit.is_empty() && !unit.is_summary)
+                || (!row.crew_strip.is_empty()
+                    && (kind != "crew"
+                        || canonical_crew_strip(&row.crew_strip) != Some(row.crew_strip.as_str())))
                 || nonnegative_count(&row.crew_actual, "Кількість в/с").is_err()
                 || nonnegative_count(&row.crew_official, "Кількість в/с").is_err()
             {
@@ -2500,7 +2555,7 @@ fn row_height(row: &BcsRow, widths: &[f64]) -> usize {
     let max_lines = values
         .iter()
         .enumerate()
-        .skip(10)
+        .skip(BLOCK_COLUMNS)
         .map(|(index, value)| {
             value
                 .split('\n')
@@ -2529,9 +2584,9 @@ fn write_unit_rows(
             "<row r=\"{}\" ht=\"20\" customHeight=\"1\">{}{}</row>",
             *cursor,
             text_cell(0, *cursor, &unit.unit_name, 6),
-            text_cell(19, *cursor, "unitHeader", 0)
+            text_cell(KIND_COLUMN, *cursor, "unitHeader", 0)
         ));
-        merges.push(format!("A{}:P{}", *cursor, *cursor));
+        merges.push(format!("A{}:Q{}", *cursor, *cursor));
         *cursor += 1;
     }
 
@@ -2542,7 +2597,7 @@ fn write_unit_rows(
             end += 1;
         }
         if end - start > 1 {
-            for index in 0..10 {
+            for index in 0..BLOCK_COLUMNS {
                 merges.push(format!(
                     "{}{}:{}{}",
                     column(index),
@@ -2561,17 +2616,21 @@ fn write_unit_rows(
             let values = row.values();
             let style = style_for(row);
             for (index, value) in values.iter().enumerate() {
-                let value = if offset > 0 && index < 10 { "" } else { value };
-                if (index == 5 || index == 6) && !value.trim().is_empty() {
+                let value = if offset > 0 && index < BLOCK_COLUMNS {
+                    ""
+                } else {
+                    value
+                };
+                if (index == 6 || index == 7) && !value.trim().is_empty() {
                     let count = parse_integer(value, "Кількість в/с")?;
                     sheet.push_str(&number_cell(index, current, count, style));
                 } else {
                     sheet.push_str(&text_cell(index, current, value, style));
                 }
             }
-            sheet.push_str(&text_cell(19, current, effective_kind(row), 0));
+            sheet.push_str(&text_cell(KIND_COLUMN, current, effective_kind(row), 0));
             if continuous {
-                sheet.push_str(&text_cell(20, current, &unit.unit_name, 0));
+                sheet.push_str(&text_cell(SOURCE_UNIT_COLUMN, current, &unit.unit_name, 0));
             }
             sheet.push_str("</row>");
         }
@@ -3205,7 +3264,7 @@ fn export_workbook_with_titles(
         .map(str::trim)
         .filter(|name| !name.is_empty());
     let shared_heading = battalion_name.filter(|_| continuous);
-    let mut merges = vec!["A1:O2".to_string()];
+    let mut merges = vec!["A1:P2".to_string()];
     // Only a shared battalion heading belongs to the frozen area. In the
     // divided layout row 6 names the first company and must scroll with it.
     let frozen_rows = if shared_heading.is_some() { 6 } else { 5 };
@@ -3218,10 +3277,10 @@ fn export_workbook_with_titles(
             index + 1
         ));
     }
-    sheet.push_str("<col min=\"17\" max=\"18\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
-    sheet.push_str("<col min=\"20\" max=\"20\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
+    sheet.push_str("<col min=\"18\" max=\"19\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
+    sheet.push_str("<col min=\"21\" max=\"21\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
     if continuous {
-        sheet.push_str("<col min=\"21\" max=\"21\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
+        sheet.push_str("<col min=\"22\" max=\"22\" width=\"0\" hidden=\"1\" customWidth=\"1\"/>");
     }
     sheet.push_str("</cols><sheetData><row r=\"1\" ht=\"18\" customHeight=\"1\">");
     sheet.push_str(&text_cell(
@@ -3240,17 +3299,17 @@ fn export_workbook_with_titles(
         2,
     ));
     if let Some(heading) = battalion_heading {
-        sheet.push_str(&text_cell(16, 1, "__BCS_BATTALION_HEADING_V1", 0));
-        sheet.push_str(&text_cell(17, 1, heading, 0));
+        sheet.push_str(&text_cell(17, 1, "__BCS_BATTALION_HEADING_V1", 0));
+        sheet.push_str(&text_cell(18, 1, heading, 0));
     }
     sheet.push_str("</row><row r=\"2\" ht=\"44.25\" customHeight=\"1\"/><row r=\"4\" ht=\"30\" customHeight=\"1\">");
     for (index, header) in schema.headers.iter().enumerate() {
         sheet.push_str(&text_cell(index, 4, header, 3));
         merges.push(format!("{}4:{}5", column(index), column(index)));
     }
-    sheet.push_str(&text_cell(19, 4, "__BCS_KIND_V1", 0));
+    sheet.push_str(&text_cell(KIND_COLUMN, 4, "__BCS_KIND_V1", 0));
     if continuous {
-        sheet.push_str(&text_cell(20, 4, "__BCS_SOURCE_UNIT_V1", 0));
+        sheet.push_str(&text_cell(SOURCE_UNIT_COLUMN, 4, "__BCS_SOURCE_UNIT_V1", 0));
     }
     sheet.push_str("</row><row r=\"5\" ht=\"30\" customHeight=\"1\">");
     for index in 0..schema.headers.len() {
@@ -3263,12 +3322,12 @@ fn export_workbook_with_titles(
         sheet.push_str(&format!(
             "<row r=\"6\" ht=\"20\" customHeight=\"1\">{}{}{}</row>",
             text_cell(0, 6, name, 6),
-            text_cell(19, 6, "summaryHeader", 0),
+            text_cell(KIND_COLUMN, 6, "summaryHeader", 0),
             // Keep source identity outside the visible battalion heading. History and
             // per-unit staffing continue to use the original companies, not a fake extra unit.
-            text_cell(20, 6, &units[0].unit_name, 0)
+            text_cell(SOURCE_UNIT_COLUMN, 6, &units[0].unit_name, 0)
         ));
-        merges.push("A6:P6".into());
+        merges.push("A6:Q6".into());
         cursor = 7;
     }
     for unit in units {
@@ -3296,7 +3355,7 @@ fn export_workbook_with_titles(
         total,
     )?;
     sheet.push_str(&format!(
-        "</sheetData><autoFilter ref=\"A4:P{data_end}\"/><mergeCells count=\"{}\">{}</mergeCells><pageMargins left=\"0.25\" right=\"0.25\" top=\"0.3\" bottom=\"0.3\" header=\"0\" footer=\"0\"/><pageSetup paperSize=\"8\" orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/></worksheet>",
+        "</sheetData><autoFilter ref=\"A4:Q{data_end}\"/><mergeCells count=\"{}\">{}</mergeCells><pageMargins left=\"0.25\" right=\"0.25\" top=\"0.3\" bottom=\"0.3\" header=\"0\" footer=\"0\"/><pageSetup paperSize=\"8\" orientation=\"landscape\" fitToWidth=\"1\" fitToHeight=\"0\"/></worksheet>",
         merges.len(),
         merges
             .iter()
@@ -3478,9 +3537,9 @@ fn write_summary_with_title(
 
     sheet.push_str(&format!(
         "<row r=\"{summary}\">{}{}{}</row>",
-        text_cell(5, summary, title, 5),
-        text_cell(8, summary, "БЧС по функціоналу:", 5),
-        text_cell(11, summary, "Де знаходиться", 5)
+        text_cell(6, summary, title, 5),
+        text_cell(9, summary, "БЧС по функціоналу:", 5),
+        text_cell(12, summary, "Де знаходиться", 5)
     ));
     let row_count = (locations.len() + 2)
         .max(functional.len())
@@ -3491,17 +3550,17 @@ fn write_summary_with_title(
             "<row r=\"{row_number}\" ht=\"24\" customHeight=\"1\">"
         ));
         if let (Some(label), Some(value)) = (labels.get(index), values.get(index)) {
-            sheet.push_str(&text_cell(5, row_number, label, 3));
-            sheet.push_str(&number_cell(6, row_number, *value, 3));
+            sheet.push_str(&text_cell(6, row_number, label, 3));
+            sheet.push_str(&number_cell(7, row_number, *value, 3));
         }
         if let Some((label, value)) = functional.get(index) {
-            sheet.push_str(&text_cell(8, row_number, label, 3));
-            sheet.push_str(&number_cell(9, row_number, *value, 3));
+            sheet.push_str(&text_cell(9, row_number, label, 3));
+            sheet.push_str(&number_cell(10, row_number, *value, 3));
         }
         if let Some(location) = locations.get(index) {
-            sheet.push_str(&text_cell(11, row_number, location, 3));
+            sheet.push_str(&text_cell(12, row_number, location, 3));
             sheet.push_str(&number_cell(
-                12,
+                13,
                 row_number,
                 count_all_location(location),
                 3,
@@ -3511,11 +3570,11 @@ fn write_summary_with_title(
                 .iter()
                 .filter(|row| !locations.contains(&row.location))
                 .count() as i64;
-            sheet.push_str(&text_cell(11, row_number, "Не вказано / інше", 3));
-            sheet.push_str(&number_cell(12, row_number, unknown, 3));
+            sheet.push_str(&text_cell(12, row_number, "Не вказано / інше", 3));
+            sheet.push_str(&number_cell(13, row_number, unknown, 3));
         } else if index == locations.len() + 1 {
-            sheet.push_str(&text_cell(11, row_number, "Загалом", 3));
-            sheet.push_str(&number_cell(12, row_number, personnel.len() as i64, 3));
+            sheet.push_str(&text_cell(12, row_number, "Загалом", 3));
+            sheet.push_str(&number_cell(13, row_number, personnel.len() as i64, 3));
         }
         sheet.push_str("</row>");
     }
@@ -4133,7 +4192,7 @@ mod tests {
         assert_eq!(xml.matches("ЗВЕДЕНИЙ БЧС:").count(), 1);
         assert!(xml.contains(">22</v>"));
         assert!(!xml.contains("<f>"));
-        assert!(xml.contains("<autoFilter ref=\"A4:P"));
+        assert!(xml.contains("<autoFilter ref=\"A4:Q"));
         assert!(!xml.contains("<hyperlinks>"));
         assert!(!xml.contains("<legacyDrawing "));
         assert!(!xml.contains("<control "));

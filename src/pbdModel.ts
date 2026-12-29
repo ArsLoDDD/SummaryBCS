@@ -7,11 +7,13 @@ import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
 import { validCrewDate } from "./crewRegister";
 import template from "./pbdTemplate.json";
 import { isPbdStripCaption, normalizePbdOperations } from "./pbdStripCaptions";
-import { buildPbdStructured, pbdStructuredIssues, restorePbdStructured, type PbdStructured } from "./pbdStructured";
-import { buildPbdSectionFacts, pbdSectionFactsIssues, restorePbdSectionFacts, type PbdSectionFacts } from "./pbdSectionFacts";
+import { buildPbdStructured, pbdStructuredChecks, restorePbdStructured, type PbdStructured } from "./pbdStructured";
+import { buildPbdSectionFacts, pbdSectionFactsChecks, restorePbdSectionFacts, type PbdSectionFacts } from "./pbdSectionFacts";
 import type { PaymentCategory } from "./paymentsModel";
 export { createPbdSectionFacts, PBD_FACT_BLOCKS, type PbdFactBlock, type PbdFactState, type PbdSectionFacts } from "./pbdSectionFacts";
 
+export interface PbdIssueTarget { field: string; row?: number; eventId?: string }
+export interface PbdValidationIssue extends PbdIssueTarget { message: string }
 export interface PbdField { key: string; label: string; multiline?: boolean; numeric?: boolean; required?: boolean }
 export interface PbdSection { id: string; title: string; fields: PbdField[] }
 export interface PbdParticipant { id: string; fullName: string; rank: string; position: string; callsign: string; unitName: string; category?: PaymentCategory }
@@ -95,7 +97,8 @@ export const PBD_SECTIONS: PbdSection[] = [
 
 const fields = [...PBD_PARAMETER_FIELDS, ...PBD_SECTIONS.flatMap((section) => section.fields)];
 const fieldByKey = new Map(fields.map((item) => [item.key, item]));
-const carriedKeys = PBD_PARAMETER_FIELDS.map((item) => item.key).filter((key) => key !== "report_number" && !key.startsWith("signer_"));
+const battalionKeys = ["recipient", "military_unit_short_name", "battalion_short_name"];
+const carriedKeys = PBD_PARAMETER_FIELDS.map((item) => item.key).filter((key) => key !== "report_number" && !key.startsWith("signer_") && !battalionKeys.includes(key));
 const specialKeys = new Set(["report_date", "period_start_date", "period_end_date", "period_events", "shelling_rows"]);
 const blockKeys = ["force_composition", "positions", "flight_operations", "command_duties", "guard_duties"] as const;
 export const PBD_TEXT_LIMIT = 32_767;
@@ -129,12 +132,32 @@ export const initialPbdDate = journalDate;
 export function pbdPeriod(date: string) {
   return { startDate: shiftPbdDate(date, -1), startTime: "18:01", endDate: date, endTime: "18:00" };
 }
-function emptyDay(date: string, unitName: string, previous?: PbdDay, settings?: DocumentRequisites): PbdDay {
+export function pbdBattalionDefaults(settings?: DocumentRequisites): Record<string, string> {
+  const name = settings?.battalionShortName?.trim();
+  // The optional task title follows military_unit_short_name until the user supplies a separate one.
+  return name ? { military_unit_short_name: name } : {};
+}
+function battalionSource(state: PbdWorkspaceState, unitName: string, defaults: Record<string, string>): PbdDay | undefined {
+  const current = state.days[state.selectedDate];
+  const hasBattalion = (day: PbdDay) => battalionKeys.some((key) => day.values[key] !== undefined && day.values[key] !== defaults[key]);
+  if (hasBattalion(current) && (!current.importedWord || current.values.unit_short_name === unitName)) return current;
+  // A blank date or an incomplete Word import need not break continuity. Keep the fields together.
+  let latest: PbdDay | undefined;
+  for (const day of Object.values(state.days)) {
+    if (!day.importedWord && day.values.unit_short_name === unitName && hasBattalion(day)
+      && (!latest || day.date > latest.date)) latest = day;
+  }
+  return latest;
+}
+function emptyDay(date: string, unitName: string, state?: PbdWorkspaceState, settings?: DocumentRequisites): PbdDay {
   if (!validCrewDate(date)) throw new Error("Вкажіть коректну дату ПБД.");
-  const values: Record<string, string> = {};
+  const previous = state?.days[state.selectedDate];
+  const values = pbdBattalionDefaults(settings);
   for (const key of carriedKeys) if (previous?.values[key]) values[key] = previous.values[key];
   Object.assign(values, pbdSignerDefaults(settings));
   values.unit_short_name = unitName.trim() || values.unit_short_name || "";
+  const battalion = state && battalionSource(state, values.unit_short_name, values);
+  for (const key of battalionKeys) if (battalion?.values[key] !== undefined) values[key] = battalion.values[key];
   return { date, values, events: [], shellings: [], ...(previous?.kspPositionId === undefined ? {} : { kspPositionId: previous.kspPositionId }) };
 }
 export function createPbdWorkspace(date = initialPbdDate(), unitName = "", settings?: DocumentRequisites): PbdWorkspaceState {
@@ -144,7 +167,7 @@ export function openPbdDate(state: PbdWorkspaceState, date: string, unitName: st
   if (!validCrewDate(date)) throw new Error("Вкажіть коректну дату ПБД.");
   if (state.days[date]) return { ...state, selectedDate: date };
   if (Object.keys(state.days).length >= maxDays) throw new Error("Досягнуто ліміт збережених дат ПБД.");
-  const day = emptyDay(date, unitName, state.days[state.selectedDate], settings);
+  const day = emptyDay(date, unitName, state, settings);
   if (state.zeroNewCounts) day.pendingCountDefaults = true;
   return { ...state, selectedDate: date, days: { ...state.days, [date]: day } };
 }
@@ -286,6 +309,11 @@ function lines(value: string, operations = false): PbdBlockLine[] {
   });
 }
 export function buildPbdDocument(storedDay: PbdDay): PbdDocument {
+  return buildPbdPreview(storedDay).document;
+}
+
+// Keep sorted event addresses outside the DOCX payload and saved drafts.
+export function buildPbdPreview(storedDay: PbdDay) {
   const day = withPbdCountDefaults(storedDay);
   const values: Record<string, string> = {};
   for (const key of PBD_TEMPLATE_KEYS) {
@@ -302,7 +330,7 @@ export function buildPbdDocument(storedDay: PbdDay): PbdDocument {
   const events = includedEvents(day);
   const structured = buildPbdStructured(day.structured, day.date, day.values);
   const combinedEvents = [
-    ...events.map((event) => ({ date: event.date, time: event.time, text: pbdEventPreview(event) })),
+    ...events.map((event) => ({ id: event.id, date: event.date, time: event.time, text: pbdEventPreview(event) })),
     ...structured.events,
   ].map((event, index) => ({ ...event, index })).sort((left, right) => (left.date + "T" + (left.time || "23:59")).localeCompare(right.date + "T" + (right.time || "23:59")) || left.index - right.index);
   values.period_events = combinedEvents.map((event) => event.text).join("\n\n") || "Події ще не внесено.";
@@ -318,35 +346,45 @@ export function buildPbdDocument(storedDay: PbdDay): PbdDocument {
   Object.assign(values, facts.values);
   Object.assign(blocks, facts.blocks);
   if (!day.values.flight_count?.trim() && structured.flightCount !== undefined) values.flight_count = structured.flightCount;
-  blocks.period_events = combinedEvents.length ? combinedEvents.flatMap((event) => [...lines("-" + event.text), { text: "", kind: "paragraph" as const }]) : lines(values.period_events);
+  const eventRows = new Map<string, number>();
+  blocks.period_events = combinedEvents.length ? [] : lines(values.period_events);
+  for (const event of combinedEvents) {
+    eventRows.set(event.id, blocks.period_events.length);
+    blocks.period_events.push(...lines("-" + event.text), { text: "", kind: "paragraph" });
+  }
   const shellingRows = day.shellings.filter((row) => [row.time, row.shellingType, row.target, row.direction, row.response].some((value) => value.trim()))
     .map(({ time, shellingType, target, direction, response }) => ({ time, shellingType, target, direction, response }));
-  return { values, blocks, shellingRows };
+  return { document: { values, blocks, shellingRows } satisfies PbdDocument, eventRows };
 }
 export function pbdExportIssues(day: PbdDay): string[] {
-  const issues: string[] = [];
-  if (!validCrewDate(day.date)) return ["Вкажіть коректну дату ПБД."];
+  return pbdValidationIssues(day).map((issue) => issue.message);
+}
+export function pbdValidationIssues(day: PbdDay): PbdValidationIssue[] {
+  const issues: PbdValidationIssue[] = [];
+  const add = (field: string, message: string) => issues.push({ field, message });
+  if (!validCrewDate(day.date)) return [{ field: "report_date", message: "Вкажіть коректну дату ПБД." }];
   for (const item of PBD_PARAMETER_FIELDS.filter((item) => item.required)) {
-    if (!day.values[item.key]?.trim()) issues.push("Заповніть: " + item.label + ".");
+    if (!day.values[item.key]?.trim()) add(item.key, "Заповніть: " + item.label + ".");
   }
   for (const [key, value] of Object.entries(day.values)) {
-    if (value.length > PBD_TEXT_LIMIT || hasUnsafeCharacters(value)) issues.push("Завеликий або некоректний текст: " + (fieldByKey.get(key)?.label ?? key) + ".");
-    if (fieldByKey.get(key)?.numeric && value.trim() && !/^\d+$/u.test(value.trim())) issues.push("Вкажіть ціле невід’ємне число: " + fieldByKey.get(key)?.label + ".");
+    if (value.length > PBD_TEXT_LIMIT || hasUnsafeCharacters(value)) add(key, "Завеликий або некоректний текст: " + (fieldByKey.get(key)?.label ?? key) + ".");
+    if (fieldByKey.get(key)?.numeric && value.trim() && !/^\d+$/u.test(value.trim())) add(key, "Вкажіть ціле невід’ємне число: " + fieldByKey.get(key)?.label + ".");
   }
   const period = pbdPeriod(day.date);
   day.events.forEach((event, index) => {
     if (!event.included) return;
+    const eventIssue = (message: string) => issues.push({ field: "period_events", eventId: event.id, message });
     const prefix = "Подія " + String(index + 1) + ": ";
-    if (!event.text.trim()) issues.push(prefix + "додайте опис або вимкніть включення в донесення.");
-    if (!validCrewDate(event.date)) issues.push(prefix + "вкажіть коректну дату.");
-    if (event.time && !isTime(event.time)) issues.push(prefix + "вкажіть час у форматі ГГ:ХХ.");
+    if (!event.text.trim()) eventIssue(prefix + "додайте опис або вимкніть включення в донесення.");
+    if (!validCrewDate(event.date)) eventIssue(prefix + "вкажіть коректну дату.");
+    if (event.time && !isTime(event.time)) eventIssue(prefix + "вкажіть час у форматі ГГ:ХХ.");
     if (validCrewDate(event.date) && (event.date < period.startDate || event.date > period.endDate
       || event.time && isTime(event.time) && (event.date + "T" + event.time < period.startDate + "T" + period.startTime || event.date + "T" + event.time > period.endDate + "T" + period.endTime))) {
-      issues.push(prefix + "дата й час не входять у звітний період 18:01–18:00.");
+      eventIssue(prefix + "дата й час не входять у звітний період 18:01–18:00.");
     }
-    if (event.text.length > PBD_TEXT_LIMIT || hasUnsafeCharacters(event.text)) issues.push(prefix + "завеликий або некоректний опис.");
+    if (event.text.length > PBD_TEXT_LIMIT || hasUnsafeCharacters(event.text)) eventIssue(prefix + "завеликий або некоректний опис.");
   });
-  return [...issues, ...pbdStructuredIssues(day.structured, day.date), ...pbdSectionFactsIssues(day.facts)];
+  return [...issues, ...pbdStructuredChecks(day.structured, day.date), ...pbdSectionFactsChecks(day.facts)];
 }
 export function pbdFileName(day: PbdDay): string {
   const unit = (day.values.unit_short_name?.trim() || "підрозділ").replace(/[<>:"/\\|?*]|\p{Cc}/gu, "_").replace(/[ .]+$/u, "").slice(0, 100);
@@ -354,14 +392,16 @@ export function pbdFileName(day: PbdDay): string {
 }
 /** Plain text of the same template for copy/browser fallback, not a fake Word preview. */
 const imprintIndex = template.paragraphs.findIndex((p) => p.trim() === "Надруковано один примірник.");
-export function pbdDocumentPages(day: PbdDay): [string, string] {
-  const document = buildPbdDocument(day);
+export function pbdTemplateParagraphs(document: PbdDocument) {
   const values: Record<string, string> = { ...document.values, shelling_rows: document.shellingRows.map((row, index) => [String(index + 1), row.time, row.shellingType, row.target, row.direction, row.response].join("\t")).join("\n") };
   // Split the fixed template, never the user's text, which may quote the imprint.
-  const lines = template.paragraphs.map((paragraph) => {
+  return template.paragraphs.map((paragraph) => {
     if (paragraph === "АРМ № {{arm_number}}" && /^_+$/u.test(values.arm_number)) return "АРМ №" + values.arm_number;
     return paragraph.replace(/\{\{([a-z_]+)\}\}/gu, (_, key: string) => values[key] ?? "");
   });
+}
+export function pbdDocumentPages(day: PbdDay): [string, string] {
+  const lines = pbdTemplateParagraphs(buildPbdDocument(day));
   return [lines.slice(0, imprintIndex).join("\n"), lines.slice(imprintIndex).join("\n")];
 }
 export function pbdDocumentText(day: PbdDay): string {

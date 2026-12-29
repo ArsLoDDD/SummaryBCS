@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Download, FilePlus2, FileText, LoaderCircle, Pencil, RefreshCw, RotateCcw, Users, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Download, FilePlus2, FileText, LoaderCircle, Pencil, RefreshCw, RotateCcw, Search, Users, X } from "lucide-react";
 import { displayCrewDate } from "./crewRegister";
 import CustomSelect from "./CustomSelect";
 import { PbdCrewOverviewDialog } from "./PbdCrewOverviewDialog";
@@ -12,7 +12,8 @@ import { notifyTransient } from "./notifications";
 import { PbdSummaryEditor } from "./PbdSummaryEditor";
 import { PbdSummaryPreview } from "./PbdSummaryPreview";
 import { PbdSummaryWarning, type InspectSummary } from "./PbdSummaryWarning";
-import { previewRequest, type PreviewRequest } from "./pbdSummaryNavigation";
+import { sourceWarningLinks } from "./pbdSummaryParse";
+import { previewRequest, summaryFieldRequest, type PreviewRequest } from "./pbdSummaryNavigation";
 import {
   changeSources, editAddition, editSection, generateParts, importPbdBatch, newPbdSummary, renameSource, roleTitle,
   BATTALION_FIELDS, type BattalionKey, SUMMARY_FIELDS, summaryDocument, summaryFileName, summaryNumber, type PartResult, type PbdSummaryState, type SummaryHeader,
@@ -32,9 +33,12 @@ type Props = { state: PbdSummaryState; update: (state: PbdSummaryState) => void 
 
 const exportFields = ["recipient", "number", "shortName", "battalion", "regiment", "locality",
   "commanderRank", "commanderName", "chiefRank", "chiefName", "author", "fileNumber", "workstation"] as const;
-export function missingSummaryFields(header: SummaryHeader) {
+function missingSummaryKeys(header: SummaryHeader) {
   return exportFields.filter((key) => key === "number" || key === "fileNumber" || key === "workstation"
-    ? !summaryNumber(header[key]) : !header[key].trim()).map((key) => SUMMARY_FIELDS[key]);
+    ? !summaryNumber(header[key]) : !header[key].trim());
+}
+export function missingSummaryFields(header: SummaryHeader) {
+  return missingSummaryKeys(header).map((key) => SUMMARY_FIELDS[key]);
 }
 
 function HeaderFields({ state, update, sign }: Props & { sign: boolean }) {
@@ -173,7 +177,7 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
   const personnel = useMemo(() => dialog === "crews" ? summaryPersonnelOverview(parts, sources, date, header, state.introductions) : [],
     [dialog, parts, sources, date, header, state.introductions]);
   const labels: Record<Tab, string> = { files: `Підрозділи (${sources.length})`, details: "Реквізити", content: "Розділи", sign: "Підписи" };
-  const missing = missingSummaryFields(header);
+  const missing = missingSummaryKeys(header);
   const issues = parts.filter((p) => showWarning(state, p));
   const hasContent = !!date || !!state.heldDate || !!header.number || !!Object.keys(state.overrides).length || Object.values(state.additions).some(Boolean);
   useEffect(() => registerWorkspaceFlush(async () => { await pending.current; await flush(); }), [flush]);
@@ -214,9 +218,7 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
     });
   }
   function jump(id: string) { setShowPreview(false); setTab("content"); setIndex(parts.findIndex((p) => p.id === id)); }
-  const inspect: InspectSummary = (section, issue) => {
-    const part = parts.find((p) => p.id === section);
-    const target = part && previewRequest(report, part, issue);
+  function showIssue(target?: PreviewRequest) {
     setDialog(null);
     if (!target) {
       notifyTransient("warning", "Цей розділ не включено в поточний документ.");
@@ -224,7 +226,24 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
     }
     setShowPreview(true);
     setFocus(target);
+  }
+  const inspect: InspectSummary = (section, issue) => {
+    const part = parts.find((p) => p.id === section);
+    showIssue(part && previewRequest(report, part, issue));
   };
+  function fileWarning(warning: string, unit?: string) {
+    return <div className="ps-warning" key={warning}>{sourceWarningLinks(warning).map(({ message, field, section }) => {
+      const label = unit ? unit + " · " + message : message;
+      const id = field === "unit_short_name" ? "2" : section;
+      const part = parts.find((p) => p.id === id);
+      const visible = part && (part.id !== "3.5" || part.text.trim());
+      if (!visible && field !== "report_date") return <span key={message}>{label}</span>;
+      return <button type="button" className="pbd-show-issue" key={message} title="Показати у перегляді"
+        onClick={() => part ? inspect(part.id) : showIssue(summaryFieldRequest(report, "number"))}>
+        <Search size={14} aria-hidden /><span>{label}</span>
+      </button>;
+    })}</div>;
+  }
   function requestExport() {
     if (state.review.length) {
       jump(state.review[0]);
@@ -235,7 +254,7 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
   function confirm() {
     if (dialog === "crews") return;
     try {
-      if (dialog === "reset") { setFocus(undefined); update(newPbdSummary(header)); setShowPreview(false); setIndex(0); setTab("files"); }
+      if (dialog === "reset") { setFocus(undefined); update(newPbdSummary(state)); setShowPreview(false); setIndex(0); setTab("files"); }
       else if (dialog === "check") exportDoc();
       else if (dialog === "revert") update(editSection(state, parts[index].id, undefined));
       else if (dialog?.action === "rename") update(renameSource(state, dialog.index, name));
@@ -287,7 +306,7 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
                     <button className="crew-button icon" aria-label={`Замінити ПБД · ${s.unit}`} title="Замінити файл" onClick={() => add(undefined, i)}><RefreshCw size={14}/></button>
                     <button className="crew-button icon danger" aria-label={`Прибрати ${s.unit}`} title="Прибрати зі зведення" onClick={() => setDialog({ action: "remove", index: i })}><X size={15}/></button>
                   </div>
-                  {s.warnings.map((w) => <p key={w} className="ps-warning">{w}</p>)}
+                  {s.warnings.map((w) => fileWarning(w))}
                 </li>)}
               </ol>
               {!!date && <>
@@ -295,7 +314,7 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
                   <button className="crew-button" onClick={() => setTab("details")}>Реквізити</button>
                   <button className="crew-button primary" onClick={() => jump("8")}><Pencil size={15}/>Доповнити пункт 8</button>
                 </div>
-                {issues.filter((p) => !["1", "6.1", "6.2"].includes(p.id)).map((p) =>
+                {issues.map((p) =>
                   <PbdSummaryWarning key={p.id} part={p} edit={jump} inspect={inspect}/>)}
                 <h3>Числові поля</h3>
                 {parts.filter((p) => ["1", "6.1", "6.2"].includes(p.id)).map((p) => <button key={p.id} className="ps-result" onClick={() => jump(p.id)}>
@@ -316,12 +335,17 @@ export default function PbdSummary({ active, currentPbd }: { active: boolean; cu
       submitLabel={dialog === "reset" ? "Почати нове" : dialog === "check" ? "Зберегти як є" : dialog === "revert" ? "Повернути" : dialog.action === "rename" ? "Зберегти" : "Прибрати"}
       onSubmit={(event) => { event.preventDefault(); confirm(); }} onClose={() => setDialog(null)}
       destructive={dialog === "reset" || dialog === "revert" || typeof dialog === "object" && dialog.action === "remove"}>
-      {dialog === "reset" ? <p>З поточної чернетки буде прибрано файли, номер та тексти розділів. Реквізити й підписи збережуться. Експортовані документи залишаться на диску.</p>
+      {dialog === "reset" ? <p>Реквізити, підписи й поля «Дані батальйону» з пунктів 2, 2.2 і 3.3 збережуться. Перевірте укомплектованість і чергування за нову добу. Файли підрозділів, номер донесення, ручні правки та доповнення за попередню добу буде прибрано з чернетки. Експортовані документи залишаться на диску.</p>
         : dialog === "revert" ? <p>Замість ручної редакції знову буде текст із джерел. Окреме доповнення залишиться.</p>
         : dialog === "check" ? <div>
-          {!!missing.length && <p>Не заповнено — {missing.join(", ")}.</p>}
+          {!!missing.length && <div className="ps-warning">
+            {missing.map((key) => <button key={key} className="pbd-show-issue" type="button" title="Показати у перегляді"
+              onClick={() => showIssue(summaryFieldRequest(report, key))}>
+              <Search size={14} aria-hidden /><span>Не заповнено — {SUMMARY_FIELDS[key]}</span>
+            </button>)}
+          </div>}
           {issues.map((p) => <PbdSummaryWarning key={p.id} part={p} inspect={inspect} edit={(id) => { setDialog(null); jump(id); }} />)}
-          {sources.flatMap((s) => s.warnings.map((w) => <p key={s.fingerprint + w}>{s.unit} · {w}</p>))}
+          {sources.map((s) => <div key={s.fingerprint}>{s.warnings.map((w) => fileWarning(w, s.unit))}</div>)}
         </div> : dialog.action === "rename" ? <label className="ps-rename">Назва у зведенні<input maxLength={500} value={name} onChange={(e) => setName(e.target.value)} required/></label>
         : <p>Донесення «{sources[dialog.index].unit}» буде прибрано зі зведення. Сам файл залишиться на диску.</p>}
     </EditorDialog>}

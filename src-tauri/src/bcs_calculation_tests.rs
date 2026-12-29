@@ -72,6 +72,121 @@ fn total(xml: &str, label: &str) -> i64 {
 }
 
 #[test]
+fn crew_strip_survives_merged_rows_layouts_and_history_independently_of_bro() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("unit.xlsx");
+    let output = dir.path().join("summary.xlsx");
+    let request = json!({
+        "unitName":"ТЕСТ", "reportDate":"08.10.2026", "structureType":"company",
+        "authorizedStrength":3, "outputPath":source,
+        "blocks":[
+            {"id":"c","kind":"crew","name":"ЕКІПАЖ","slots":2,"crewStrip":"115 обр ТрО",
+             "positionName":"ПОЗИЦІЯ","bro":"БРО-1","status":"Працюючий","uavType":"ФПВ","crewActual":2},
+            {"id":"d","kind":"companyManagement","name":"Управління роти","slots":1}
+        ],
+        "people":[
+            {"blockId":"c","fullName":"ТЕСТ-А Іван","rank":"солдат","location":"ПУ"},
+            {"blockId":"c","fullName":"ТЕСТ-Б Іван","rank":"солдат","location":"ПУ"},
+            {"blockId":"d","fullName":"ТЕСТ-В Іван","rank":"солдат","location":"ПУ"}
+        ]
+    });
+    crate::generator::export_filled(serde_json::from_value(request).unwrap()).unwrap();
+    let unit = parse_file(&source).unwrap();
+    for continuous in [false, true] {
+        export_workbook_with_heading(
+            &output,
+            std::slice::from_ref(&unit),
+            continuous,
+            Some("ТЕСТ"),
+        )
+        .unwrap();
+        let xml = part(&output, "xl/worksheets/sheet1.xml");
+        assert!(xml.contains(&text_cell(1, 4, "Смуга", 3)));
+        assert!(xml.contains(r#"<mergeCell ref="B7:B8"/>"#));
+        assert!(xml.contains(r#"<mergeCell ref="K7:K8"/>"#));
+        assert_eq!(xml.matches(">115 обр ТрО</t>").count(), 1);
+        let snapshot =
+            snapshot_comparison_paths(vec![output.to_string_lossy().into_owned()]).unwrap();
+        let saved = serde_json::to_string(&snapshot).unwrap();
+        let restored: BcsComparisonSnapshot = serde_json::from_str(&saved).unwrap();
+        let rows = &restored.units[0].rows;
+        assert_eq!(rows.len(), 3);
+        for row in &rows[..2] {
+            assert_eq!(row.crew_strip, "115 обр ТрО");
+            assert_eq!(row.battle_order, "БРО-1");
+            assert_eq!(row.position_name, "ПОЗИЦІЯ");
+        }
+        assert!(rows[2].crew_strip.is_empty());
+        // The earlier workbook has a distinct file hash and no crew_strip field.
+        let old = saved
+            .replace(restored.units[0].id.as_str(), "legacy-summary")
+            .replace(r#""crew_strip":"115 обр ТрО","#, "")
+            .replace("08.10.2026", "07.10.2026");
+        let legacy: BcsComparisonSnapshot = serde_json::from_str(&old).unwrap();
+        assert!(legacy.units[0].rows[0].crew_strip.is_empty());
+        let changes = compare_comparison_snapshots(&legacy, &restored).unwrap();
+        assert_eq!(changes.personnel_changes.len(), 2);
+        assert_eq!(changes.structure_changes.len(), 1);
+        assert!(changes.structure_changes[0].contains("Смуга"));
+        assert_eq!(serde_json::to_string(&legacy).unwrap(), old);
+    }
+    rewrite(&source, "xl/worksheets/sheet1.xml", |xml| {
+        xml.replace("115 обр ТрО", "БРО-1")
+    });
+    assert!(parse_file(&source).unwrap_err().contains("смуга"));
+}
+
+#[test]
+fn legacy_summary_without_strip_preserves_position_personnel_source_and_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("legacy.xlsx");
+    department_fixture(&file, "ТЕСТ", "Відділення");
+    let mut headers = schema().unwrap().headers;
+    headers.remove(1);
+    let mut header = headers
+        .iter()
+        .enumerate()
+        .map(|(i, h)| text_cell(i, 4, h, 3))
+        .collect::<String>();
+    header.push_str(&text_cell(19, 4, "__BCS_KIND_V1", 0));
+    header.push_str(&text_cell(20, 4, "__BCS_SOURCE_UNIT_V1", 0));
+    let body = [
+        (0, "Екіпаж"),
+        (1, "ПОЗИЦІЯ"),
+        (2, "115 обр ТрО"),
+        (4, "ЕКІПАЖ"),
+        (12, "ТЕСТ Іван"),
+        (15, "Текст"),
+        (19, "crew"),
+        (20, "ТЕСТ"),
+    ]
+    .into_iter()
+    .map(|(i, text)| text_cell(i, 6, text, 0))
+    .collect::<String>();
+    rewrite(&file, "xl/worksheets/sheet1.xml", |_| {
+        format!(
+            r#"<worksheet><sheetData><row r="1">{}</row><row r="4">{header}</row><row r="6">{body}</row><row r="9">{}{}{}</row><row r="10">{}{}</row></sheetData></worksheet>"#,
+            text_cell(0, 1, "ЗВЕДЕНИЙ БЧС\nстаном на 08:00 год 08.10.2026 року", 2),
+            text_cell(5, 9, "ЗВЕДЕНИЙ БЧС:", 5),
+            text_cell(8, 9, "БЧС по функціоналу:", 5),
+            text_cell(11, 9, "Де знаходиться", 5),
+            text_cell(5, 10, "По штату", 3),
+            number_cell(6, 10, 20, 3),
+        )
+    });
+    let parsed = parse_file(&file).unwrap();
+    assert_eq!(parsed.authorized_strength, 20);
+    assert_eq!(parsed.rows.len(), 1);
+    let row = &parsed.rows[0];
+    assert!(row.crew_strip.is_empty());
+    assert_eq!(row.position_name, "ПОЗИЦІЯ");
+    assert_eq!(row.battle_order, "115 ОБР ТРО");
+    assert_eq!(row.full_name, "ТЕСТ Іван");
+    assert_eq!(row.notes, "Текст");
+    assert_eq!(row.source_unit, "ТЕСТ");
+}
+
+#[test]
 fn explicit_kind_survives_unit_export_summary_export_and_reimport_with_reserved_names() {
     let dir = tempfile::tempdir().unwrap();
     for (index, label) in [
@@ -164,13 +279,13 @@ fn staffing_request(dir: &Path, output: &Path) -> serde_json::Value {
 }
 
 fn replace_fixture_name(xml: &mut String, row: usize, name: &str) {
-    let start = xml.find(&format!("<c r=\"M{row}\"")).unwrap();
+    let start = xml.find(&format!("<c r=\"N{row}\"")).unwrap();
     let end = start + xml[start..].find("</c>").unwrap() + 4;
-    xml.replace_range(start..end, &text_cell(12, row, name, 0));
+    xml.replace_range(start..end, &text_cell(13, row, name, 0));
 }
 
 #[test]
-fn visible_column_m_has_title_case_given_names_in_both_summary_layouts() {
+fn visible_column_n_has_title_case_given_names_in_both_summary_layouts() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("summary.xlsx");
     let mut request = staffing_request(dir.path(), &output);
@@ -208,7 +323,7 @@ fn visible_column_m_has_title_case_given_names_in_both_summary_layouts() {
             assert!(has_name(expected));
             assert_eq!(
                 rows.iter()
-                    .filter(|r| cell(r, 12).value == expected)
+                    .filter(|r| cell(r, 13).value == expected)
                     .count(),
                 1,
                 "{expected}"
@@ -231,7 +346,7 @@ fn summary_detects_duplicate_names_on_preview_and_export_without_altering_histor
         rewrite(file, "xl/worksheets/sheet1.xml", |mut xml| {
             // The row number in the error must account for physical gaps.
             if row == 9 {
-                for column in b'A'..=b'P' {
+                for column in b'A'..=b'Q' {
                     remove_cell(&mut xml, &format!("{}8", column as char));
                 }
             }
@@ -282,7 +397,7 @@ fn summary_ignores_vacancies_but_detects_repeated_names_inside_one_source() {
     for (path, unit) in paths.iter().zip(["А", "Б"]) {
         department_fixture(path, unit, "Відділення");
         rewrite(path, "xl/worksheets/sheet1.xml", |mut xml| {
-            remove_cell(&mut xml, "M8");
+            remove_cell(&mut xml, "N8");
             xml
         });
     }
@@ -378,7 +493,7 @@ fn an_internal_blank_service_row_does_not_hide_people_after_it() {
     let request:crate::generator::FilledBcsRequest=serde_json::from_value(json!({"unitName":"ТЕСТ","reportDate":"08.10.2026","structureType":"company","authorizedStrength":1,"blocks":[{"id":"c","kind":"crew","name":"ЕКІПАЖ","slots":3,"status":"Працюючий","uavType":"ФПВ","crewActual":3},{"id":"m","kind":"companyManagement","name":"Управління роти","slots":1}],"people":[{"blockId":"c","fullName":"ТЕСТ-ПЕРШИЙ Іван","rank":"солдат","location":"ПУ"},{"blockId":"c","fullName":"ТЕСТ-ПОРОЖНІЙ Іван","rank":"солдат","location":"ПУ"},{"blockId":"c","fullName":"ТЕСТ-ОСТАННІЙ Іван","rank":"солдат","location":"ПУ"},{"blockId":"m","fullName":"ТЕСТ-УПРАВЛІННЯ Іван","rank":"солдат","location":"ПУ"}],"outputPath":file.to_string_lossy()})).unwrap();
     crate::generator::export_filled(request).unwrap();
     rewrite(&file, "xl/worksheets/sheet1.xml", |mut xml| {
-        for column in b'A'..=b'P' {
+        for column in b'A'..=b'Q' {
             remove_cell(&mut xml, &format!("{}8", column as char));
         }
         xml
@@ -416,10 +531,10 @@ fn semantic_helpers_are_never_used_as_a_substitute_for_actual_personnel_data() {
     )
     .unwrap();
     rewrite(&file, "xl/worksheets/sheet1.xml", |xml| {
-        let start = xml.find("<c r=\"U8\"").unwrap();
+        let start = xml.find("<c r=\"V8\"").unwrap();
         let end = start + xml[start..].find("</c>").unwrap() + 4;
         let mut result = xml;
-        result.replace_range(start..end, "<c r=\"U8\"><v>1</v></c>");
+        result.replace_range(start..end, "<c r=\"V8\"><v>1</v></c>");
         result
     });
     let unit = parse_file(&file).unwrap();
@@ -465,7 +580,7 @@ fn footer_titles_in_personnel_fields_do_not_truncate_unit_or_summary_data() {
     for legacy in [false, true] {
         if legacy {
             rewrite(&a, "xl/worksheets/sheet1.xml", |mut xml| {
-                remove_cell(&mut xml, "T4");
+                remove_cell(&mut xml, "U4");
                 xml
             });
         }
@@ -518,7 +633,7 @@ fn authorized_strength_is_read_from_the_footer_not_a_crew_name_or_personnel_posi
     for legacy in [false, true] {
         if legacy {
             rewrite(&source, "xl/worksheets/sheet1.xml", |mut xml| {
-                remove_cell(&mut xml, "T4");
+                remove_cell(&mut xml, "U4");
                 xml
             });
         }
@@ -716,7 +831,7 @@ fn battalion_rejects_overlap_and_damaged_metadata() {
             && collision.contains("2 РУБАК")
     );
 
-    for cell in ["X4", "X7", "Y7", "Z7", "Q8", "X8", "Y8", "Z8"] {
+    for cell in ["Y4", "Y7", "Z7", "AA7", "R8", "Y8", "Z8", "AA8"] {
         let damaged = dir.path().join(format!("missing-{cell}.xlsx"));
         fs::copy(&battalion, &damaged).unwrap();
         rewrite(&damaged, "xl/worksheets/sheet1.xml", |mut xml| {
@@ -728,18 +843,18 @@ fn battalion_rejects_overlap_and_damaged_metadata() {
 
     for (old, new, expected) in [
         (
-            text_cell(23, 13, "medical", 0),
-            text_cell(23, 13, "isv", 0),
+            text_cell(24, 13, "medical", 0),
+            text_cell(24, 13, "isv", 0),
             "не збігаються",
         ),
         (
-            number_cell(24, 8, 9, 0),
-            number_cell(24, 8, 8, 0),
+            number_cell(25, 8, 9, 0),
+            number_cell(25, 8, 8, 0),
             "іншу штатну чисельність",
         ),
         (
-            text_cell(23, 12, "company3", 0),
-            text_cell(23, 12, "staff", 0),
+            text_cell(24, 12, "company3", 0),
+            text_cell(24, 12, "staff", 0),
             "не збігаються",
         ),
     ] {
@@ -795,7 +910,7 @@ fn legacy_battalion_keeps_embedded_names_and_additive_staffing() {
             let start = xml.find(&format!("<row r=\"{row}\"")).unwrap();
             let end = start + xml[start..].find("</row>").unwrap() + 6;
             xml.replace_range(start..end, "");
-            xml = xml.replace(&format!("<mergeCell ref=\"A{row}:P{row}\"/>"), "");
+            xml = xml.replace(&format!("<mergeCell ref=\"A{row}:Q{row}\"/>"), "");
         }
         for (row, heading) in [
             (8, "Штаб\nКанцелярія"),

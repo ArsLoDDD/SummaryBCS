@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseEditorPbd } from "./pbdEditorImport";
-import { buildPbdDocument, createPbdEvent, createPbdShelling, createPbdWorkspace, pbdDocumentText,
+import { locatePbdPreviewRow } from "./pbdPreviewNavigation";
+import { buildPbdDocument, buildPbdPreview, createPbdEvent, createPbdShelling, createPbdWorkspace, pbdDocumentText,
   pbdExportIssues, pbdFileName, PBD_SECTIONS, restorePbdWorkspace, type PbdDay } from "./pbdModel";
 import { editorCrewOverview } from "./pbdCrewOverview";
 import { parsePbdSource, type ImportedPbdText } from "./pbdSummaryParse";
@@ -146,8 +147,11 @@ describe("Редагування Word ПБД", () => {
     const input = word(example());
     input.paragraphs = input.paragraphs.map((line) => line.replace(/^(Розвідка противника.+)09\.12\.2026/u, "$108.12.2026")
       .replace(/^особового складу – 0/u, "особового складу – уточнюється").replace(/^1\t11:23.+/u, "1\tНеповний рядок"));
-    const { day, warnings } = parseEditorPbd(input);
+    const { day, warnings, targets } = parseEditorPbd(input);
     expect(warnings.join(" ")).toMatch(/3\.2.+3\.3/u);
+    const rows = pbdDocumentText(day).split("\n");
+    const activity = targets.get(warnings.find((message) => message.startsWith("Пункт 3.3"))!)!;
+    expect(rows[locatePbdPreviewRow(rows, buildPbdPreview(day), activity)]).toContain("08.12.2026");
     expect(day.values.flight_operations).toContain("08.12.2026");
     expect(day.values.enemy_actions).toContain("Неповний рядок");
     expect(day.values.enemy_personnel).toBeUndefined();

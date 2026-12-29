@@ -2,7 +2,7 @@ import { isValidElement, type ComponentProps, type ReactElement, type ReactNode 
 import { expect, it, vi } from "vitest";
 import JournalDayEditor from "./JournalDayEditor";
 import { createJournalSheet, type JournalSheet } from "./journalSheet";
-import { createPbdWorkspace } from "./pbdModel";
+import { createPbdEvent, createPbdWorkspace } from "./pbdModel";
 import ReportDateControl from "./ReportDateControl";
 import ManualDocumentPreview from "./ManualDocumentPreview";
 
@@ -59,6 +59,7 @@ function view() {
       return result.props;
     };
     return {
+      sourceLinks: tree.filter((el) => el.type === "button" && Array.isArray(el.props.children) && el.props.children.includes("ПБД")),
       time: find((el) => el.type === "input" && el.props.type === "time"),
       field: find((el) => el.type === "textarea" && !!el.props["aria-label"]?.startsWith("5. ")),
       preview: find((el) => el.type === ManualDocumentPreview).journalSheet!,
@@ -102,4 +103,23 @@ it("keeps partial times out of the stored sheet and retains rejected changes for
   render().action("Повторити збереження").onClick!();
   expect(render().calendar.disabled).toBe(false);
   expect(render().field.value).toBe("Виправлення");
+});
+
+it("links each report and refreshes the Word preview after a calendar rollover", () => {
+  const { render, props } = view();
+  props.sheets = undefined;
+  expect(render().sourceLinks).toHaveLength(1);
+  const next = "2027-01-01";
+  const report = createPbdWorkspace(next).days[next];
+  props.reports!.days[next] = report;
+  expect(render().sourceLinks).toHaveLength(1);
+  report.events = [{ ...createPbdEvent(date), time: "21:00", text: "Вечірній запис" }];
+  const { sourceLinks, preview, action } = render();
+  expect(sourceLinks).toHaveLength(2);
+  for (const link of sourceLinks) link.props.onClick!();
+  expect(props.onOpenPbd).toHaveBeenNthCalledWith(1, date);
+  expect(props.onOpenPbd).toHaveBeenNthCalledWith(2, next);
+  expect(preview.fields["6.2"]).toContain("Вечірній запис");
+  action("Зберегти як…").onClick!();
+  expect(props.onSaveAs).toHaveBeenCalledWith(preview);
 });

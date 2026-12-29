@@ -1,3 +1,4 @@
+import { isCrewStrip, type StructureType } from "./structure";
 import { battalionNames } from "./battalion";
 import type { BcsEditorData } from "./bcsEditorData";
 import { safeFilePart } from "./bcsFileName";
@@ -17,6 +18,9 @@ export const COMPACT_CREW_HEADERS = [
 export interface CrewBcsSource {
   unitName: string;
   seniorUnitShortName?: string;
+  battalionShortName?: string;
+  regimentShortName?: string;
+  structureType?: StructureType;
   reportDate: string;
   data: BcsEditorData;
   flightPlanByBlock?: FlightPlanByBlock;
@@ -77,6 +81,12 @@ export function crewUnitParts(text: string, knownParent = "") {
   return { parent: "", unit: value, recognized: false };
 }
 
+export function crewBcsFooter(battalion: string, regiment: string, sections: CrewSection[]) {
+  const count = sections.reduce((total, section) => total + section.rows.length, 0);
+  return ["ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ", battalion.trim(), regiment.trim(), "-", String(count)]
+    .filter(Boolean).join(" ").replace(/\s+/gu, " ");
+}
+
 function editorUnit(source: CrewBcsSource) {
   const parts = crewUnitParts(source.unitName, source.seniorUnitShortName);
   return parts.recognized ? parts.unit : source.unitName.trim();
@@ -106,7 +116,7 @@ export function crewBcsEntries(source: CrewBcsSource) {
     const flight = crewFlightData(flightPlanByBlock?.[block.id], block.status === "Працюючий");
     const aircraft = flight.aircraft === undefined ? [block.uavName] : flight.aircraft.map((item) => item.name);
     const type = block.uavType.trim();
-    const sector = (position?.workSector ?? block.workSector).trim().replace(/^смуга(?:\s*:\s*|\s+)/iu, "");
+    const sector = isCrewStrip(block.crewStrip) ? block.crewStrip : "";
     const unit = (block.battalionUnit ? battalionNames.get(block.battalionUnit) : unitName)?.trim() ?? "";
     const positionName = (position?.name ?? block.positionName).trim();
     const coordinates = position?.mgrs?.trim() ?? "";
@@ -231,9 +241,16 @@ export function crewBcsModel(source: CrewBcsSource, filter = "") {
   const unitName = filter || (units.length > 1 ? "Усі підрозділи" : units[0] ?? editorUnit(source));
   const issue = crewBcsIssue({ ...source, unitName }, visible);
   const main = visible.filter((entry) => !entry.compact);
+  const isBattalion = source.structureType === "battalion" || source.data.blocks.some((b) => b.battalionUnit);
+  const senior = source.seniorUnitShortName?.trim() ?? "";
+  const parts = crewUnitParts(source.unitName, senior);
+  const battalion = source.battalionShortName?.trim() || (isBattalion ? source.unitName.trim()
+    : parts.recognized ? parts.parent : source.structureType === "platoon" ? "" : senior);
+  const regiment = source.regimentShortName?.trim() || (isBattalion ? senior : "");
   return {
     entries: visible, groups, sections, issue, unitName, units, filter,
-    footerLabel: unitName,
+    footerLabel: crewBcsFooter(battalion, regiment, sections),
+    missingFooterNames: !battalion || !regiment,
     working: entries.filter((entry) => !entry.compact),
     positions: new Set(main.map((e) => e.positionId).filter(Boolean)).size,
     planned: main.filter((e) => e.included).length,

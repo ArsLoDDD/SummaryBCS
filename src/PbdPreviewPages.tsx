@@ -29,3 +29,26 @@ export function PbdTextPages({ pages: [body, imprint], fontSize }: {
       style={{ fontSize: fontSize * 0.8 }}>{imprint}</pre>}
   </>;
 }
+
+// Each preview owns one active request. React calls the returned cleanup on
+// another click (even on the same issue), a document change, or unmount.
+export function highlightPbdRow(row: HTMLElement) {
+  row.classList.add("ps-highlight");
+  row.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  const clear = () => row.classList.remove("ps-highlight");
+  const timer = window.setTimeout(clear, 2500);
+  return () => { window.clearTimeout(timer); clear(); };
+}
+
+export function previewRows(area: HTMLElement, word: boolean) {
+  const elements = Array.from(area.querySelectorAll<HTMLElement>(word ? "article p, article tr" : "pre > span"));
+  const rows = elements.map((el) => el.tagName === "TR"
+    ? Array.from(el.children, (cell) => cell.textContent).join("\t") : el.textContent ?? "");
+  return { elements, rows };
+}
+
+export function PbdEditorTextPages({ pages, fontSize }: { pages: [string, string]; fontSize: number }) {
+  const spans = (page: string) => page.split("\n").map((line, i) =>
+    <span key={i} style={{ display: "block" }}>{line || "\u00a0"}</span>);
+  return <PbdTextPages pages={[spans(pages[0]), spans(pages[1])]} fontSize={fontSize} />;
+}

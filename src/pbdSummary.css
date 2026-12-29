@@ -90,26 +90,17 @@
 .ps-review { cursor: pointer; text-align: left; border: 0; font-weight: 600; border-radius: 0; }
 .ps-check { min-width: 0; line-height: 1.45; }
 .ps-check + .ps-check { margin-top: 4px; }
-.ps-check .ps-review {
-  display: flex; align-items: center; justify-content: space-between; background: transparent;
-  padding: 0; font: inherit; font-size: 13px; font-weight: 650; color: inherit;
-}
-.ps-check .ps-review:hover { text-decoration: underline; }
 .ps-check .ps-link { justify-self: start; color: #2359ae; }
 .ps-check-details { min-width: 0; }
 .ps-check-details > summary { color: #215ac2; cursor: pointer; font-size: 13px; font-weight: 600; }
 .ps-check-details ol { list-style: none; padding: 0; margin: 0; }
 .ps-check-details li { display: grid; gap: 5px; border-top: 1px solid #e8d7b0; margin-top: 10px; padding-top: 10px; }
-.ps-check-details blockquote {
+.ps-check-details .ps-issue-line {
+  display: block;
   margin: 0; padding: 6px 9px; white-space: pre-wrap; overflow-wrap: anywhere; color: #34425c;
   background: #ffffffce; border-left: 3px solid #dda542; font-size: 12.5px; max-height: 10em; overflow: auto;
 }
 .ps-checked { display: flex; align-items: center; gap: 7px; color: #23613d; font-size: 13px; }
-.ps-paper .ps-highlight {
-  outline: 2px solid #e5a32c; outline-offset: 3px; border-radius: 2px;
-  background-color: #fff0a0 !important; scroll-margin-block: 30px;
-}
-.ps-paper .ps-highlight span { background-color: transparent !important; }
 .ps-originals { border-top: 1px solid var(--ps-line); padding-top: 12px; }
 .ps-section summary { color: var(--ps-blue); cursor: pointer; font-weight: 600; font-size: 13px; }
 .ps-originals > div { margin-top: 14px; }

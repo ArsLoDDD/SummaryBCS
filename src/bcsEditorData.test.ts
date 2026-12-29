@@ -17,7 +17,7 @@ import {
   updateEditorBlock,
   updateEditorPerson,
 } from "./bcsEditorData";
-import { createBlock, emptyPerson, peopleForExport, personKey, type PersonInput, type StructureBlock } from "./structure";
+import { BLOCK_TYPES, CREW_STRIP_OPTIONS, createBlock, emptyPerson, peopleForExport, personKey, type PersonInput, type StructureBlock } from "./structure";
 
 function block(id: string, patch: Partial<StructureBlock> = {}): StructureBlock {
   return { ...createBlock("crew"), id, name: id.toUpperCase(), ...patch };
@@ -28,6 +28,21 @@ function person(blockId: string, fullName: string, patch: Partial<PersonInput> =
 }
 
 describe("BCS editor shared data", () => {
+  it("keeps the five strip choices independent of linked positions and removes the field on kind change", () => {
+    const list = ["119 обр ТрО", "115 обр ТрО", "105 обр ТрО", "4 прикз", "22 ОМБр"];
+    expect(CREW_STRIP_OPTIONS).toEqual(list.map((value) => ({ value, label: value })));
+    const a = block("a", { positionName: "TEST", crewStrip: list[0] });
+    const b = block("b", { positionName: "TEST", crewStrip: list[1] });
+    const data = normalizeEditorData([a, b], {});
+    expect(data.positionByBlock.a).toBe(data.positionByBlock.b);
+    const changed = updateEditorBlock(data, "a", { crewStrip: list[4] });
+    expect(changed.blocks.map((crew) => crew.crewStrip)).toEqual([list[4], list[1]]);
+    expect(setEditorBlockPosition(changed, "a", null).blocks[0].crewStrip).toBe(list[4]);
+    expect(updateEditorBlock(changed, "a", { kind: "department" }).blocks.find((b) => b.id === "a")!.crewStrip).toBeUndefined();
+    expect(() => updateEditorBlock(changed, "a", { crewStrip: "Стороння смуга" })).toThrow("зі списку");
+    expect(data.blocks[0].crewStrip).toBe(list[0]);
+  });
+
   it("keeps readiness per crew, independent of status and a shared position, and clears it on request", () => {
     const data = normalizeEditorData([block("a", { positionName: "ТЕСТ" }), block("b", { positionName: "ТЕСТ" })], {});
     expect(data.positionByBlock.a).toBe(data.positionByBlock.b);
@@ -320,17 +335,51 @@ describe("BCS editor shared data", () => {
     expect(editorPersonnelRows(data).at(-1)?.person.fullName).toBe("КОВАЛЬ Іван");
   });
 
-  it("preserves people and position links when a block changes kind and restores BCS ordering", () => {
+  it.each(BLOCK_TYPES.filter(({ value }) => value !== "crew"))("prevents assigning a position to $value", ({ value }) => {
+    const position = { id: "p", name: "ТЕСТ", bro: "БРО", workSector: "СЕКТОР" };
+    const linked = { positionName: position.name, bro: position.bro, workSector: position.workSector };
+    const empty = { positionName: "", bro: "", workSector: "" };
+    const input = normalizeEditorData([block("a", { ...linked, kind: value }), block("c")], {}, [position], { a: "p", c: "p" });
+    expect(input.positionByBlock).toEqual({ c: "p" });
+    expect(input.blocks.find(({ id }) => id === "a")).toMatchObject(empty);
+    expect(() => setEditorBlockPosition(input, "a", position.id)).toThrow("лише екіпажу");
+    const edited = updateEditorBlock(input, "a", { ...linked, positionName: "ІНША" });
+    expect(edited.positionByBlock).toEqual({ c: "p" });
+    expect(edited.positions).toEqual([position]);
+    expect(edited.blocks.find(({ id }) => id === "a")).toMatchObject(empty);
+    expect(edited.blocks.find(({ id }) => id === "c")).toMatchObject(linked);
+    const changed = saveEditorPosition(edited, { ...position, name: "НОВА" });
+    expect(changed.blocks.find(({ id }) => id === "a")).toMatchObject(empty);
+    expect(changed.blocks.find(({ id }) => id === "c")?.positionName).toBe("НОВА");
+  });
+
+  it("detaches only the converted crew from a shared position, even for a full-card update", () => {
+    const data = normalizeEditorData([block("a", { positionName: "ТЕСТ" }), block("b", { positionName: "ТЕСТ" })], {});
+    const next = updateEditorBlock(data, "a", { ...data.blocks[0], kind: "department", positionName: "", bro: "", workSector: "" });
+    expect(next.positionByBlock).toEqual({ b: data.positionByBlock.b });
+    expect(next.positions).toEqual(data.positions);
+    expect(next.blocks.find(({ id }) => id === "b")?.positionName).toBe("ТЕСТ");
+    expect(normalizeEditorData(next.blocks, next.peopleBySlot, next.positions, next.positionByBlock)).toEqual(next);
+  });
+
+  it("preserves people and directory records but requires a fresh assignment after switching back to crew", () => {
     const initial = normalizeEditorData([
       block("management", { kind: "companyManagement", name: "Управління роти" }),
       block("department", { kind: "department", name: "Відділення", slots: 3, positionName: "сокіл", status: "", uavType: "", crewActual: 0 }),
     ], { "department:0": person("department", "КОВАЛЬ Іван") });
     const crew = updateEditorBlock(initial, "department", { kind: "crew", name: "сокіл" });
     expect(crew.blocks[0]).toMatchObject({ id: "department", kind: "crew", name: "СОКІЛ", status: "Працюючий", uavType: "ФПВ", crewActual: 3 });
-    expect(crew.positionByBlock.department).toBe(initial.positionByBlock.department);
+    expect(initial.positions[0].name).toBe("СОКІЛ");
+    expect(crew.positionByBlock.department).toBeUndefined();
+    expect(crew.blocks[0].positionName).toBe("");
     expect(crew.peopleBySlot).toEqual(initial.peopleBySlot);
-    const department = updateEditorBlock(crew, "department", { kind: "department", name: "відділення БпАК" });
-    expect(department.blocks[1]).toMatchObject({ name: "Відділення БпАК", status: "", uavType: "", uavName: "", crewActual: 0, positionName: "СОКІЛ" });
+    const assigned = setEditorBlockPosition(crew, "department", initial.positions[0].id);
+    expect(assigned.blocks[0].positionName).toBe("СОКІЛ");
+    const department = updateEditorBlock(assigned, "department", { kind: "department", name: "відділення БпАК" });
+    expect(department.positionByBlock).toEqual({});
+    expect(department.peopleBySlot).toEqual(initial.peopleBySlot);
+    expect(department.positions).toEqual(initial.positions);
+    expect(department.blocks[1]).toMatchObject({ name: "Відділення БпАК", status: "", uavType: "", uavName: "", crewActual: 0, positionName: "", bro: "", workSector: "" });
   });
 
   it("rejects invalid counts and prevents overflow when inserting or moving people", () => {

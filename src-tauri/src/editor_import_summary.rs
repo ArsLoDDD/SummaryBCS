@@ -1,8 +1,9 @@
 //! Summary writes one roster sheet in two layouts. A divided sheet names
-//! sources in unitHeader rows. A continuous sheet repeats the source in U
+//! sources in unitHeader rows. A continuous sheet repeats the source in V
 //! (including inside a vertically merged block). Never infer it from A, which
 //! contains the name of the child block, often identical across companies.
 use super::{cell, normalized, push_warning, value, ImportedEditorWorkspace, MergeRange, SheetRow};
+use crate::bcs::{BLOCK_COLUMNS, KIND_COLUMN, SOURCE_UNIT_COLUMN, VISIBLE_COLUMNS};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -48,10 +49,10 @@ pub(super) fn read_layout(
             "У заголовку зведеного БЧС немає назви батальйону. Уточніть її у налаштуваннях.".into(),
         );
     }
-    let continuous = match value(header, 20).as_str() {
-        "" if !cell(header, 20).has_formula => false,
-        "__BCS_SOURCE_UNIT_V1" if !cell(header, 20).has_formula => true,
-        _ => return Err("Зведений БЧС має пошкоджену позначку джерела в колонці U.".into()),
+    let continuous = match value(header, SOURCE_UNIT_COLUMN).as_str() {
+        "" if !cell(header, SOURCE_UNIT_COLUMN).has_formula => false,
+        "__BCS_SOURCE_UNIT_V1" if !cell(header, SOURCE_UNIT_COLUMN).has_formula => true,
+        _ => return Err("Зведений БЧС має пошкоджену службову позначку джерела.".into()),
     };
     let banners = banners.iter().map(|row| row.number).collect::<HashSet<_>>();
     let mut units: Vec<ImportedSummaryUnit> = Vec::new();
@@ -61,9 +62,9 @@ pub(super) fn read_layout(
     let mut people = BTreeMap::new();
     let mut waiting_for_rows = false;
     for row in rows {
-        let kind = value(row, 19);
-        let source = value(row, 20);
-        if cell(row, 19).has_formula || cell(row, 20).has_formula {
+        let kind = value(row, KIND_COLUMN);
+        let source = value(row, SOURCE_UNIT_COLUMN);
+        if cell(row, KIND_COLUMN).has_formula || cell(row, SOURCE_UNIT_COLUMN).has_formula {
             return Err(format!(
                 "Рядок {}. Джерело та тип блоку у зведеному БЧС не можуть бути формулами.",
                 row.number
@@ -71,13 +72,14 @@ pub(super) fn read_layout(
         }
         if kind.is_empty()
             && source.is_empty()
-            && (0..16).all(|col| value(row, col).is_empty() && !cell(row, col).has_formula)
+            && (0..VISIBLE_COLUMNS)
+                .all(|col| value(row, col).is_empty() && !cell(row, col).has_formula)
         {
             continue;
         }
         let banner = banners.contains(&row.number);
         if banner != matches!(kind.as_str(), "unitHeader" | "summaryHeader")
-            || (banner && (0..16).any(|col| cell(row, col).has_formula))
+            || (banner && (0..VISIBLE_COLUMNS).any(|col| cell(row, col).has_formula))
         {
             return Err(format!(
                 "Рядок {}. Пошкоджений заголовок підрозділу зведеного БЧС.",
@@ -133,10 +135,10 @@ pub(super) fn read_layout(
                     row.number
                 )
             })?;
-            let person = crate::bcs_rules::assignment_key(&cell(row, 12).value);
+            let person = crate::bcs_rules::assignment_key(&cell(row, 13).value);
             if !person.is_empty() {
                 if let Some(previous) = people.insert(person, row.number) {
-                    return Err(format!("Зведений БЧС містить однакове ПІБ у рядках {previous} і {}. Перевірте стовпець M, щоб уникнути подвійного обліку.", row.number));
+                    return Err(format!("Зведений БЧС містить однакове ПІБ у рядках {previous} і {}. Перевірте стовпець «П.І.Б.», щоб уникнути подвійного обліку.", row.number));
                 }
             }
             waiting_for_rows = false;
@@ -147,7 +149,7 @@ pub(super) fn read_layout(
         return Err("Зведений БЧС містить порожній підрозділ або не містить людей.".into());
     }
     for range in merges {
-        if range.first_column < 10
+        if range.first_column < BLOCK_COLUMNS
             && range.last_row > range.first_row
             && by_row.get(&range.first_row) != by_row.get(&range.last_row)
         {
@@ -171,14 +173,14 @@ pub(super) fn validate_total(
 ) -> Result<(), String> {
     let actual = people.values().filter(|p| !p.full_name.is_empty()).count();
     for row in rows.iter().filter(|row| row.number > summary_start) {
-        if !value(row, 19).is_empty() || !value(row, 20).is_empty() {
+        if !value(row, KIND_COLUMN).is_empty() || !value(row, SOURCE_UNIT_COLUMN).is_empty() {
             return Err(format!(
                 "Рядок {}. Виявлено дані підрозділу після підсумку зведеного БЧС.",
                 row.number
             ));
         }
-        if normalized(&value(row, 11)) == "загалом" {
-            let declared = super::parsed_count(&value(row, 12))
+        if normalized(&value(row, 12)) == "загалом" {
+            let declared = super::parsed_count(&value(row, 13))
                 .ok_or("Не вдалося прочитати «Загалом» у підсумку зведеного БЧС.")?;
             if declared as usize != actual {
                 return Err(format!("У зведеному БЧС зазначено «Загалом» {declared} осіб, прочитано {actual}. Перевірте, чи всі рядки збережено."));
@@ -236,17 +238,35 @@ mod tests {
         {
             let path = dir.join(format!("unit-{index}.xlsx"));
             let slots = if index == 0 { 2 } else { 1 };
-            let people = (0..slots).map(|slot| json!({
+            let mut blocks = vec![
+                json!({"id":"m","kind":"companyManagement","name":"Управління роти","slots":slots}),
+            ];
+            let mut people = (0..slots).map(|slot| json!({
                 "blockId":"m", "position":format!("Посада {index}-{slot}"),
                 "rank":"солдат", "fullName":format!("ПРИКЛАД-{index}-{slot} Ім’я По-батькові"),
                 "location":"ПУ", "duties":format!("Обов’язки {slot}"), "note":format!("Запис {index}")
             })).collect::<Vec<_>>();
-            generator::export_filled(serde_json::from_value(json!({
-                "unitName":name,"structureType":"company","authorizedStrength":5 + index,
-                "reportDate":"14.12.2026","outputPath":path,
-                "blocks":[{"id":"m","kind":"companyManagement","name":"Управління роти","slots":slots}],
-                "people":people
-            })).unwrap()).unwrap();
+            if index == 2 {
+                blocks.push(json!({"id":"c", "kind":"crew", "name":"ТЕСТ", "slots":2,
+                                   "crewStrip":"4 прикз", "bro":"БРО-1", "crewActual":2,
+                                   "status":"Працюючий", "uavType":"ФПВ"}));
+                people.extend((0..2).map(|i| {
+                    json!({
+                        "blockId":"c","fullName":format!("ЕКІПАЖ-{i} Ім’я"),
+                        "rank":"солдат","location":"ПУ"
+                    })
+                }));
+            }
+            generator::export_filled(
+                serde_json::from_value(json!({
+                    "unitName":name,"structureType":"company","authorizedStrength":5 + index,
+                    "reportDate":"14.12.2026","outputPath":path,
+                    "blocks":blocks,
+                    "people":people
+                }))
+                .unwrap(),
+            )
+            .unwrap();
             paths.push(path);
         }
         let preview = serde_json::to_value(bcs::preview_files(&paths).unwrap()).unwrap();
@@ -282,18 +302,27 @@ mod tests {
         assert_eq!(data.authorized_strength, 41);
         let sources = data.summary_units.as_ref().unwrap();
         assert_eq!(sources.len(), 3);
-        assert_eq!(data.blocks.len(), 3);
-        assert_eq!(data.people_by_slot.len(), 4);
+        assert_eq!(data.blocks.len(), 4);
+        assert_eq!(data.people_by_slot.len(), 6);
+        let crew = data.blocks.iter().find(|b| b.kind == "crew").unwrap();
+        assert_eq!(crew.crew_strip, "4 прикз");
+        assert_eq!(crew.bro, "БРО-1");
+        assert_eq!(crew.slots, 2);
+        assert!(sources[2].block_ids.contains(&crew.id));
         for (i, source) in sources.iter().enumerate() {
             assert_eq!(
                 source.battalion_unit.as_deref(),
                 (i == 0).then_some("company1")
             );
-            let block = &data.blocks[i];
-            assert_eq!(source.block_ids.as_slice(), std::slice::from_ref(&block.id));
+            let block = data
+                .blocks
+                .iter()
+                .find(|b| b.kind == "companyManagement" && source.block_ids.contains(&b.id))
+                .unwrap();
+            assert_eq!(source.block_ids.len(), if i == 2 { 2 } else { 1 });
             assert_eq!(block.battalion_unit, source.battalion_unit);
             assert_eq!(block.battalion_strength, Some(5 + i as i64));
-            assert_eq!(block.kind, "companyManagement");
+            assert!(block.crew_strip.is_empty());
             let person = &data.people_by_slot[&format!("{}:0", block.id)];
             assert_eq!(person.position, format!("Посада {i}-0"));
             assert_eq!(person.duties, "Обов’язки 0");
@@ -321,6 +350,9 @@ mod tests {
         let merges = read_merges(&mut archive).unwrap();
         let valid = parse_workspace(&rows, &merges).unwrap();
         assert_eq!(valid.authorized_strength, 41);
+        let crew = valid.blocks.iter().find(|b| b.kind == "crew").unwrap();
+        assert_eq!(crew.crew_strip, "4 прикз");
+        assert_eq!(crew.bro, "БРО-1");
         let title = rows[0].cells[0].value.clone();
         rows[0].cells[0].value = title.replace("14.12.2026", "31.11.2026");
         // The separate date in the parent heading must never rescue an invalid report date.
@@ -329,24 +361,24 @@ mod tests {
             .contains("дату"));
         rows[0].cells[0].value = title;
         let second = rows.iter().position(|r| r.number == 8).unwrap();
-        let original = rows[second].cells[12].value.clone();
-        rows[second].cells[12].value = rows[second - 1].cells[12]
+        let original = rows[second].cells[13].value.clone();
+        rows[second].cells[13].value = rows[second - 1].cells[13]
             .value
             .to_uppercase()
             .replace('’', "'");
         assert!(parse_workspace(&rows, &merges)
             .unwrap_err()
             .contains("однакове ПІБ"));
-        rows[second].cells[12].value.clear();
+        rows[second].cells[13].value.clear();
         assert!(parse_workspace(&rows, &merges)
             .unwrap_err()
             .contains("Загалом"));
-        rows[second].cells[12].value = original;
-        rows[second].cells[20].value.clear();
+        rows[second].cells[13].value = original;
+        rows[second].cells[21].value.clear();
         assert!(parse_workspace(&rows, &merges)
             .unwrap_err()
             .contains("Рядок 8"));
-        rows[second].cells[20].value = "Група А".into();
+        rows[second].cells[21].value = "Група А".into();
         assert!(parse_workspace(&rows, &merges)
             .unwrap_err()
             .contains("межу підрозділу"));

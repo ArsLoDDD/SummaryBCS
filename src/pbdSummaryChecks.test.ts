@@ -4,7 +4,7 @@ import {
   changeSources, editAddition, editSection, encodePbdSummary, generateParts, newPbdSummary,
   restorePbdSummary, summaryDocument, type PbdSummaryState, type SummarySource,
 } from "./pbdSummaryModel";
-import { locatePreviewRow, previewRequest } from "./pbdSummaryNavigation";
+import { locatePreviewRow, previewRequest, summaryFieldRequest } from "./pbdSummaryNavigation";
 
 const heading = "У межах смуги оборони 000 обр ТрО (БРО 1 б):";
 const other = "У межах БРО 33б 002 обр ТрО смуги оборони 002 обр ТрО:";
@@ -94,6 +94,40 @@ describe("Checks in the merged PBD", () => {
     const updated = editSection(s, "3.3", activity.auto.replaceAll(wrong, fixed));
     expect(part(updated, "3.3").details).toEqual([]);
     expect(part(editAddition(updated, "3.3", wrong), "3.3").details).toHaveLength(1);
+  });
+
+  it("зіставляє пропущені й підставлені значення зі своїми абзацами у 3.3", () => {
+    const state = batch(source("Група А", [
+      "Штурмові дії Група А по противнику не проводились.",
+      "Розвідка противника та виконання спланованих завдань Група А за період з 18:01 год 11.12.2026 по 18:00 год 12.12.2026 не здійснювалися.",
+      heading, "Перший запис не заповнено.", "Другий запис не заповнено.",
+    ].join("\n"), "Відсутні."));
+    const activity = part(state, "3.3");
+    const doc = summaryDocument(state);
+    const rows = doc.lines.map((line) => line.text);
+    expect(activity.details).toHaveLength(3);
+    for (const issue of activity.details!) {
+      const target = locatePreviewRow(rows, previewRequest(doc, activity, issue)!);
+      expect(target.exact).toBe(true);
+      expect(rows[target.index]).toBe(issue.line);
+    }
+    expect(activity.details![0].message).toContain("замовчуванням");
+  });
+
+  it("показує правильний блок підписанта й окрему останню сторінку без переносів Word", () => {
+    const state = batch(source("Група А", heading, "Відсутні."));
+    state.header.chiefRole = state.header.commanderRole = "Роль";
+    const doc = summaryDocument(state);
+    const rows = doc.lines.map((line) => line.text.replaceAll("\n", ""));
+    expect(locatePreviewRow(rows, summaryFieldRequest(doc, "chiefRank")!).index).toBe(rows.lastIndexOf("Роль"));
+    expect(locatePreviewRow(rows, summaryFieldRequest(doc, "commanderName")!).index).toBe(rows.indexOf("Роль"));
+    expect(locatePreviewRow(rows, summaryFieldRequest(doc, "author")!).index).toBe(rows.length - 1);
+  });
+
+  it("знаходить окремий рядок кожного підрозділу при однакових помилках у п. 7", () => {
+    const state = batch(...["А", "Б"].map((unit) => source(unit, heading + "\n" + row, bk + " – 2 шт.")));
+    const ledger = part(state, "7");
+    expect(ledger.details?.filter((item) => item.unit).map((item) => item.targetLine)).toEqual([1, 2]);
   });
 
   it("locates an expense missing in section 7 in the renumbered and cleaned detail", () => {

@@ -1220,9 +1220,18 @@ button:disabled {
   zoom: var(--bcs-table-zoom);
 }
 
+.crew-bcs-footer {
+  display: block;
+  padding: 16px;
+  text-align: center;
+  font-size: 15px;
+  color: #172b4d;
+  overflow-wrap: anywhere;
+}
+
 .bcs-editor-table {
   width: 100%;
-  min-width: 3324px;
+  min-width: 3474px;
   table-layout: fixed;
   border-collapse: collapse;
   border-spacing: 0;
@@ -1232,6 +1241,7 @@ button:disabled {
 }
 
 .bcs-editor-table .bcs-col-section { width: 130px; }
+.bcs-editor-table .bcs-col-strip { width: 150px; }
 .bcs-editor-table .bcs-col-position-name { width: 130px; }
 .bcs-editor-table .bcs-col-bro { width: 139px; }
 .bcs-editor-table .bcs-col-sector { width: 166px; }

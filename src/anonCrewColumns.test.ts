@@ -17,6 +17,12 @@ const table = (rows: string[][]): SourceFile => ({ name: "test.xlsx", kind: "tab
 const copy = (rows: string[][]) => anonymize([table(rows)], []).files[0].sheets[0];
 
 describe("crew sheet anonymization", () => {
+  it("masks both short names and keeps the crew total intact", () => {
+    const result = copy([full, row, ...totals, ["ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ БАТ ПОЛК - 12"]]);
+    expect(result.at(-1)?.[0]).toMatch(/^ЗАГАЛЬНА КІЛЬКІСТЬ ЕКІПАЖІВ ПІДР-ТЕСТ-\d+ - 12$/u);
+    expect(copy(result)).toEqual(result);
+  });
+
   it("handles merged rows, repeated headers, totals and the compact section", () => {
     const more = ["", "", "", "", "", "", "Зразок Ж", "Так", "Макет А-17 10\"\nІнший макет 12\"", "БГ"];
     const other = ["", "Пробний 01", "Форма 7", "Зразок Е", "БГ", "Інший макет (2 шт.)", "Перевірити текст"];

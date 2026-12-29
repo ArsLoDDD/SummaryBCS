@@ -140,6 +140,35 @@ describe("standalone PBD model", () => {
     expect(next.days["2026-12-09"].values.enemy_personnel).toBeUndefined();
     expect(openPbdDate(next, "2026-12-08", "ЗМІНЕНА НАЗВА").days["2026-12-08"]).toEqual(before.days["2026-12-08"]);
   });
+  it("uses the configured battalion on the first date without overriding a separately entered name or a cleared field", () => {
+    const first = "2026-12-07", second = "2026-12-08";
+    const state = createPbdWorkspace(first, "Рота", { battalionShortName: "  Бат А " });
+    const day = state.days[first];
+    expect(day.values.military_unit_short_name).toBe("Бат А");
+    expect(buildPbdDocument(day).values.battalion_short_name).toBe("Бат А");
+    expect(hasReportContent(day)).toBe(false);
+    day.values.battalion_short_name = "Назва у завданнях";
+    day.values.military_unit_short_name = "";
+    const next = openPbdDate(restorePbdWorkspace(state), second, "Рота", { battalionShortName: "Бат Б" });
+    expect(next.days[second].values).toMatchObject({ military_unit_short_name: "", battalion_short_name: "Назва у завданнях" });
+    expect(openPbdDate(next, first, "Рота", { battalionShortName: "Бат Б" }).days[first]).toEqual(day);
+  });
+  it("recovers battalion fields after visiting an empty day or an unrelated import, without copying the report", () => {
+    const blank = "2026-12-06", filled = "2026-12-07", imported = "2026-12-08", next = "2026-12-09";
+    const settings = { battalionShortName: "Бат А" };
+    const state = openPbdDate(createPbdWorkspace(blank, "Рота", settings), filled, "Рота", settings);
+    const names = { recipient: "Адресат", military_unit_short_name: "Бат Б", battalion_short_name: "Назва у завданнях" };
+    Object.assign(state.days[filled].values, names, { report_number: "432", ksp_name: "КСП", completeness: "75%" });
+    state.days[filled].events.push(createPbdEvent(filled));
+    state.days[imported] = { date: imported, importedWord: true, values: { unit_short_name: "Інша рота", recipient: "Інший адресат" }, events: [], shellings: [] };
+    for (const selectedDate of [blank, imported]) {
+      const restored = restorePbdWorkspace(JSON.parse(JSON.stringify({ ...state, selectedDate })));
+      const fresh = openPbdDate(restored, next, "Рота", settings);
+      expect(fresh.days[next]).toEqual({ date: next, values: { unit_short_name: "Рота", ...names }, events: [], shellings: [] });
+      expect(fresh.days[selectedDate]).toEqual(state.days[selectedDate]);
+      expect(openPbdDate(restored, next, "Третя рота", settings).days[next].values.recipient).toBeUndefined();
+    }
+  });
   it("reads every populated personnel category without altering BCS or flight data", () => {
     const blocks = ["crew", "attached", "temporary", "operationalSubordination"].map((kind) => createBlock(kind as Parameters<typeof createBlock>[0]));
     const people = Object.fromEntries(blocks.map((block, index) => [personKey(block.id, 0), { ...emptyPerson(block.id), fullName: "ПРИКЛАД " + index, rank: "солдат", callsign: "ТЕСТ-" + index }]));

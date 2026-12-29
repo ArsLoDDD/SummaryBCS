@@ -183,7 +183,7 @@ fn parse(rows: &mut [SheetRow], xml: &str) -> Result<Workbook, String> {
             if sections.is_empty() || !merges.is_empty() {
                 return Err(FORMAT.into());
             }
-            validate_text(title, "Нижній підпис", 510)?;
+            validate_text(title, "Нижній підпис", 550)?;
             return Ok(Workbook {
                 footer_label: title.to_owned(),
                 sections,

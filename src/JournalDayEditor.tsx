@@ -3,9 +3,10 @@ import { ArrowUpRight, BookOpen, Download, FileText, FolderOpen, Settings2 } fro
 import { displayCrewDate, validCrewDate } from "./crewRegister";
 import type { JournalEntry } from "./documentJournalModel";
 import type { DocumentRequisites } from "./documentRequisites";
-import { createJournalSheet, type JournalSheet } from "./journalSheet";
+import { hasReportContent } from "./documentArchive";
+import { buildJournalDay, syncJournalSheet, type JournalSheet } from "./journalSheet";
 import headings from "./journalHeadings.json";
-import type { PbdWorkspaceState } from "./pbdModel";
+import { shiftPbdDate, type PbdWorkspaceState } from "./pbdModel";
 import { registerWorkspaceFlush } from "./workspaceClose";
 import ReportDateControl from "./ReportDateControl";
 import type { EditorScrollMemory, useEditorScroll } from "./useEditorScroll";
@@ -48,9 +49,17 @@ function plainText(sheet: JournalSheet) {
 export default function JournalDayEditor({ date, sheets, entries, reports, settings, unitName, native, status,
   scrollMemory, fieldsViewport, initialView, onViewChange, disabled, onEdit, onSaveAs, onOpenFolder, onDate, onOpenPbd, onShowEntries }: DayProps) {
   const report = reports?.days[date];
-  const source = useMemo(() => createJournalSheet(date, report, entries, unitName, settings),
-    [date, report, entries, unitName, settings]);
-  const stored = sheets?.[date] ?? source;
+  const tomorrow = shiftPbdDate(date, 1);
+  const following = reports?.days[tomorrow];
+  const { sheet: source, review } = useMemo(() => buildJournalDay(date, report, entries, unitName, settings, following),
+    [date, report, entries, unitName, settings, following]);
+  const stored = sheets?.[date] ? syncJournalSheet(sheets[date], source) : source;
+  const sources = [
+    { period: "00:00–18:00", date, report },
+    { period: "18:01–23:59", date: tomorrow, report: following },
+  ].map((item) => ({ ...item, available: hasReportContent(item.report) }));
+  const incomplete = sources.some((item) => !item.available);
+  const reviewSections = [...new Set(review.map((item) => item.section))];
   const [failed, setFailed] = useState<JournalSheet | null>(null);
   const [partialTime, setPartialTime] = useState<string | null>(null);
   const [narrowView, setNarrowView] = useState<"editor" | "document">(initialView ?? "editor");
@@ -62,7 +71,6 @@ export default function JournalDayEditor({ date, sheets, entries, reports, setti
   const pending = !!failed || partialTime !== null;
   const printable = !!sheet.title.trim() && Object.values(sheet.fields).some((value) => value.trim());
   const count = entries.filter((entry) => entry.date === date).length;
-  const number = report?.values.report_number?.trim().replace(/^№\s*/u, "");
   const unit = report?.values.unit_short_name?.trim() || unitName;
   useEffect(() => {
     if (!pending) return;
@@ -91,10 +99,8 @@ export default function JournalDayEditor({ date, sheets, entries, reports, setti
         disabled={disabled || pending} onChange={(next) => { if (validCrewDate(next) && next !== date) onDate(next); }} />
     </header>
     <div className="pbd-toolbar">
-      <span className="pbd-period">{report
-        ? <button type="button" className="journal-source-link" disabled={disabled || pending} onClick={() => onOpenPbd(date)}>
-            ПБД{number && " №" + number} за {displayCrewDate(date)} <ArrowUpRight size={14} /></button>
-        : "За цю дату ПБД немає"}</span>
+      <span className="pbd-period">00:00–23:59{incomplete && " · Бракує даних ПБД"}
+        {reviewSections.length > 0 && " · Пунктів для звірки — " + reviewSections.length}</span>
       <button type="button" className="crew-button" disabled={disabled || pending} onClick={onShowEntries}>
         <BookOpen size={16} />Записи · {count}</button>
       <button type="button" className="crew-button" disabled={disabled || !native} onClick={onOpenFolder}>
@@ -115,6 +121,30 @@ export default function JournalDayEditor({ date, sheets, entries, reports, setti
     </div>
     <div className={"pbd-layout journal-day-layout pbd-show-" + narrowView}>
       <aside className="pbd-controls" {...fieldsViewport} aria-label="Заповнення ЖБД">
+        <section className="pbd-section journal-sources" aria-label="Джерела ЖБД">
+          <header><h3>Підсумкові донесення</h3></header>
+          <div className="pbd-section-content">
+            {sources.map((item) => {
+              const number = item.report?.values.report_number?.trim().replace(/^№\s*/u, "");
+              return <div key={item.date}>
+                <strong>{item.period}</strong>
+                {item.available ? <button type="button" className="journal-source-link" disabled={disabled || pending}
+                  onClick={() => onOpenPbd(item.date)}>ПБД{number && " №" + number} за {displayCrewDate(item.date)}
+                  <ArrowUpRight size={14} /></button> : <span>Немає ПБД за {displayCrewDate(item.date)}</span>}
+              </div>;
+            })}
+            {incomplete && <small>Коли з’явиться ПБД, журнал доповниться автоматично. Пункти з ручними правками збережуться.</small>}
+            {reviewSections.length > 0 && <div className="journal-review-links">Звірити пункти
+              {reviewSections.map((id) => <button key={id} type="button" onClick={() => {
+                const detail = document.getElementById("journal-review-" + id) as HTMLDetailsElement | null;
+                if (!detail) return;
+                detail.open = true;
+                detail.scrollIntoView({ block: "center", behavior: "smooth" });
+                detail.querySelector("summary")?.focus({ preventScroll: true });
+              }}>{id}</button>)}
+            </div>}
+          </div>
+        </section>
         <section className="pbd-section">
           <header><h3>Реквізити ЖБД</h3></header>
           <div className="pbd-section-content journal-day-heading">
@@ -127,6 +157,7 @@ export default function JournalDayEditor({ date, sheets, entries, reports, setti
           </div>
         </section>
         {headings.map(({ id, title, defaultText }) => {
+          const withheld = review.filter((item) => item.section === id);
           const text = sheet.fields[id];
           const from = source.fields[id];
           const same = from && text === from;
@@ -138,6 +169,11 @@ export default function JournalDayEditor({ date, sheets, entries, reports, setti
                 <textarea rows={Math.min(12, Math.max(2, text.split("\n").length + 1, Math.ceil(text.length / 48)))}
                   aria-label={title} disabled={disabled} value={text} onChange={(e) => changeField(id, e.target.value)}
                   placeholder={id === "6" || id === "10" ? "Вступ до підпунктів за потреби" : "Введіть текст"} /></label>
+              {withheld.length > 0 && <details className="journal-review" id={"journal-review-" + id}>
+                <summary>Звірити з ПБД · {withheld.length}</summary>
+                <small>За цими записами не вдалося точно визначити дані за календарну добу. Внесіть у пункт лише те, що стосується {displayCrewDate(date)}.</small>
+                {withheld.map((item, index) => <p key={index}><b>ПБД за {displayCrewDate(item.reportDate)}</b>{"\n"}{item.text}</p>)}
+              </details>}
               {from && !same && <details><summary>{fromTemplate ? "Порівняти з шаблоном" : "Порівняти з текстом за цю дату"}</summary>
                 <p>{from}</p><button type="button" className="crew-button" disabled={disabled}
                   onClick={() => changeField(id, from)}>Замінити лише цей пункт</button></details>}

@@ -13,7 +13,7 @@ import BrAcknowledgementPicker from "./BrAcknowledgementPicker";
 import DocumentJournal, { type JournalNavigation } from "./DocumentJournal";
 import { brReview } from "./brReview";
 import { displayCrewDate } from "./crewRegister";
-import type { PbdWorkspaceState } from "./pbdModel";
+import { shiftPbdDate, type PbdWorkspaceState } from "./pbdModel";
 import { isBrFormTemplate } from "./brFormModel";
 import { useBrTextCatalogState } from "./brTextCatalogWorkspace";
 import { EditorDialog } from "./EditorDialog";
@@ -394,7 +394,8 @@ export default function BrWorkspace({ source, archiveReports, active = true, onO
     if (disabled) return false;
     const current = workspaceRef.current;
     try {
-      const original = createJournalSheet(sheet.date, reports?.days[sheet.date], current.journal, shared?.unitName, shared?.documentRequisites);
+      const original = createJournalSheet(sheet.date, reports?.days[sheet.date], current.journal, shared?.unitName,
+        shared?.documentRequisites, reports?.days[shiftPbdDate(sheet.date, 1)]);
       const next = editJournalSheet(current.journalSheets?.[sheet.date], sheet, original);
       commit({ ...current, journalSheets: { ...current.journalSheets, [sheet.date]: next } });
       return true;

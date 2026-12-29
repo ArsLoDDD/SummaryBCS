@@ -59,11 +59,11 @@ fn semantic_category_does_not_depend_on_a_department_name() {
     assert_eq!(total(&sheet, "По списку"), 2);
     assert_eq!(total(&sheet, "Прикомандировані"), 1);
     assert!(sheet.contains("__BCS_KIND_V1"));
-    assert!(sheet.contains("$T$7:$T$9,&quot;attached&quot;"));
+    assert!(sheet.contains("$U$7:$U$9,&quot;attached&quot;"));
     assert!(sheet.contains(
-        "<c r=\"T8\" s=\"0\" t=\"inlineStr\"><is><t xml:space=\"preserve\">department</t>"
+        "<c r=\"U8\" s=\"0\" t=\"inlineStr\"><is><t xml:space=\"preserve\">department</t>"
     ));
-    assert!(!sheet.contains("$Q$7:$Q$9,&quot;&lt;&gt;Прикомандировані&quot;"));
+    assert!(!sheet.contains("$R$7:$R$9,&quot;&lt;&gt;Прикомандировані&quot;"));
 }
 
 #[test]
@@ -100,9 +100,9 @@ fn duplicate_names_use_one_unicode_normalized_key_before_export_and_in_formulas(
     let sheet = build_bcs_sheet(&prepared, &schema().unwrap()).unwrap();
     assert_eq!(total(&sheet, "Екіпажів (ос-загально)"), 1);
     assert_eq!(total(&sheet, "Екіпажів (загально)"), 4);
-    assert!(sheet.contains("$W$7:$W7"));
-    assert!(sheet.contains("<f t=\"shared\" si=\"3\" ref=\"W7:W11\">TRIM("));
-    assert!(sheet.contains("SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($W7,&quot;~&quot;,&quot;~~&quot;),&quot;*&quot;,&quot;~*&quot;),&quot;?&quot;,&quot;~?&quot;)"));
+    assert!(sheet.contains("$X$7:$X7"));
+    assert!(sheet.contains("<f t=\"shared\" si=\"3\" ref=\"X7:X11\">TRIM("));
+    assert!(sheet.contains("SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($X7,&quot;~&quot;,&quot;~~&quot;),&quot;*&quot;,&quot;~*&quot;),&quot;?&quot;,&quot;~?&quot;)"));
 }
 
 #[test]
@@ -243,9 +243,9 @@ fn acting_assignment_is_a_standalone_token_and_excel_keeps_it_dynamic() {
     assert_eq!(total(&sheet, "По списку"), 4);
     assert_eq!(total(&sheet, "Тимчасово прибулі з ТВО"), 3);
     assert_eq!(total(&sheet, "Тимчасово прибулі"), 5);
-    assert!(sheet.contains("<c r=\"U8\" s=\"0\"><f t=\"shared\" si=\"1\"/>"));
-    assert!(sheet.contains("<c r=\"V8\" s=\"0\" t=\"str\"><f t=\"shared\" si=\"2\"/>"));
-    assert!(sheet.contains("<f t=\"shared\" si=\"1\" ref=\"U7:U12\">IF($T7=&quot;temporaryActing&quot;,1,IF($T7=&quot;temporary&quot;,IF(ISNUMBER(SEARCH("));
+    assert!(sheet.contains("<c r=\"V8\" s=\"0\"><f t=\"shared\" si=\"1\"/>"));
+    assert!(sheet.contains("<c r=\"W8\" s=\"0\" t=\"str\"><f t=\"shared\" si=\"2\"/>"));
+    assert!(sheet.contains("<f t=\"shared\" si=\"1\" ref=\"V7:V12\">IF($U7=&quot;temporaryActing&quot;,1,IF($U7=&quot;temporary&quot;,IF(ISNUMBER(SEARCH("));
     assert!(sheet.contains("CHAR(11)"));
     assert!(sheet.contains("CHAR(12)"));
     assert!(sheet.contains("_xlfn.UNICHAR(160)"));
@@ -300,7 +300,7 @@ fn unicode_blank_minimum_fields_cannot_bypass_filled_export_validation() {
 #[test]
 fn dynamic_helper_formulas_stay_within_excels_nesting_limit() {
     let (spaces, acting) = temporary_acting_formulas(7);
-    let name = format!("TRIM({})", whitespace_formula("$M7"));
+    let name = format!("TRIM({})", whitespace_formula("$N7"));
     for formula in [spaces, acting, name] {
         let mut quoted = false;
         let mut depth = 0;
@@ -332,10 +332,10 @@ fn blank_template_counts_only_canonical_names_with_at_least_one_character() {
     let sheet = xml(&path);
     assert_eq!(total(&sheet, "По списку"), 0);
     assert_eq!(total(&sheet, "Загалом"), 0);
-    assert!(sheet.contains("COUNTIFS($W$7:$W$9,&quot;?*&quot;"));
-    assert!(sheet.contains("COUNTIF($W$7:$W$9,&quot;?*&quot;)"));
-    assert!(!sheet.contains("$W$7:$W$9,&quot;&lt;&gt;&quot;"));
-    for (column, id) in [('R', 0), ('U', 1), ('V', 2), ('W', 3)] {
+    assert!(sheet.contains("COUNTIFS($X$7:$X$9,&quot;?*&quot;"));
+    assert!(sheet.contains("COUNTIF($X$7:$X$9,&quot;?*&quot;)"));
+    assert!(!sheet.contains("$X$7:$X$9,&quot;&lt;&gt;&quot;"));
+    for (column, id) in [('S', 0), ('V', 1), ('W', 2), ('X', 3)] {
         assert!(sheet.contains(&format!(
             "<f t=\"shared\" si=\"{id}\" ref=\"{column}7:{column}9\">"
         )));
@@ -365,8 +365,8 @@ fn five_thousand_temporary_personnel_export_and_reopen_without_exceeding_safe_li
     assert_eq!(
         rows.iter()
             .filter(|row| row.number >= 7
-                && row.cells.get(19).is_some_and(|c| c.value == "temporary")
-                && row.cells.get(12).is_some_and(|c| !c.value.is_empty()))
+                && row.cells.get(20).is_some_and(|c| c.value == "temporary")
+                && row.cells.get(13).is_some_and(|c| !c.value.is_empty()))
             .count(),
         5000
     );
@@ -459,11 +459,11 @@ fn battalion_preserves_child_identity_and_parent_order_without_multiplying_staff
         row.cells[col].value.as_str()
     };
     for (offset, marker) in BATTALION_HEADERS.iter().enumerate() {
-        assert_eq!(at(4, offset + 23), *marker);
+        assert_eq!(at(4, offset + 24), *marker);
     }
     let sheet = xml(&path);
     assert_eq!(at(6, 0), "Батальйон");
-    assert_eq!(sheet.matches(BATTALION_HEADING_MARKER).count(), 5); // Q1 plus four bands
+    assert_eq!(sheet.matches(BATTALION_HEADING_MARKER).count(), 5); // R1 plus four bands
     assert!(sheet.contains(r#"<pane ySplit="6" topLeftCell="A7""#));
     for (number, id, strength, label) in [
         (7, "management", 1, "Управління батальйону"),
@@ -473,14 +473,14 @@ fn battalion_preserves_child_identity_and_parent_order_without_multiplying_staff
     ] {
         let row = rows.iter().find(|item| item.number == number).unwrap();
         assert_eq!(row.cells[0].style, Some(6));
-        assert!(sheet.contains(&text_cell(15, number, "", 6)));
+        assert!(sheet.contains(&text_cell(16, number, "", 6)));
         assert_eq!(at(number, 0), label);
-        assert_eq!(at(number, 25), BATTALION_HEADING_MARKER);
+        assert_eq!(at(number, 26), BATTALION_HEADING_MARKER);
         assert_eq!(
             crate::bcs_rules::battalion_heading(row).unwrap(),
             Some((id.into(), strength))
         );
-        assert!(sheet.contains(&format!(r#"<mergeCell ref="A{number}:P{number}"/>"#)));
+        assert!(sheet.contains(&format!(r#"<mergeCell ref="A{number}:Q{number}"/>"#)));
     }
     assert_eq!(at(8, 0), "Управління батальйону");
     assert_eq!(at(10, 0), "Штаб");
@@ -490,12 +490,12 @@ fn battalion_preserves_child_identity_and_parent_order_without_multiplying_staff
     assert_eq!(at(14, 0), "Управління роти");
     assert_eq!(at(16, 0), "Управління роти");
     assert!(sheet.contains(r#"<mergeCell ref="A12:A13"/>"#));
-    assert!(sheet.contains(r#"sqref="L8:L8 L10:L10 L12:L14 L16:L16""#));
-    assert!(sheet.contains(r#"sqref="O8:O8 O10:O10 O12:O14 O16:O16""#));
-    assert!(sheet.contains(r#"sqref="A8:P8 A10:P10 A12:P14 A16:P16""#));
-    assert!(sheet.contains(r#"<f t="shared" si="11" ref="W12:W14">TRIM("#));
-    assert!(sheet.contains(r#"<c r="W14" s="0" t="str"><f t="shared" si="11"/>"#));
-    assert!(sheet.contains("COUNTIF($W$7:$W$16,&quot;?*&quot;)"));
+    assert!(sheet.contains(r#"sqref="M8:M8 M10:M10 M12:M14 M16:M16""#));
+    assert!(sheet.contains(r#"sqref="P8:P8 P10:P10 P12:P14 P16:P16""#));
+    assert!(sheet.contains(r#"sqref="A8:Q8 A10:Q10 A12:Q14 A16:Q16""#));
+    assert!(sheet.contains(r#"<f t="shared" si="11" ref="X12:X14">TRIM("#));
+    assert!(sheet.contains(r#"<c r="X14" s="0" t="str"><f t="shared" si="11"/>"#));
+    assert!(sheet.contains("COUNTIF($X$7:$X$16,&quot;?*&quot;)"));
     for (row, id, strength) in [
         (8, "management", "1"),
         (10, "staff", "3"),
@@ -504,17 +504,17 @@ fn battalion_preserves_child_identity_and_parent_order_without_multiplying_staff
         (14, "company1", "8"),
         (16, "company2", "9"),
     ] {
-        assert_eq!(at(row, 23), id);
-        assert_eq!(at(row, 24), strength);
+        assert_eq!(at(row, 24), id);
+        assert_eq!(at(row, 25), strength);
         let data = rows.iter().find(|item| item.number == row).unwrap();
         assert_eq!(
             crate::bcs_rules::battalion_row(data).unwrap(),
-            (id.into(), strength.parse().unwrap(), at(row, 25).into())
+            (id.into(), strength.parse().unwrap(), at(row, 26).into())
         );
     }
     for number in [12, 13] {
-        assert_eq!(at(number, 16), "Група А");
-        assert_eq!(at(number, 25), "Група А");
+        assert_eq!(at(number, 17), "Група А");
+        assert_eq!(at(number, 26), "Група А");
     }
     // Totals for independent company files are already included in the
     // global headcount. Legacy child subtotals must not overwrite it.
@@ -594,8 +594,8 @@ fn battalion_accepts_missing_legacy_subtotals_but_requires_a_global_staffing_fig
     export_filled(battalion_request(&path, vec![unit], people.clone(), 200)).unwrap();
     let sheet = xml(&path);
     assert_eq!(total(&sheet, "По штату"), 200);
-    assert!(sheet.contains(&number_cell(24, 7, 0, 0)));
-    assert!(sheet.contains(&number_cell(24, 8, 0, 0)));
+    assert!(sheet.contains(&number_cell(25, 7, 0, 0)));
+    assert!(sheet.contains(&number_cell(25, 8, 0, 0)));
     let mut company = request(
         &path,
         vec![block("a", "companyManagement", "Управління роти", 1)],
@@ -663,10 +663,10 @@ fn full_battalion_export_keeps_every_child_and_person_in_editor_order_across_all
         for label in ["Б", "А"] {
             for index in (1..=50).rev() {
                 let row = body.next().unwrap();
-                assert_eq!(row.cells[23].value, unit);
-                assert_eq!(row.cells[25].value, format!("Група {label}"));
+                assert_eq!(row.cells[24].value, unit);
+                assert_eq!(row.cells[26].value, format!("Група {label}"));
                 assert_eq!(
-                    row.cells[12].value,
+                    row.cells[13].value,
                     format!("ЗАПИС-{unit}-{label}-{index}").to_uppercase()
                 );
             }
@@ -677,5 +677,5 @@ fn full_battalion_export_keeps_every_child_and_person_in_editor_order_across_all
     assert_eq!(total(&sheet, "По списку"), 1200);
     assert_eq!(total(&sheet, "Загалом"), 1200);
     assert_eq!(total(&sheet, "Група Б"), 600);
-    assert_eq!(sheet.matches(BATTALION_HEADING_MARKER).count(), 13); // Q1 and 12 bands
+    assert_eq!(sheet.matches(BATTALION_HEADING_MARKER).count(), 13); // R1 and 12 bands
 }

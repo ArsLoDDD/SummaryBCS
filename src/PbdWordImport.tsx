@@ -1,18 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FileInput, FileText, LoaderCircle } from "lucide-react";
+import { FileInput, FileText, LoaderCircle, Search } from "lucide-react";
 import { EditorDialog } from "./EditorDialog";
 import { notifyTransient } from "./notifications";
 import { parseEditorPbd, type EditorPbdImport } from "./pbdEditorImport";
-import type { ImportedPbdText } from "./pbdSummaryParse";
-import { pbdDisplayDate, pbdExportIssues, type PbdDay, type PbdWorkspaceState } from "./pbdModel";
+import { sourceWarningLinks, type ImportedPbdText } from "./pbdSummaryParse";
+import { buildPbdPreview, pbdDisplayDate, pbdDocumentPages, pbdValidationIssues, type PbdDay, type PbdIssueTarget, type PbdWorkspaceState } from "./pbdModel";
+import { highlightPbdRow, PbdEditorTextPages, previewRows } from "./PbdPreviewPages";
+import { locatePbdPreviewRow } from "./pbdPreviewNavigation";
 import { nativeFileDropAction } from "./summaryFiles";
 import { useNativeFileDrop } from "./useNativeFileDrop";
 import { copyPbdDayToDate } from "./pbdDateCopy";
 import { PbdReportDate, usePbdReportDate } from "./PbdReportDate";
 
+type ImportTarget = PbdIssueTarget | { section: string };
 type Preview = EditorPbdImport & { path: string };
 const input = [{ name: "ПБД у Word", extensions: ["doc", "docx"] }];
 
@@ -88,7 +91,7 @@ export function PbdWordImport({ active, windowDrop = false, disabled, workspace,
   }
 
   const day = preview?.day;
-  const missing = day ? pbdExportIssues(day) : [];
+
   return <>
     <button type="button" className="crew-button" disabled={!eligible} onClick={() => void choose()}
       title="Виберіть ротний ПБД у DOC або DOCX чи перетягніть його у вікно редактора">
@@ -107,10 +110,39 @@ export function PbdWordImport({ active, windowDrop = false, disabled, workspace,
       </div></div>
       <PbdReportDate choice={choice} disabled={disabled || busy} />
       <p>Текст відкриється в полях редактора без прив’язки до довідників. Для Word діятиме шаблон програми. Денний файл в архіві ПБД оновиться автоматично.</p>
-      {!!preview.warnings.length && <ul className="pbd-import-warning">{preview.warnings.map((msg, i) => <li key={i}>{msg}</li>)}</ul>}
-      {!!missing.length && <details><summary>Перед експортом треба перевірити · {missing.length}</summary>
-        <ul>{missing.map((msg, i) => <li key={i}>{msg}</li>)}</ul></details>}
+      <PbdImportChecks preview={preview} date={choice.valid ? choice.date : day.date} />
       {error && <p className="pbd-import-warning" role="alert">{error}</p>}
     </EditorDialog>}
+  </>;
+}
+
+// Do not replace the open draft just to inspect a problem in an incoming file.
+function PbdImportChecks({ preview, date }: { preview: Preview; date: string }) {
+  const area = useRef<HTMLDivElement>(null);
+  const [focus, setFocus] = useState<ImportTarget>();
+  const day = useMemo(() => date === preview.day.date ? preview.day : copyPbdDayToDate(preview.day, date), [date, preview]);
+  const missing = useMemo(() => pbdValidationIssues(day), [day]);
+  useEffect(() => {
+    if (!focus || !area.current) return;
+    const { rows, elements } = previewRows(area.current, false);
+    const row = elements[locatePbdPreviewRow(rows, buildPbdPreview(day), focus)];
+    if (row) return highlightPbdRow(row);
+    notifyTransient("warning", "Не вдалося знайти цей рядок у перегляді документа.");
+  }, [focus, day]);
+  const link = (message: string, target?: ImportTarget) => target
+    ? <button type="button" className="pbd-show-issue" title="Показати у перегляді" onClick={() => setFocus({ ...target })}>
+      <Search size={14} aria-hidden /><span>{message}</span>
+    </button> : message;
+  return <>
+    {!!preview.warnings.length && <ul className="pbd-import-warning">
+      {preview.warnings.flatMap(sourceWarningLinks).map(({ message, section, field }, i) =>
+        <li key={i}>{link(message, section ? { section } : field ? { field } : preview.targets.get(message))}</li>)}
+    </ul>}
+    {!!missing.length && <details><summary>Перед експортом треба перевірити · {missing.length}</summary>
+      <ul>{missing.map((issue, i) => <li key={i}>{link(issue.message, issue)}</li>)}</ul></details>}
+    {focus && <div className="pbd-preview-viewport pbd-import-preview" ref={area} role="region"
+      aria-label="Перегляд перед імпортом" tabIndex={0}>
+      <PbdEditorTextPages pages={pbdDocumentPages(day)} fontSize={15} />
+    </div>}
   </>;
 }

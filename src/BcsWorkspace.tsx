@@ -57,6 +57,7 @@ import {
   BLOCK_TYPES,
   CREW_STATUSES,
   CREW_READINESS_OPTIONS,
+  CREW_STRIP_OPTIONS,
   LOCATIONS,
   RANKS,
   STRUCTURE_TYPES,
@@ -225,13 +226,14 @@ function blockTableClass(kind: BlockKind): string {
   return "block-section";
 }
 
-// Extra editor column beside the status. The legacy Excel columns keep their original indices.
-const editorHeaders = [...BCS_HEADERS.slice(0, 8), "БГ", ...BCS_HEADERS.slice(8)];
+// Readiness is shown beside the status in the editor and after the hidden helpers in Excel.
+const editorHeaders = BCS_HEADERS.flatMap((header) => header === "Статус Екіпажу" ? [header, "БГ"] : [header]);
 
 function BcsColGroup() {
   return (
     <colgroup>
       <col className="bcs-col-section" />
+      <col className="bcs-col-strip" />
       <col className="bcs-col-position-name" />
       <col className="bcs-col-bro" />
       <col className="bcs-col-sector" />
@@ -336,10 +338,10 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   const crewDay = crewBcsDays[reportDate];
   const [crewUnit, setCrewUnit] = useState("");
   const crewView = isEditor && currentView === "bcs" && crewTab;
-  const seniorUnitShortName = documentRequisites.seniorUnitShortName;
+  const { seniorUnitShortName, battalionShortName, regimentShortName } = documentRequisites;
   const crewSheet = useMemo(() => crewView && active
-    ? crewBcsModel({ unitName, seniorUnitShortName, reportDate, data: editorData, flightPlanByBlock, day: crewDay }, structureType === "battalion" ? crewUnit : "")
-    : null, [active, crewView, unitName, seniorUnitShortName, reportDate, editorData, flightPlanByBlock, structureType, crewUnit, crewDay]);
+    ? crewBcsModel({ unitName, seniorUnitShortName, battalionShortName, regimentShortName, structureType, reportDate, data: editorData, flightPlanByBlock, day: crewDay }, structureType === "battalion" ? crewUnit : "")
+    : null, [active, crewView, unitName, seniorUnitShortName, battalionShortName, regimentShortName, reportDate, editorData, flightPlanByBlock, structureType, crewUnit, crewDay]);
   const dataNavigation = useRef<BcsDataNavigation | null>(null);
   const [scrollMemory] = useState<EditorScrollMemory>(() => new Map());
   const [sheetUnit, setSheetUnit] = useState("management");
@@ -1282,7 +1284,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
               <BcsColGroup />
               <thead>
                 <tr className="bcs-sheet-title-row">
-                  <th colSpan={11}>
+                  <th colSpan={editorHeaders.length - 6}>
                     <div className="bcs-sheet-title">
                       <strong>БЧС</strong>
                       <div className="bcs-unit-title-line">
@@ -1374,27 +1376,40 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                                   )}
                                 </div>
                               </td>
-                              <td rowSpan={rowCount} className="bcs-block-cell">
-                                <input
-                                  aria-label="Назва позиції"
-                                  value={block.positionName}
-                                  onChange={(event) => updateBlock(block.id, "positionName", event.target.value)}
-                                  placeholder="Назва позиції"
-                                />
+                              <td rowSpan={rowCount} className="bcs-block-cell bcs-status-cell">
+                                {block.kind === "crew" ? (
+                                  <CustomSelect portal ariaLabel={"Смуга екіпажу " + block.name} placeholder="Оберіть смугу"
+                                    value={block.crewStrip ?? ""} options={CREW_STRIP_OPTIONS}
+                                    onChange={(value) => updateBlock(block.id, "crewStrip", value)} />
+                                ) : <span className="bcs-empty-value">—</span>}
                               </td>
                               <td rowSpan={rowCount} className="bcs-block-cell">
+                                {block.kind === "crew" ? (
+                                  <input
+                                    aria-label="Назва позиції"
+                                    value={block.positionName}
+                                    onChange={(event) => updateBlock(block.id, "positionName", event.target.value)}
+                                    placeholder="Назва позиції"
+                                  />
+                                ) : <span className="bcs-empty-value">—</span>}
+                              </td>
+                              <td rowSpan={rowCount} className="bcs-block-cell">
+                                {block.kind === "crew" ? (
                                   <input
                                     aria-label="БРО"
                                     value={block.bro}
                                     onChange={(event) => updateBlock(block.id, "bro", event.target.value)}
                                   />
+                                ) : <span className="bcs-empty-value">—</span>}
                               </td>
                               <td rowSpan={rowCount} className="bcs-block-cell">
+                                {block.kind === "crew" ? (
                                   <input
                                     aria-label="Сектор роботи"
                                     value={block.workSector}
                                     onChange={(event) => updateBlock(block.id, "workSector", event.target.value)}
                                   />
+                                ) : <span className="bcs-empty-value">—</span>}
                               </td>
                               <td rowSpan={rowCount} className="bcs-block-cell">
                                 {block.kind === "crew" ? (
@@ -1509,7 +1524,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
               <tbody>
                 <tr className="bcs-summary-gap"><td colSpan={editorHeaders.length} /></tr>
                 <tr className="bcs-summary-title-row">
-                  <td colSpan={4} />
+                  <td colSpan={5} />
                   <td className="bcs-summary-title">БЧС {unitName.trim() || "Підрозділ"}:</td>
                   <td />
                   <td colSpan={3} />
@@ -1522,7 +1537,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                 </tr>
                 {Array.from({ length: sheetSummary.rowCount }, (_, index) => (
                   <tr className="bcs-summary-data-row" key={`summary-${index}`}>
-                    <td colSpan={4} />
+                    <td colSpan={5} />
                     {sheetSummary.main[index] ? (
                       <>
                         <td className="bcs-summary-cell">{sheetSummary.main[index][0]}</td>
@@ -1719,14 +1734,24 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                       placeholder={blockNamePlaceholder(block.kind)}
                     />
                   </label>
-                  <label className="field">
-                    <span>Назва позиції</span>
-                    <input
-                      value={block.positionName}
-                      onChange={(event) => updateBlock(block.id, "positionName", event.target.value)}
-                      placeholder="Введіть назву позиції"
-                    />
-                  </label>
+                  {block.kind === "crew" && (
+                    <label className="field">
+                      <span>Смуга</span>
+                      <CustomSelect portal ariaLabel={"Смуга екіпажу " + block.name} placeholder="Оберіть смугу"
+                        value={block.crewStrip ?? ""} options={CREW_STRIP_OPTIONS}
+                        onChange={(value) => updateBlock(block.id, "crewStrip", value)} />
+                    </label>
+                  )}
+                  {block.kind === "crew" && (
+                    <label className="field">
+                      <span>Назва позиції</span>
+                      <input
+                        value={block.positionName}
+                        onChange={(event) => updateBlock(block.id, "positionName", event.target.value)}
+                        placeholder="Введіть назву позиції"
+                      />
+                    </label>
+                  )}
                   <label className="field">
                     <span>{block.kind === "crew" ? "Кількість в/с" : "Кількість людей"}</span>
                     <NumberStepper

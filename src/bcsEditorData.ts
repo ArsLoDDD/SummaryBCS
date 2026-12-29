@@ -11,6 +11,7 @@ import {
   formatFullName,
   isValidAttachedFrom,
   isCrewReadiness,
+  isCrewStrip,
   isSingletonBlockKind,
   normalizeLegacyBlockName,
   normalizedSlots,
@@ -141,20 +142,24 @@ function hasPositionData(position: Omit<BcsPosition, "id">): boolean {
   return [position.name, position.bro, position.workSector].some((value) => value.trim());
 }
 
-function projectPositions(data: BcsEditorData): BcsEditorData {
-  const positionsById = new Map(data.positions.map((position) => [position.id, position]));
-  return {
-    ...data,
-    blocks: data.blocks.map((block) => {
-      const position = positionsById.get(data.positionByBlock[block.id]);
-      return position
-        ? { ...block, positionName: position.name, bro: position.bro, workSector: position.workSector }
-        : block;
-    }),
-  };
+function withoutPosition(block: StructureBlock): StructureBlock {
+  return { ...block, positionName: "", bro: "", workSector: "" };
 }
 
-/** Migrate saved table-only drafts while retaining the same canonical export fields. */
+function projectPositions(data: BcsEditorData): BcsEditorData {
+  const positionsById = new Map(data.positions.map((position) => [position.id, position]));
+  const positionByBlock: Record<string, string> = {};
+  const blocks = data.blocks.map((block) => {
+    if (block.kind !== "crew") return withoutPosition(block);
+    const position = positionsById.get(data.positionByBlock[block.id]);
+    if (!position) return block;
+    positionByBlock[block.id] = position.id;
+    return { ...block, positionName: position.name, bro: position.bro, workSector: position.workSector };
+  });
+  return { ...data, blocks, positionByBlock };
+}
+
+/** Retain legacy positions in the directory before removing non-crew links. */
 export function normalizeEditorData(
   blocks: StructureBlock[],
   peopleBySlot: Record<string, PersonInput>,
@@ -214,6 +219,7 @@ export function normalizeEditorData(
       workSector: uppercase(block.workSector),
     };
     if (next.kind !== "crew" || !isCrewReadiness(next.readiness)) delete next.readiness;
+    if (next.kind !== "crew" || !isCrewStrip(next.crewStrip)) delete next.crewStrip;
     const linkedId = text(links[block.id]);
     if (usedIds.has(linkedId)) {
       positionByBlock[block.id] = linkedId;
@@ -300,6 +306,10 @@ export function updateEditorBlock(data: BcsEditorData, id: string, patch: Partia
   }
   const nextBlock = { ...block, ...patch, id, slots };
   if (nextBlock.kind !== "crew" || !isCrewReadiness(nextBlock.readiness)) delete nextBlock.readiness;
+  if (nextBlock.kind === "crew" && patch.crewStrip && !isCrewStrip(patch.crewStrip)) {
+    throw new Error("Оберіть смугу зі списку.");
+  }
+  if (nextBlock.kind !== "crew" || !isCrewStrip(nextBlock.crewStrip)) delete nextBlock.crewStrip;
   const moved = nextBlock.battalionUnit !== block.battalionUnit;
   if (moved) {
     const sibling = data.blocks.find((item) => item.battalionUnit === nextBlock.battalionUnit);
@@ -343,6 +353,12 @@ export function updateEditorBlock(data: BcsEditorData, id: string, patch: Partia
       return Number(key.slice(id.length + 1)) < slots;
     })) };
   }
+  // A kind change must never write the old crew's fields back to a position
+  // shared by other crews, even if the dialog submitted the whole block.
+  if (nextBlock.kind !== "crew") {
+    return data.positionByBlock[id] || nextBlock.positionName || nextBlock.bro || nextBlock.workSector
+      ? setEditorBlockPosition(next, id, null) : next;
+  }
   if (patch.positionName === undefined && patch.bro === undefined && patch.workSector === undefined) return next;
   const positionId = data.positionByBlock[id];
   if (positionId && data.positions.some((position) => position.id === positionId)) {
@@ -362,14 +378,15 @@ export function updateEditorBlock(data: BcsEditorData, id: string, patch: Partia
 }
 
 export function setEditorBlockPosition(data: BcsEditorData, blockId: string, positionId: string | null): BcsEditorData {
-  requireBlock(data, blockId);
+  const block = requireBlock(data, blockId);
+  if (positionId !== null && block.kind !== "crew") throw new Error("Позицію можна призначити лише екіпажу.");
   const positionByBlock = { ...data.positionByBlock };
   if (positionId === null) {
     delete positionByBlock[blockId];
     return {
       ...data,
       positionByBlock,
-      blocks: data.blocks.map((block) => block.id === blockId ? { ...block, positionName: "", bro: "", workSector: "" } : block),
+      blocks: data.blocks.map((block) => block.id === blockId ? withoutPosition(block) : block),
     };
   }
   if (!data.positions.some((position) => position.id === positionId)) throw new Error("Позицію не знайдено.");
@@ -394,7 +411,7 @@ export function removeEditorPosition(data: BcsEditorData, id: string): BcsEditor
     ...data,
     positions: data.positions.filter((position) => position.id !== id),
     positionByBlock: Object.fromEntries(Object.entries(data.positionByBlock).filter(([, positionId]) => positionId !== id)),
-    blocks: data.blocks.map((block) => detachedBlockIds.has(block.id) ? { ...block, positionName: "", bro: "", workSector: "" } : block),
+    blocks: data.blocks.map((block) => detachedBlockIds.has(block.id) ? withoutPosition(block) : block),
   };
 }
 
