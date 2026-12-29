@@ -69,6 +69,16 @@ describe("individual Summary pay periods", () => {
     expect(review).not.toContain("06.12.2026");
   });
 
+  it("previews restored dates using the same imported and manual choices as the grid", () => {
+    const imported = { ...cells[0], active: false, imported: "ЛІК" as const };
+    const person = { ...row, cells: [imported, { ...imported, date: date(2), manual: "БР" as const }] };
+    expect(render({ periods: [{ from: date(3) }] }, person)).toContain("Днів із позначкою 0");
+    const review = render({ periods: [{ from: date(1) }] }, person).split("<summary>")[1];
+    expect(review).toContain("<strong>ЛІК</strong>");
+    expect(review).toContain("<strong>100</strong>");
+    expect(review).not.toContain("<strong>30</strong>");
+  });
+
   it("keeps typed unit names and manual day overrides apart from automatic choices", () => {
     const person = { ...row, cells: [cells[0], { ...cells[1], manual: "ЛІК" as const }, cells[2]] };
     const html = render({ units: [{ from: date(1), unit: "Окрема група" }] }, person);

@@ -46,6 +46,8 @@ export function isValidAttachedFrom(value: unknown): value is string {
 }
 
 export interface PersonInput {
+  /** Local evidence of edits to the same card. Never part of the workbook. */
+  paymentAliases?: import("./paymentAliases").PaymentAlias[];
   /** Local battalion record. Never included in the BCS spreadsheet. */
   staffSince?: string;
   territory?: string;
@@ -470,9 +472,10 @@ export function peopleForExport(
   return blocks.flatMap((block) =>
     orderedPersonSlots(block, peopleBySlot).map((index) => {
       const person = peopleBySlot[personKey(block.id, index)] ?? emptyPerson(block.id);
-      if (person.positionIndex === undefined && person.staffSince === undefined
+      if (person.paymentAliases === undefined && person.positionIndex === undefined && person.staffSince === undefined
         && person.territory === undefined && person.serviceHistory === undefined) return person;
       const exported = { ...person };
+      delete exported.paymentAliases;
       delete exported.positionIndex;
       delete exported.staffSince;
       delete exported.territory;

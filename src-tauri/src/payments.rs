@@ -10,6 +10,7 @@ use std::{
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 mod summary;
+pub(crate) mod table;
 
 const DUTY_REPORT_TEMPLATE: &[u8] =
     include_bytes!("../resources/payments-duty-report-template.xlsx");

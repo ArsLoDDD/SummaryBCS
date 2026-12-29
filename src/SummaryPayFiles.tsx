@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { displayCrewDate, validCrewDate } from "./crewRegister";
 import { EditorDialog } from "./EditorDialog";
+import { paymentMonthLabel } from "./paymentsModel";
 import { fileLabel, initialSelection, payFileCount, type PayImportItem } from "./summaryPayImport";
 import { paySourceKey } from "./summaryPayStorage";
 import type { PaySourceIndex } from "./summaryPayModel";
@@ -70,33 +71,47 @@ export function PayBatchDialog({ items, onClose, onApply, onDiscard }: {
   </EditorDialog>;
 }
 
-export function PaySourcesDialog({ files, index, onClose, onRemove }: {
+export function PaySourcesDialog({ files, index, onClose, onRemove, table }: {
+  table?: { month: string; count: number; remove: () => void };
   files: PayFile[]; index: PaySourceIndex; onClose: () => void; onRemove: (file: PayFile) => void;
 }) {
   const [remove, setRemove] = useState<PayFile>();
+  const [removeTable, setRemoveTable] = useState(false);
   const [query, setQuery] = useState("");
   const search = query.trim().toLocaleLowerCase("uk");
   const shown = files.filter((f) => [f.fileName, f.date, displayCrewDate(f.date), fileLabel(f)].join(" ").toLocaleLowerCase("uk").includes(search));
+  if (table && removeTable) return <EditorDialog title={"Вилучити імпортовані виплати за " + paymentMonthLabel(table.month) + "?"}
+    className="sp-dialog" destructive submitLabel="Вилучити таблицю" onClose={() => setRemoveTable(false)}
+    onSubmit={(e) => { e.preventDefault(); table.remove(); }}>
+    <p>Буде вилучено дані всіх таблиць Редактора за цей місяць. Люди, яких немає у БЧС, зникнуть з екрана.
+      Збережені БЧС, ПБД, картки й ручні правки залишаться.</p>
+  </EditorDialog>;
   if (remove) return <EditorDialog title="Вилучити джерело з обліку?" className="sp-dialog" destructive submitLabel="Вилучити"
     onClose={() => setRemove(undefined)} onSubmit={(e) => { e.preventDefault(); onRemove(remove); }}>
     <FileInfo file={remove} />
     <p>Програма перерахує дні за рештою файлів. Люди, які були тільки в цьому БЧС, зникнуть із таблиці. Їхні ручні правки й періоди залишаться для повторного імпорту. Файл на диску збережеться.</p>
   </EditorDialog>;
-  return <EditorDialog title={"Джерела за всі місяці · " + files.length} className="sp-dialog" onClose={onClose} showCancel={false}
+  return <EditorDialog title={"Джерела виплат · " + (files.length + (table ? 1 : 0))} className="sp-dialog" onClose={onClose} showCancel={false}
     submitLabel="Закрити" onSubmit={(e) => { e.preventDefault(); onClose(); }}>
     {!!index.unmatched.length && <details className="sp-callout sp-warn" open>
       <summary>ПІБ із ПБД без збігу в БЧС · {index.unmatched.length}</summary>
       <p>Додайте БЧС із повним ПІБ. Після збігу програма підставить записи автоматично.</p>
       <ul>{index.unmatched.map(({ name, dates }) => <li key={name}>{name} · {dates.map(displayCrewDate).join(", ")}</li>)}</ul>
     </details>}
-    <label className="bcs-data-field"><span>Знайти документ</span>
-      <input type="search" value={query} placeholder="Дата, назва або тип" onChange={(e) => setQuery(e.target.value)} /></label>
+    {table && <div className="sp-file">
+      <div className="sp-file-info"><strong>Виплати з Редактора · {paymentMonthLabel(table.month)}</strong>
+        <small>Імпортовані таблиці за вибраний місяць · осіб {table.count}</small></div>
+      <button type="button" className="bcs-data-icon-button bcs-data-delete" aria-label="Вилучити імпортовані виплати за місяць"
+        onClick={() => setRemoveTable(true)}><Trash2 size={16} /></button>
+    </div>}
+    {!!files.length && <label className="bcs-data-field"><span>Знайти документ</span>
+      <input type="search" value={query} placeholder="Дата, назва або тип" onChange={(e) => setQuery(e.target.value)} /></label>}
     <div className="sp-file-list">{[...shown].reverse().map((file) => <div className="sp-file" key={paySourceKey(file)}>
       <FileInfo file={file} />
       <button type="button" className="bcs-data-icon-button bcs-data-delete" aria-label={"Вилучити " + file.fileName}
         onClick={() => setRemove(file)}><Trash2 size={16} /></button>
     </div>)}</div>
-    {!shown.length && <p>Документів не знайдено.</p>}
+    {!!files.length && !shown.length && <p>Документів не знайдено.</p>}
   </EditorDialog>;
 }
 

@@ -144,7 +144,7 @@ export function payReportPreview(state: SummaryPayState, rows: PayRow[], index: 
     const rank = person?.rank || row.rank;
     if (!rank) warn("У БЧС не заповнено звання.");
     order.set(id, row.placementByUnit?.get(lastUnit)?.order ?? Number.MAX_SAFE_INTEGER);
-    people.push({ id, fullName, rank, taxId, position: person?.position ?? "", days,
+    people.push({ id, fullName, rank, taxId, position: person?.position || (history?.ambiguousName ? "" : history?.editor?.position) || "", days,
       category: state.reportPeople?.[id]?.attachedMonths?.includes(state.month) ? "attached" : "regular",
       includedInReport: true, discipline: included.has("sanctions") && has.has("sanctions") ? sanction?.order ?? "" : "" });
   }

@@ -77,7 +77,7 @@ export function serializeSummaryPay(state: SummaryPayState): string {
   const review = state.review?.length ? state.review.map(pack) : undefined;
   return JSON.stringify({ version: 1, month: state.month, defaultStart: state.defaultStart, files, review,
     dictionary: [...index.keys()], profiles: state.profiles, edits: state.edits,
-    reportPeople: state.reportPeople, reportMonths: state.reportMonths });
+    reportPeople: state.reportPeople, reportMonths: state.reportMonths, editorTables: state.editorTables });
 }
 
 export function restoreSummaryPay(raw: unknown): SummaryPayState {
@@ -143,6 +143,41 @@ export function restoreSummaryPay(raw: unknown): SummaryPayState {
     }
   }
   const state: SummaryPayState = { version: 1, month: raw.month, defaultStart, files, profiles, edits, ...(review?.length ? { review } : {}) };
+  if (raw.editorTables !== undefined) {
+    if (!object(raw.editorTables)) invalid();
+    state.editorTables = {};
+    for (const [month, rows] of Object.entries(raw.editorTables)) {
+      if (!validPaymentMonth(month) || !Array.isArray(rows) || rows.length > 20000) invalid();
+      const names = new Set<string>();
+      const editorIds = new Set<string>();
+      state.editorTables[month] = rows.map((row) => {
+        if (!object(row) || !object(row.days)) invalid();
+        const id = string(row.id, true), editorId = string(row.editorId, true), fullName = string(row.fullName, true);
+        checkPersonId(id);
+        const key = payPersonId(fullName);
+        checkPersonId(key);
+        if (names.has(id) || names.has(key) || editorIds.has(editorId)) invalid();
+        names.add(id);
+        names.add(key);
+        editorIds.add(editorId);
+        if (row.aliases !== undefined && !Array.isArray(row.aliases)) invalid();
+        const aliases = (row.aliases ?? []).map((alias) => {
+          const value = string(alias, true);
+          checkPersonId(value);
+          if (names.has(value)) invalid();
+          names.add(value);
+          return value;
+        });
+        const days: Record<string, PaymentDayChoice> = {};
+        for (const [day, value] of Object.entries(row.days)) {
+          if (!date(day).startsWith(month) || !validPayChoice(value)) invalid();
+          days[day] = value;
+        }
+        return { id, editorId, fullName, ...(aliases.length ? { aliases } : {}),
+          rank: string(row.rank), position: string(row.position), unit: string(row.unit), days };
+      });
+    }
+  }
   if (raw.reportPeople !== undefined) {
     if (!object(raw.reportPeople)) invalid();
     state.reportPeople = Object.fromEntries(Object.entries(raw.reportPeople).map(([id, info]) => {

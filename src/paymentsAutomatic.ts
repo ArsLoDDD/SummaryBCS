@@ -1,3 +1,4 @@
+import { paymentAliasLookup } from "./paymentAliases";
 import { validCrewDate } from "./crewRegister";
 import { LOCATIONS } from "./structure";
 import { paymentServiceDays, type BcsPaymentPerson, type BcsPaymentSnapshot, type PaymentRosterPerson } from "./paymentSources";
@@ -91,6 +92,7 @@ export function refreshPaymentAutomatic(
   // Expand only this month. The last visible BCS value and the day selected
   // in the editor are never evidence for a battalion service card.
   const actualDays = days.filter((date) => date <= todayISO);
+  const aliases = paymentAliasLookup(month.people);
   const managedNames = new Set(month.people.filter((person) => person.staffSince !== undefined).map((person) => canonical(person.fullName)));
   const currentNames = new Set<string>();
   const serviceFact = (person: BcsPaymentPerson, date: string, location: string | null) => {
@@ -129,7 +131,7 @@ export function refreshPaymentAutomatic(
   for (const [date, snapshot] of Object.entries(bcsSnapshots).sort(([left], [right]) => left.localeCompare(right))) {
     if (!allowed.has(date) || date > todayISO || snapshot.date !== date || snapshot.version !== 1 || !["export", "confirmed", "live"].includes(snapshot.origin)) continue;
     for (const person of snapshot.people) {
-      if (person.fromHistory && managedNames.has(canonical(person.fullName))) continue;
+      if (person.fromHistory && managedNames.has(canonical(aliases(person)?.fullName ?? person.fullName))) continue;
       metadata.set(identityKey(person), person);
       observe(person, date, `bcs:${date}`);
       const fact = fromBcs(person, date, warnings);
@@ -253,7 +255,8 @@ export function refreshPaymentAutomatic(
       // A slot move between two independent snapshots is not proof of two
       // people. Ambiguity means simultaneous namesakes within one source.
       const ambiguousSource = (namesBySource.get(candidate.group + "|" + name)?.size ?? 0) > 1;
-      person = exact.length === 1 ? exact[0] : exact.length === 0 && byName.length === 1 && !ambiguousSource ? byName[0] : undefined;
+      if (exact.length === 1) person = exact[0];
+      else if (!exact.length) person = aliases(candidate.person, !ambiguousSource) ?? (byName.length === 1 && !ambiguousSource ? byName[0] : undefined);
       if (!person && (byName.length || ambiguousSource)) { warnings.add(`${dateLabel(candidate.date)}, ${candidate.person.fullName}: неоднозначне зіставлення однофамільців; виплату з цього джерела не призначено. Перевірте записи осіб.`); continue; }
       if (!person) {
         const bcsMetadata = metadata.get(key);

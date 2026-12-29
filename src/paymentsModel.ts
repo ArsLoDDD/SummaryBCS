@@ -1,3 +1,4 @@
+import { combinedAliases, correctPaymentNames, validPaymentAliases, type PaymentAlias } from "./paymentAliases";
 import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
 import { currentBcsPaymentDate, restoreBcsPaymentSnapshots, validServiceLocation, type BcsPaymentSnapshot } from "./paymentSources";
 import { validCrewDate } from "./crewRegister";
@@ -24,6 +25,8 @@ export interface AutomaticPaymentDay {
   bcsLocation?: string;
 }
 export interface PaymentPerson {
+  paymentAliases?: PaymentAlias[];
+  paymentTableIds?: string[];
   id: string; sourceKey: string; sourceName: string; fullName: string; rank: string;
   position: string; unitName: string; taxId: string; category: PaymentCategory;
   includedInReport: boolean; days: Record<string, PaymentStatus>; discipline: "" | "АЛКО" | "СЗЧ";
@@ -121,6 +124,7 @@ export function blankPaymentParameters(unitName = ""): PaymentParameters {
 }
 function personnel(data: BcsEditorData): Omit<PaymentPerson, "id" | "days" | "discipline" | "taxId" | "includedInReport">[] {
   return editorPersonnelRows(data).filter(({ person }) => person.fullName.trim()).map(({ key, block, person }) => ({
+    ...(person.paymentAliases ? { paymentAliases: person.paymentAliases } : {}),
     sourceKey: key, sourceName: canonical(person.fullName), fullName: person.fullName.trim(), rank: person.rank,
     position: person.position, unitName: block.name, category: block.kind === "attached" ? "attached" : block.kind === "operationalSubordination" ? "operational" : block.kind === "temporary" || block.kind === "temporaryActing" ? "temporary" : "regular",
   }));
@@ -174,6 +178,7 @@ export function repairPaymentPeople(month: PaymentMonth): PaymentMonth {
 export function syncPaymentPeople(month: PaymentMonth, data: BcsEditorData): PaymentMonth {
   month = repairPaymentPeople(month);
   const rows = personnel(data);
+  month = correctPaymentNames(month, rows);
   const sourceNames = new Map(month.people.map((person) => [person.id, canonical(person.sourceName)]));
   const rowNameCounts = new Map<string, number>();
   for (const row of rows) { const name = canonical(row.sourceName); rowNameCounts.set(name, (rowNameCounts.get(name) ?? 0) + 1); }
@@ -186,7 +191,11 @@ export function syncPaymentPeople(month: PaymentMonth, data: BcsEditorData): Pay
     const byName = month.people.filter((person) => !used.has(person.id) && sourceNames.get(person.id) === name);
     const unique = rowNameCounts.get(name) === 1 && byName.length === 1 ? byName[0] : undefined;
     const previous = exact ?? unique;
-    if (previous) { used.add(previous.id); return { ...previous, ...row }; }
+    if (previous) {
+      used.add(previous.id);
+      const aliases = combinedAliases(row, previous.paymentAliases);
+      return { ...previous, ...row, ...(aliases.length ? { paymentAliases: aliases } : {}) };
+    }
     return { ...row, id: newId(), taxId: "", includedInReport: true, days: {}, discipline: "" };
   });
   // Historical people stay visible at the end of their own category, including
@@ -206,13 +215,15 @@ export function createPaymentsWorkspace(month = currentPaymentMonth(), unitName 
 export function openPaymentsMonth(state: PaymentsWorkspaceState, month: string, unitName = "", data?: BcsEditorData): PaymentsWorkspaceState {
   paymentDays(month);
   if (state.months[month]) return { ...state, selectedMonth: month };
-  const previous = repairPaymentPeople(state.months[state.selectedMonth]);
-  const next = newMonth(month, unitName, data, previous?.parameters);
+  const prior = repairPaymentPeople(state.months[state.selectedMonth]);
+  const next = newMonth(month, unitName, data, prior.parameters);
+  const previous = correctPaymentNames(prior, next.people);
   // Carry optional personal report metadata, never payment decisions or sanctions.
   next.people = next.people.map((person) => {
     const matches = previous?.people.filter((old) => canonical(old.sourceName) === canonical(person.sourceName)) ?? [];
     return matches.length === 1 && next.people.filter((item) => canonical(item.sourceName) === canonical(person.sourceName)).length === 1
-      ? { ...person, taxId: matches[0].taxId, includedInReport: matches[0].includedInReport, ...(matches[0].baseline30Windows ? { baseline30Windows: matches[0].baseline30Windows.map((window) => ({ ...window })), baseline30Active: Boolean(matches[0].baseline30Active) } : {}) } : person;
+      ? { ...person, ...(matches[0].paymentAliases?.length ? { paymentAliases: combinedAliases(person, matches[0].paymentAliases) } : {}),
+          taxId: matches[0].taxId, includedInReport: matches[0].includedInReport, ...(matches[0].baseline30Windows ? { baseline30Windows: matches[0].baseline30Windows.map((window) => ({ ...window })), baseline30Active: Boolean(matches[0].baseline30Active) } : {}) } : person;
   });
   return { ...state, selectedMonth: month, months: { ...state.months, [month]: next } };
 }
@@ -330,6 +341,9 @@ export function restorePaymentsWorkspace(value: unknown): PaymentsWorkspaceState
     const ids = new Set<string>();
     const people: PaymentPerson[] = raw.people.map((person) => {
       if (!object(person) || !text(person.id, 200) || !person.id || ids.has(person.id) || !["sourceKey", "sourceName", "fullName", "rank", "position", "unitName", "taxId"].every((field) => text(person[field])) || !["regular", "attached", "operational", "temporary"].includes(String(person.category)) || !["", "АЛКО", "СЗЧ"].includes(String(person.discipline)) || typeof person.includedInReport !== "boolean" || !object(person.days)) return fail();
+      if (person.paymentAliases !== undefined && !validPaymentAliases(person.paymentAliases)) return fail();
+      if (person.paymentTableIds !== undefined && (!Array.isArray(person.paymentTableIds) || person.paymentTableIds.length > 1000
+        || new Set(person.paymentTableIds).size !== person.paymentTableIds.length || person.paymentTableIds.some((id) => !text(id, 200) || !id.trim()))) return fail();
       ids.add(person.id);
       if (Object.entries(person.days).some(([date, status]) => !allowedDates.has(date) || !PAYMENT_OPTIONS.some((option) => option.value === status))) return fail();
       let dayMarkers: Record<string, PaymentDayMarker> | undefined;

@@ -3,8 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { PayBatchDialog } from "./SummaryPayFiles";
 import { PayCellDialog, SummaryPayGrid } from "./SummaryPayGrid";
+import { SummaryPayTableDialog } from "./SummaryPayTableDialog";
+import { preparePayTable } from "./summaryPayTable";
 import SummaryPayWorkspace from "./SummaryPayWorkspace";
-import { indexPaySources, newSummaryPay, payMonthRows, setPayProfile } from "./summaryPayModel";
+import { changePayDays, indexPaySources, newSummaryPay, payMonthRows, setPayProfile } from "./summaryPayModel";
 import { payPersonId, paySourceKey } from "./summaryPayStorage";
 import type { PayBcsFile, PayFile } from "./summaryPayTypes";
 
@@ -30,8 +32,8 @@ const state = setPayProfile({ ...newSummaryPay(), month, files }, payPersonId(na
 const index = indexPaySources(files);
 const rows = payMonthRows(state, index, month + "-30");
 
-function grid(unit: string) {
-  return renderToStaticMarkup(<SummaryPayGrid month={month} rows={rows} units={index.units} unit={unit}
+function grid(unit: string, data = rows) {
+  return renderToStaticMarkup(<SummaryPayGrid month={month} rows={data} units={index.units} unit={unit}
     setUnit={vi.fn()} sources={new Set(files.map(paySourceKey))} onCell={vi.fn()} onPerson={vi.fn()} />);
 }
 
@@ -40,7 +42,22 @@ describe("Виплати у Summary", () => {
     const html = renderToStaticMarkup(<SummaryPayWorkspace active />);
     expect(html).toContain("Облік виплат за місяць");
     expect(html).toContain("БЧС у XLSX та ПБД у DOCX");
+    expect(html).toContain("Імпорт виплат");
     expect(html).not.toContain("sp-grid");
+  });
+
+  it("previews the selected table month, skipped people and opt-in replacements", () => {
+    const person = { id: "a", fullName: name, rank: "", position: "", unitName: "", category: "regular" as const,
+      includedInReport: true, discipline: "" as const, days: { [month + "-11"]: "30" as const } };
+    const plan = preparePayTable({ ...state, month: "2026-12" }, { month, unitName: "Друга", people: [
+      person, { ...person, id: "b", fullName: "ДРУГА Особа", discipline: "АЛКО" },
+    ] }, month + "-30");
+    const html = renderToStaticMarkup(<SummaryPayTableDialog fileName="Виплати.xlsx" plan={plan} onClose={vi.fn()} onApply={vi.fn()} />);
+    expect(html).toContain("Виплати.xlsx");
+    expect(html).toContain("Після підтвердження відкриється");
+    expect(html).toContain("ДРУГА Особа");
+    expect(html).toContain("100 → 30");
+    expect(html).not.toContain('checked=""');
   });
 
   it("shows a single row with source counts, inclusive dates and totals restricted to the selected unit", () => {
@@ -58,6 +75,37 @@ describe("Виплати у Summary", () => {
     expect(first).toContain('class="sp-headcount">0</small>');
     expect(first).toContain('class="sp-total sp-high">0</td>');
     expect(grid("Друга")).not.toContain(">ВІДП</button>");
+  });
+
+  it("clears the cell and review flags when a saved day falls outside service, then restores the edit", () => {
+    const id = payPersonId(name);
+    const date = month + "-10";
+    const edited = changePayDays(state, id, date, date, "30Б");
+    const moved = setPayProfile(edited, id, { periods: [{ from: month + "-11", through: month + "-12" }] });
+    const changed = payMonthRows(moved, index, month + "-30");
+    const html = grid("", changed);
+    const day = html.match(/<td title="10\.11\.2026[^>]*>.*?<\/td>/u)?.[0];
+    expect(day).toContain("Поза штатом");
+    expect(day).toContain('disabled=""></button>');
+    expect(day).not.toMatch(/sp-issue|sp-manual|sp-tone|sp-switched|sp-sanction-day|Перевірте|ВІДП/u);
+    expect(html).toContain("Перевірити <b>0</b>");
+    expect(html).toContain("Ручні зміни <b>0</b>");
+    expect(html).toContain("Зміни складу <b>0</b>");
+    expect(html).toContain('class="sp-total">0</td>');
+    expect(grid("Перша", changed)).not.toContain("Картка " + name);
+    const back = setPayProfile(moved, id, state.profiles[id]);
+    const restored = grid("", payMonthRows(back, index, month + "-30"));
+    expect(restored).toContain("sp-manual");
+    expect(restored).toContain(">10</button>");
+    expect(restored).toContain('class="sp-total">1</td>');
+  });
+
+  it("shows a review dot only for an active day in the visible unit", () => {
+    const flagged = [{ ...rows[0], cells: rows[0].cells.map((cell) => cell.date === month + "-11"
+      ? { ...cell, issue: "Звірити джерела" } : cell) }];
+    expect(grid("", flagged)).toContain("sp-issue");
+    expect(grid("Друга", flagged)).toContain("Перевірити <b>1</b>");
+    expect(grid("Перша", flagged)).not.toMatch(/sp-issue|Звірити джерела/u);
   });
 
   it("exposes the evidence for an automatic entry and a way to undo an override", () => {

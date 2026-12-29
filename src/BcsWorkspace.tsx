@@ -1,3 +1,4 @@
+import { commitInlinePaymentNames } from "./paymentAliases";
 import BcsRankPanel from "./BcsRankPanel";
 import CrewBcsSheet from "./CrewBcsSheet";
 import { crewBcsModel, crewBcsName } from "./crewBcs";
@@ -316,10 +317,12 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     if (!availability.ready || availability.blocked || availability.busy) return;
     const editDate = reportDateRef.current;
     setCore((current) => {
-      const binding = commitPaymentBcsMetadata(current, current.data, editDate);
+      const data = current.paymentMetadataPending && current.paymentMetadataCommitReady
+        ? commitInlinePaymentNames(current.paymentLiveData, current.data) : current.data;
+      const binding = commitPaymentBcsMetadata(current, data, editDate);
       const canCommitRoster = !current.paymentMetadataPending || current.paymentMetadataCommitReady;
-      const paymentRosterData = canCommitRoster ? current.data : current.paymentRosterData;
-      return binding === current && paymentRosterData === current.paymentRosterData ? current : { ...current, ...binding, paymentRosterData };
+      const paymentRosterData = canCommitRoster ? data : current.paymentRosterData;
+      return binding === current && paymentRosterData === current.paymentRosterData ? current : { ...current, ...binding, data, paymentRosterData };
     });
   }, []);
   const changeCommander = useCallback((blockId: string, key: string) => {

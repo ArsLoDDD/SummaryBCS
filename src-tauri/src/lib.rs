@@ -249,6 +249,23 @@ async fn manual_document_export(
 }
 
 #[tauri::command]
+async fn payments_export_table(
+    table: payments::table::PaymentTable,
+    output_path: String,
+) -> Result<String, String> {
+    FILES
+        .run(move || payments::table::export(table, output_path))
+        .await
+}
+
+#[tauri::command]
+async fn payments_import_table(path: String) -> Result<payments::table::PaymentTable, String> {
+    FILES
+        .run(move || payments::table::read(std::path::Path::new(&path)))
+        .await
+}
+
+#[tauri::command]
 async fn payments_export_report(
     report: payments::PaymentReport,
     output_path: String,
@@ -492,6 +509,8 @@ pub fn run() {
             manual_document_render,
             manual_document_export,
             payments_export_report,
+            payments_export_table,
+            payments_import_table,
             flight_import_document,
             flight_preview_documents,
             flight_merge_documents,

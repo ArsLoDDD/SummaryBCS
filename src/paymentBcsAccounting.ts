@@ -1,10 +1,11 @@
+import { paymentAliasLookup, type PaymentAlias } from "./paymentAliases";
 import { validCrewDate } from "./crewRegister";
 import { bcsPaymentPeople, type BcsPaymentPerson, type PaymentRosterPerson } from "./paymentSources";
 import type { BcsEditorData } from "./bcsEditorData";
 
 interface AccountingChange { date: string; present: boolean }
 type AccountingIdentity = Pick<BcsPaymentPerson, "sourceKey" | "fullName"> & Partial<Pick<BcsPaymentPerson, "rank" | "position" | "unitName" | "category">>;
-type AccountingRow = AccountingIdentity & Pick<PaymentRosterPerson, "service" | "legacyBattalion">;
+type AccountingRow = AccountingIdentity & Pick<PaymentRosterPerson, "service" | "legacyBattalion" | "paymentAliases">;
 export interface PaymentBcsAccountingPerson extends AccountingIdentity { changes: AccountingChange[] }
 /** Membership policy, not attendance. Written only by completed BCS edits. */
 export interface PaymentBcsAccounting { version: 1; people: PaymentBcsAccountingPerson[] }
@@ -46,6 +47,32 @@ function setPresence(changes: readonly AccountingChange[], date: string, present
   return values.map((change) => ({ ...change }));
 }
 
+/** Keep the original admission when the existing card is corrected. For a
+ * user-confirmed legacy duplicate, current confirmations win on the same day. */
+export function correctedPaymentAccounting(accounting: PaymentBcsAccounting, roster: readonly (PaymentAlias & { paymentAliases?: PaymentAlias[] })[]): PaymentBcsAccounting {
+  if (!roster.some((row) => row.paymentAliases?.length)) return accounting;
+  const lookup = paymentAliasLookup(roster);
+  const names = new Map<string, number>();
+  for (const row of accounting.people) {
+    const name = paymentAccountingName(row.fullName);
+    names.set(name, (names.get(name) ?? 0) + 1);
+  }
+  let changed = false;
+  const result = new Map<string, PaymentBcsAccountingPerson>();
+  for (const row of accounting.people) {
+    const target = lookup(row, names.get(paymentAccountingName(row.fullName)) === 1);
+    const current = target ? { ...row, fullName: target.fullName, sourceKey: target.sourceKey } : row;
+    const id = identity(current);
+    const existing = result.get(id);
+    if (target) changed = true;
+    if (!existing) { result.set(id, current); continue; }
+    const [earlier, kept] = target ? [current, existing] : [existing, current];
+    const entries = new Map([...earlier.changes, ...kept.changes].map((change) => [change.date, change]));
+    result.set(id, { ...kept, changes: [...entries.values()].sort((a, b) => a.date.localeCompare(b.date)) });
+  }
+  return changed ? { ...accounting, people: [...result.values()] } : accounting;
+}
+
 /** A date is captured by the editing action, never by opening Payments. Future
  * membership changes can be saved but are not a current-day calculation. */
 export function recordPaymentBcsAccounting(accounting: PaymentBcsAccounting | undefined, data: BcsEditorData, date: string, before?: BcsEditorData): PaymentBcsAccounting {
@@ -55,7 +82,7 @@ export function recordPaymentBcsAccounting(accounting: PaymentBcsAccounting | un
 /** Also used once to recover membership from already archived legacy BCS. */
 export function recordPaymentAccountingPeople(accounting: PaymentBcsAccounting | undefined, current: readonly AccountingRow[], date: string, before?: readonly AccountingRow[]): PaymentBcsAccounting {
   if (!validCrewDate(date)) return accounting ?? emptyPaymentBcsAccounting();
-  const old = accounting ?? emptyPaymentBcsAccounting();
+  const old = correctedPaymentAccounting(accounting ?? emptyPaymentBcsAccounting(), current);
   const names = new Map<string, number>(); const oldNames = new Map<string, number>();
   current.forEach((person) => names.set(paymentAccountingName(person.fullName), (names.get(paymentAccountingName(person.fullName)) ?? 0) + 1));
   old.people.forEach((person) => oldNames.set(paymentAccountingName(person.fullName), (oldNames.get(paymentAccountingName(person.fullName)) ?? 0) + 1));

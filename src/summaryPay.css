@@ -169,3 +169,6 @@
   .sp-report-sections { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sp-report .bcs-data-modal-actions { flex-wrap: wrap; }
 }
+.sp-table-changes { max-height: min(38vh, 340px); overflow: auto; }
+.sp-table-changes .sp-file { cursor: pointer; }
+.sp-table-changes .sp-file:hover { background: #f2f6fc; }

@@ -5,7 +5,8 @@ import type { BcsEditorData } from "./bcsEditorData";
 import type { SharedEditorBridge } from "./editorShared";
 import { validCrewDate } from "./crewRegister";
 import { mergePaymentBaselineWindows, repairPaymentPeople, serializePaymentsWorkspace, syncPaymentPeople, validatePaymentsDraftPayload, type PaymentBaselineWindow, type PaymentPerson, type PaymentsWorkspaceState } from "./paymentsModel";
-import { paymentAccountingPolicies, recordPaymentAccountingPeople, type PaymentBcsAccounting } from "./paymentBcsAccounting";
+import { correctPaymentNames } from "./paymentAliases";
+import { correctedPaymentAccounting, paymentAccountingPolicies, recordPaymentAccountingPeople, type PaymentBcsAccounting } from "./paymentBcsAccounting";
 
 const canonicalName = (value: string) => value.trim().replace(/\s+/gu, " ").toLocaleUpperCase("uk");
 /** Observe committed membership, never Payments opening or a partially typed
@@ -14,13 +15,15 @@ const canonicalName = (value: string) => value.trim().replace(/\s+/gu, " ").toLo
 export function observePaymentBaselines(state: PaymentsWorkspaceState, roster: BcsEditorData | null | undefined, today: string, accounting?: PaymentBcsAccounting, current: PaymentRosterPerson[] | null = roster ? bcsPaymentPeople(roster) : null): PaymentsWorkspaceState {
   if (!validCrewDate(today)) throw new Error("Некоректна поточна дата базового обліку виплат.");
   let base = state;
-  const repaired = Object.fromEntries(Object.entries(state.months).map(([key, month]) => [key, repairPaymentPeople(month)]));
+  const repaired = Object.fromEntries(Object.entries(state.months).map(([key, month]) =>
+    [key, correctPaymentNames(repairPaymentPeople(month), current ?? [])]));
   if (Object.entries(repaired).some(([key, month]) => month !== state.months[key])) base = { ...state, months: repaired };
   if (roster) {
     const selected = base.months[base.selectedMonth]; const ids = new Set(selected.people.map((person) => person.id));
     const added = syncPaymentPeople(selected, roster).people.filter((person) => !ids.has(person.id));
     if (added.length) base = { ...base, months: { ...base.months, [base.selectedMonth]: { ...selected, people: [...selected.people, ...added] } } };
   }
+  if (accounting) accounting = correctedPaymentAccounting(accounting, base.months[base.selectedMonth].people);
   const membership = accounting ? paymentAccountingPolicies(accounting, today) : [];
   if (accounting && membership.length) {
     const selected = base.months[base.selectedMonth];

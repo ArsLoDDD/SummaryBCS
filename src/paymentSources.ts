@@ -16,7 +16,7 @@ export interface PaymentService {
   staffSince: string | null;
   periods: Array<{ date: string; through: string; location: string }>;
 }
-export type PaymentRosterPerson = BcsPaymentPerson & { service?: PaymentService; legacyBattalion?: true };
+export type PaymentRosterPerson = BcsPaymentPerson & Pick<PersonInput, "paymentAliases"> & { service?: PaymentService; legacyBattalion?: true };
 export interface BcsPaymentSnapshot {
   version: 1; date: string; capturedAt: string; origin: "export" | "confirmed" | "live" | "periods"; people: BcsPaymentPerson[];
   /** A roster containing service cards may have no confirmed rows for this date. */
@@ -91,6 +91,7 @@ export function bcsPaymentPeople(data: BcsEditorData): PaymentRosterPerson[] {
       sourceKey: key, fullName: person.fullName.trim(), rank: person.rank, position: person.position,
       unitName: block.name, category: block.kind === "attached" ? "attached" : block.kind === "operationalSubordination" ? "operational" : block.kind === "temporary" || block.kind === "temporaryActing" ? "temporary" : "regular",
       location: person.location, note: service ? "" : person.note,
+      ...(person.paymentAliases ? { paymentAliases: person.paymentAliases } : {}),
       ...(service ? { service } : {}),
       ...(block.battalionUnit && !service ? { legacyBattalion: true } : {}),
       ...(person.trainingLocation ? { trainingLocation: person.trainingLocation } : {}),

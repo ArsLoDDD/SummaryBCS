@@ -46,11 +46,24 @@ export type PayFile = PayBcsFile | PayPbdFile;
 export interface PayPeriod { from: string; through?: string }
 export interface PayUnitPeriod extends PayPeriod { unit: string }
 export interface PayProfile { periods?: PayPeriod[]; units?: PayUnitPeriod[] }
+/** Monthly sheet from Editor. The first name key stays stable across corrected exports. */
+export interface PayEditorRow {
+  id: string;
+  editorId: string;
+  /** Intermediate name keys after multiple successive corrections. */
+  aliases?: string[];
+  fullName: string;
+  rank: string;
+  position: string;
+  unit: string;
+  days: Record<string, PaymentDayChoice>;
+}
 export interface SummaryPayState {
   version: 1;
   month: string;
   defaultStart: string;
   files: PayFile[];
+  editorTables?: Record<string, PayEditorRow[]>;
   /** Analysed alternatives still awaiting a choice. Never used to calculate days. */
   review?: PayFile[];
   profiles: Record<string, PayProfile>;
@@ -66,6 +79,7 @@ export interface PayCell {
   choice?: PaymentDayChoice;
   automatic?: PaymentDayChoice;
   manual?: PaymentDayChoice;
+  imported?: PaymentDayChoice;
   bcs?: PayBcsPerson;
   pbd: PayPbdFact[];
   issue?: string;

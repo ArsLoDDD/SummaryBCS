@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, CalendarDays, Check, ChevronLeft, ChevronRight, CircleOff, Download, FileText, Minus, Plus, RefreshCw, Search, Settings2, Trash2, Users, X } from "lucide-react";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { ArrowLeft, CalendarDays, Check, ChevronLeft, ChevronRight, CircleOff, Download, FileSpreadsheet, FileText, Upload, Minus, Plus, RefreshCw, Search, Settings2, Trash2, Users, X } from "lucide-react";
 import CustomSelect from "./CustomSelect";
 import { EditorDialog } from "./EditorDialog";
 import { useTransientNotification } from "./notifications";
@@ -12,6 +12,11 @@ import type { SharedEditorBridge } from "./editorShared";
 import type { PbdWorkspaceState } from "./pbdModel";
 import { currentBcsPaymentDate } from "./paymentSources";
 import { applyPaymentPersonMetadata, refreshPaymentWorkspace, resolvePaymentWorkspace } from "./paymentsWorkspaceState";
+import { buildPaymentTable, exportPaymentTable, paymentCellChoice, paymentTableFileName, readPaymentTable } from "./paymentTable";
+import { applyPaymentTable, importCounts, planPaymentImport, type PaymentImportPlan, type PaymentImportSelection } from "./paymentTableMerge";
+import PaymentTableDialog from "./PaymentTableDialog";
+import PaymentMergeButton from "./PaymentMergeButton";
+import { mergePaymentDuplicates } from "./paymentNames";
 import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
 import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 import {
@@ -82,13 +87,7 @@ export function paymentCellLabel(person: PaymentPerson, date: string): string {
   return paymentStatusLabel(effectivePaymentStatus(person, date));
 }
 
-export function paymentCellChoice(person: PaymentPerson, date: string): PaymentDayChoice | undefined {
-  if (person.discipline) return "ПУСТО";
-  if (person.dayMarkers?.[date]) return person.dayMarkers[date];
-  const automatic = person.automaticDays?.[date];
-  const marker = !hasManualPaymentDay(person, date) && automatic?.source === "bcs" ? paymentBcsStatusLabel(automatic.bcsLocation) : "";
-  return PAYMENT_DAY_MARKERS.find((option) => option.value === marker)?.value ?? effectivePaymentStatus(person, date);
-}
+export { paymentCellChoice } from "./paymentTable";
 
 const PaymentRow = memo(function PaymentRow({ person, days, disabled, selectedStart, selectedEnd, onBegin, onExtend, onOpen, onPerson }: {
   person: PaymentPerson; days: string[]; disabled: boolean; selectedStart: string; selectedEnd: string;
@@ -187,6 +186,10 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
   const [dragPreview, setDragPreview] = useState<{ personId: string; start: string; end: string } | null>(null);
   const [personDraft, setPersonDraft] = useState<PaymentPerson | null>(null); const [confirmPerson, setConfirmPerson] = useState<PaymentPerson | null>(null);
   const [parametersDraft, setParametersDraft] = useState<PaymentParameters | null>(null); const [reportsOpen, setReportsOpen] = useState(false); const [exporting, setExporting] = useState(false);
+  const [tableAction, setTableAction] = useState<"import" | "export" | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    state: PaymentsWorkspaceState; plan: PaymentImportPlan; fileName: string; unitName: string; base: string;
+  } | null>(null);
   const [warningsOpen, setWarningsOpen] = useState(false);
   const drag = useRef<DragSelection | null>(null); const table = useRef<HTMLTableElement>(null);
   const hoveredColumn = useRef<{ column: HTMLTableColElement; header: HTMLTableCellElement | null } | null>(null);
@@ -204,8 +207,8 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
   const payload = useMemo(() => serializePaymentsWorkspace(resolvedWorkspace), [resolvedWorkspace]); const latestPayload = useRef(payload); latestPayload.current = payload;
   const month = resolvedWorkspace.months[resolvedWorkspace.selectedMonth]; const days = useMemo(() => paymentDays(month.month), [month.month]);
   const [scrollMemory] = useState<EditorScrollMemory>(() => new Map());
-  const { element: viewport, bindings: scroll } = useEditorScroll(scrollMemory, month.month);
-  const monthRef = useRef(month); monthRef.current = month; const disabled = !ready || blocked || exporting;
+  const { element: viewport, bindings: scroll, resetTop } = useEditorScroll(scrollMemory, month.month);
+  const monthRef = useRef(month); monthRef.current = month; const disabled = !ready || blocked || exporting || !!tableAction || !!pendingImport;
   const disabledRef = useRef(disabled); disabledRef.current = disabled;
   const sourceAvailable = Boolean(source?.ready && !source.blocked && !source.busy);
   const filtered = useMemo(() => filterPaymentPeople(month.people, query), [month.people, query]);
@@ -314,6 +317,62 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
   }
   async function retrySave() { setSaveStatus("saving"); try { await saveQueue.enqueue(latestPayload.current); await saveQueue.flush(); setSaveStatus("saved"); } catch (error: unknown) { setSaveStatus("error"); setNotice({ kind: "error", text: message(error) }); } }
   function retryLoad() { readPromise.current = null; readyRef.current = false; setReady(false); setBlocked(false); setLoadAttempt((value) => value + 1); }
+  function mergeRows(keepId: string, oldId: string) {
+    if (disabled) return;
+    try {
+      const next = mergePaymentDuplicates(resolvedWorkspace, keepId, oldId, baselineRoster);
+      validatePaymentsDraftPayload(serializePaymentsWorkspace(next));
+      setWorkspace(next);
+      setSelection(null);
+      setNotice({ kind: "success", text: "Рядки об’єднано. Виплати збережено під обраним ПІБ." });
+    } catch (error) { setNotice({ kind: "error", text: message(error) }); }
+  }
+
+  function transferTable(action: "import" | "export") {
+    if (!native || disabled || calculation.error) return;
+    const filters = [{ name: "Таблиця виплат Excel", extensions: ["xlsx"] }];
+    const operation = trackWorkspaceOperation(exportPromise, async () => {
+      setTableAction(action); setSelection(null); setNotice(null);
+      try {
+        await saveQueue.enqueue(payload);
+        await saveQueue.flush();
+        if (action === "export") {
+          const path = await save({ title: "Експорт таблиці виплат", defaultPath: paymentTableFileName(month), filters });
+          if (!path) return;
+          const saved = await exportPaymentTable(buildPaymentTable(month), path);
+          setNotice({ kind: "success", text: "Таблицю виплат збережено · " + saved });
+          return;
+        }
+        const path = await open({ title: "Імпорт таблиці виплат із Редактора", multiple: false, directory: false, filters });
+        if (!path) return;
+        const table = await readPaymentTable(path);
+        const target = table.month === resolvedWorkspace.selectedMonth ? resolvedWorkspace
+          : resolvePaymentWorkspace(openPaymentsMonth(resolvedWorkspace, table.month, source?.unitName ?? "",
+            sourceAvailable ? source?.data : undefined), pbdSource, today, source).state;
+        const plan = planPaymentImport(target.months[table.month], table);
+        setPendingImport({ state: target, plan, fileName: path.split(/[\\/]/u).at(-1) ?? "", unitName: table.unitName, base: payload });
+      } catch (error) { setNotice({ kind: "error", text: message(error) }); }
+      finally { setTableAction(null); }
+    });
+    void operation.catch(() => undefined);
+  }
+
+  function confirmImport(selection: PaymentImportSelection) {
+    if (!pendingImport || pendingImport.base !== latestPayload.current || !ready || blocked || calculation.error) return;
+    try {
+      const { plan, state } = pendingImport;
+      const result = applyPaymentTable(plan, selection);
+      if (result === plan.month) return;
+      const next = updatePaymentMonth(state, () => result);
+      validatePaymentsDraftPayload(serializePaymentsWorkspace(next));
+      const counts = importCounts(plan, selection);
+      setWorkspace(next);
+      setPendingImport(null); setQuery(""); resetTop();
+      setNotice({ kind: "success", text: "Імпортовано за " + paymentMonthLabel(result.month) +
+        ". Нових осіб — " + counts.added + ", заповнено клітинок — " + counts.days + ", замінено — " + counts.overwritten + "." });
+    } catch (error) { setNotice({ kind: "error", text: message(error) }); }
+  }
+
   function exportReport(kind: ReportKind) {
     if (!native || disabled || issues.length) return;
     const snapshot = month; setReportsOpen(false);
@@ -342,6 +401,13 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
         {blocked && <button type="button" className="crew-button" onClick={retryLoad}><RefreshCw size={16} />Повторити завантаження</button>}
         {saveStatus === "error" && !blocked && <button type="button" className="crew-button" onClick={() => void retrySave()}>Повторити збереження</button>}
         {calculation.warnings.length > 0 && <button type="button" className="crew-button" onClick={() => setWarningsOpen(true)}>Перевірити дані ({calculation.warnings.length})</button>}
+        <PaymentMergeButton state={resolvedWorkspace} roster={baselineRoster} disabled={disabled || !!calculation.error} onMerge={mergeRows} />
+        <button type="button" className="crew-button" disabled={disabled || !native || !!calculation.error}
+          aria-description="Додати таблицю виплат із Редактора у форматі XLSX" onClick={() => transferTable("import")}>
+          <Upload size={16} />{tableAction === "import" ? "Читання…" : "Імпорт виплат"}</button>
+        <button type="button" className="crew-button" disabled={disabled || !native || !month.people.length || !!calculation.error}
+          aria-description="Зберегти місячну таблицю XLSX для іншого Редактора або Зведення" onClick={() => transferTable("export")}>
+          <FileSpreadsheet size={16} />{tableAction === "export" ? "Збереження…" : "Експорт таблиці"}</button>
         <button type="button" className="crew-button" disabled={disabled} onClick={() => setParametersDraft({ ...month.parameters, combatAreas: [...month.parameters.combatAreas] })}><Settings2 size={17} />Параметри РДВ</button><button type="button" className="crew-button primary" disabled={disabled || !native || !month.people.length} onClick={() => setReportsOpen(true)}><Download size={17} />{exporting ? "Формування…" : "Сформувати рапорт"}</button>
       </div>
     </header>
@@ -358,6 +424,9 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
       </table>
       {ready && !blocked && !filtered.length && <div className="payments-empty"><Users size={24} /><strong>{query ? "Нікого не знайдено" : "Додайте військовослужбовців у Даних"}</strong>{!query && <><span>Без підтверджених даних або ручного вибору день залишається незаповненим.</span><button type="button" className="crew-button" onClick={onOpenData}>Відкрити Дані</button></>}</div>}
     </div>
+    {pendingImport && <PaymentTableDialog plan={pendingImport.plan} currentMonth={month.month} fileName={pendingImport.fileName}
+      unitName={pendingImport.unitName} stale={pendingImport.base !== payload || !!calculation.error || blocked}
+      onClose={() => setPendingImport(null)} onApply={confirmImport} />}
     {selection && selectedPerson && !disabled && <PaymentCellPopover selection={selection} person={selectedPerson} onClose={closeSelection} onChange={applyDays} />}
     {warningsOpen && <EditorDialog title="Перевірка джерел виплат" className="payments-parameters-dialog" onClose={() => setWarningsOpen(false)} showCancel={false} submitLabel="Закрити" onSubmit={(event) => { event.preventDefault(); setWarningsOpen(false); }}>
       {calculation.warnings.length ? <ul className="payments-validation-list">{calculation.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : <p>Зауважень до джерел немає.</p>}

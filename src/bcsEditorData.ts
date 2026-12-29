@@ -1,3 +1,4 @@
+import { withPreviousName } from "./paymentAliases";
 import { nameConflict } from "./rosterIdentity";
 import { attendanceHistoryBoundary, restoreAttendancePeriods } from "./attendancePeriods";
 import { serviceFields } from "./serviceHistory";
@@ -113,6 +114,7 @@ function normalizedPerson(person: Partial<PersonInput> | undefined, blockId: str
   const attendanceHistoryFrom = attendanceHistoryBoundary(person?.attendanceHistoryFrom, attendancePeriods ?? []);
   return {
     ...serviceFields(person),
+    ...(person?.paymentAliases ? { paymentAliases: person.paymentAliases } : {}),
     ...(typeof person?.callsign === "string" ? { callsign: person.callsign } : {}),
     ...(typeof person?.phone === "string" ? { phone: person.phone } : {}),
     ...(attachedFrom ? { attachedFrom } : {}),
@@ -424,7 +426,7 @@ export function updateEditorPerson(
   const block = requireBlock(data, blockId);
   requirePersonIndex(block, index);
   const key = personKey(blockId, index);
-  const person = normalizedPerson({ ...data.peopleBySlot[key], ...patch }, blockId);
+  const person = withPreviousName(normalizedPerson({ ...data.peopleBySlot[key], ...patch }, blockId), data.peopleBySlot[key], key);
   if (block.kind === "unassigned" && !data.peopleBySlot[key]) throw new Error("Виберіть підрозділ для зарахування.");
   if (patch.fullName !== undefined) {
     const error = nameConflict(data, key, person.fullName);

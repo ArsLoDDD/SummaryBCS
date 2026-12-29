@@ -9,7 +9,7 @@ use quick_xml::{
 };
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{Read, Seek},
     path::Path,
@@ -481,7 +481,7 @@ fn coordinate(address: &str) -> Result<(usize, usize), String> {
     Ok((column, row))
 }
 
-fn column_name(mut column: usize) -> String {
+pub(crate) fn column_name(mut column: usize) -> String {
     let mut result = Vec::new();
     while column > 0 {
         column -= 1;
@@ -595,6 +595,22 @@ fn worksheet(
     range_work: &mut usize,
 ) -> Result<(), String> {
     let formula_ranges = formula_ranges(xml)?;
+    scan_cells(xml, scanned, MAX_SCANNED_CELLS, |cell| {
+        if !in_formula_range(&formula_ranges, &cell, range_work)? {
+            append_cell(cell, sheet, shared, cells, total)?;
+        }
+        Ok(())
+    })
+}
+
+/// Share XML parsing, coordinate validation and duplicate detection. The text
+/// picker ignores formulas while a value table must reject them explicitly.
+fn scan_cells(
+    xml: &str,
+    scanned: &mut usize,
+    max_cells: usize,
+    mut read_cell: impl FnMut(Cell) -> Result<(), String>,
+) -> Result<(), String> {
     let mut reader = NsReader::from_str(xml);
     let mut root = false;
     let mut in_data = false;
@@ -657,10 +673,10 @@ fn worksheet(
                         return Err(invalid());
                     }
                     *scanned += 1;
-                    if *scanned > MAX_SCANNED_CELLS {
-                        return Err(
-                            "Для ручного вибору XLSX має містити не більше 100000 клітинок.".into(),
-                        );
+                    if *scanned > max_cells {
+                        return Err(format!(
+                            "Аркуш XLSX має містити не більше {max_cells} клітинок."
+                        ));
                     }
                     let values = attrs(tag)?;
                     let (column, number) = if let Some(address) = values.get("r") {
@@ -722,9 +738,7 @@ fn worksheet(
                 "rPh" => phonetic = phonetic.checked_sub(1).ok_or_else(invalid)?,
                 "c" => {
                     let cell = current.take().ok_or_else(invalid)?;
-                    if !in_formula_range(&formula_ranges, &cell, range_work)? {
-                        append_cell(cell, sheet, shared, cells, total)?;
-                    }
+                    read_cell(cell)?;
                     capture_value = false;
                     capture_inline = false;
                     in_inline = false;
@@ -773,18 +787,92 @@ fn worksheet(
     Ok(())
 }
 
+fn string_table<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Vec<String>, String> {
+    let has_shared = archive
+        .file_names()
+        .any(|name| name == "xl/sharedStrings.xml");
+    if has_shared {
+        shared_strings(&read_xml(archive, "xl/sharedStrings.xml")?)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// Read one explicitly named, bounded sheet of literal values. Numeric values
+/// matter here: an edited Excel day code such as 30 is often stored as a number.
+pub(crate) fn value_table<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    max_rows: usize,
+    max_columns: usize,
+    max_text_bytes: usize,
+) -> Result<BTreeMap<usize, Vec<String>>, String> {
+    validate_archive(archive)?;
+    let sheets = sheets(&read_xml(archive, "xl/workbook.xml")?)?;
+    let sheet = sheets
+        .iter()
+        .find(|sheet| sheet.name == name)
+        .ok_or_else(|| {
+            format!("Не знайдено аркуш «{name}». Перевірте, чи обрали таблицю з редактора.")
+        })?;
+    let relationships = relationships(&read_xml(archive, "xl/_rels/workbook.xml.rels")?)?;
+    let rel = relationships
+        .get(&sheet.relationship)
+        .filter(|r| r.kind.ends_with("/worksheet"))
+        .ok_or_else(invalid)?;
+    let xml = read_xml(archive, &sheet_path(rel)?)?;
+    let shared = string_table(archive)?;
+    let mut rows = BTreeMap::new();
+    let mut budget = max_text_bytes;
+    scan_cells(&xml, &mut 0, max_rows * max_columns, |cell| {
+        let (column, row) = coordinate(&cell.address)?;
+        if column > max_columns || row > max_rows {
+            return Err(format!(
+                "Клітинка {} виходить за межі таблиці.",
+                cell.address
+            ));
+        }
+        if cell.formula {
+            return Err(format!(
+                "У клітинці {} є формула. Вставте звичайне значення.",
+                cell.address
+            ));
+        }
+        let text = match cell.kind.as_str() {
+            "s" => shared
+                .get(cell.value.trim().parse::<usize>().map_err(|_| invalid())?)
+                .ok_or_else(invalid)?
+                .clone(),
+            "inlineStr" => decoded_cell_text(&cell.inline)?,
+            "str" => decoded_cell_text(&cell.value)?,
+            "" | "n" => cell.value,
+            _ => {
+                return Err(format!(
+                    "Непідтримуваний тип даних у клітинці {}.",
+                    cell.address
+                ))
+            }
+        };
+        if text.is_empty() {
+            return Ok(());
+        }
+        budget = budget
+            .checked_sub(text.len())
+            .ok_or("Завеликий обсяг даних у таблиці.")?;
+        let cells = rows
+            .entry(row)
+            .or_insert_with(|| vec![String::new(); max_columns]);
+        cells[column - 1] = text;
+        Ok(())
+    })?;
+    Ok(rows)
+}
+
 fn extract<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Vec<TextCell>, String> {
     validate_archive(archive)?;
     let sheets = sheets(&read_xml(archive, "xl/workbook.xml")?)?;
     let relationships = relationships(&read_xml(archive, "xl/_rels/workbook.xml.rels")?)?;
-    let has_shared = archive
-        .file_names()
-        .any(|name| name == "xl/sharedStrings.xml");
-    let shared = if has_shared {
-        shared_strings(&read_xml(archive, "xl/sharedStrings.xml")?)?
-    } else {
-        Vec::new()
-    };
+    let shared = string_table(archive)?;
     let mut cells = Vec::new();
     let mut scanned = 0usize;
     let mut total = 0usize;

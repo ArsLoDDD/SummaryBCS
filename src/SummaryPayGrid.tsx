@@ -38,7 +38,9 @@ export function PayCellDialog({ row, cell, unit, onClose, onSave, onPerson }: {
     <div className="sp-callout">
       <p><b>БЧС</b> · {cell.bcs ? [cell.bcs.unit, cell.bcs.section, cell.bcs.location || "Статус не заповнено", cell.bcs.position].filter(Boolean).join(" · ") : "Немає запису за цей день"}</p>
       {cell.pbd.length ? cell.pbd.map((fact, i) => <p key={i}><b>ПБД</b> · {fact.reason}</p>) : <p><b>ПБД</b> · Немає поіменного підтвердження</p>}
-      <p>За джерелами · <b>{automatic}</b>{cell.manual && " · Вручну · " + payChoiceLabel(cell.manual)}</p>
+      {cell.imported && <p><b>Таблиця з Редактора</b> · {payChoiceLabel(cell.imported)}</p>}
+      {cell.imported && cell.automatic && cell.automatic !== cell.imported && <p><b>За БЧС та ПБД</b> · {automatic}</p>}
+      <p>За джерелами · <b>{cell.imported ? payChoiceLabel(cell.imported) : automatic}</b>{cell.manual && " · Вручну · " + payChoiceLabel(cell.manual)}</p>
     </div>
     {cell.issue && <p className="sp-warn">{cell.issue}</p>}
     <div className="sp-dates">
@@ -64,7 +66,7 @@ const filterOptions: [Filter, string][] = [["all", "Усі"], ["check", "Пер�
 
 function describe(cell: PayCell) {
   return [displayCrewDate(cell.date), cell.unit, cell.bcs?.section, cell.bcs?.location, cell.pbd.length ? "ПБД" : "",
-    cell.choice ? payChoiceLabel(cell.choice) : "Порожньо", cell.manual ? "Вручну" : "", cell.issue].filter(Boolean).join(" · ");
+    cell.choice ? payChoiceLabel(cell.choice) : "Порожньо", cell.imported ? "Таблиця з Редактора" : "", cell.manual ? "Вручну" : "", cell.issue].filter(Boolean).join(" · ");
 }
 function label(cell: PayCell, locations: boolean) {
   if (locations) return cell.bcs?.location || "";
@@ -83,14 +85,14 @@ function countsFor(row: PayRow, unit: string, sources: Set<string>) {
   let check = false, gap = false, edited = false;
   let seen = "", moved = false, missing = false;
   for (const cell of row.cells) {
-    // Check the whole month even when a filter hides the destination company.
+    if (!cell.active) continue;
+    // Check all days in service even when a filter hides the destination company.
     if (cell.bcs) {
       if (seen && seen !== cell.bcs.unit) moved = true;
       seen = cell.bcs.unit;
-    } else if (cell.active && sources.has("bcs:" + cell.date)) missing = true;
+    } else if (sources.has("bcs:" + cell.date)) missing = true;
     if (!eligible(cell, unit)) continue;
     if (cell.issue) check = true;
-    if (!cell.active) continue;
     count++;
     if (!cell.choice) gap = true;
     if (cell.manual) edited = true;
@@ -114,7 +116,7 @@ export const SummaryPayGrid = memo(function SummaryPayGrid({ month, rows, units,
   const filtered = useMemo(() => {
     const words = rosterNameKey(query).split(" ").filter(Boolean);
     const matches = rows.flatMap((row) => {
-      if (unit && !row.cells.some((cell) => cell.unit === unit && (cell.active || !!cell.issue))) return [];
+      if (unit && !row.cells.some((cell) => cell.unit === unit && cell.active)) return [];
       const group = unit || row.unit;
       const placement = row.placementByUnit?.get(group);
       if (words.length) {
@@ -193,15 +195,20 @@ export const SummaryPayGrid = memo(function SummaryPayGrid({ month, rows, units,
                   Стягнення · {displayCrewDate(row.sanction.from ?? dates[0])} – {displayCrewDate(row.sanction.through ?? dates[dates.length - 1])}</small>}<small>{[counts.count === 0 ? "Поза штатом" : "", split ? "Зміна підрозділу" : "", serviceDates(row), row.rank].filter(Boolean).join(" · ")}</small>
               </button></th>
               {row.cells.map((cell) => {
-                const other = !eligible(cell, unit);
-                const locked = !cell.active || other;
-                const excluded = cell.active && sanctionCovers(row.sanction, cell.date);
-                const title = locked ? [displayCrewDate(cell.date), other ? "Інший підрозділ" : "Поза штатом", cell.unit, cell.issue].filter(Boolean).join(" · ") : describe(cell) + (excluded ? " · Стягнення, без нарахування" : "");
+                if (!cell.active || !eligible(cell, unit)) {
+                  const reason = cell.active ? "Інший підрозділ" : "Поза штатом";
+                  const title = [displayCrewDate(cell.date), reason, cell.unit].filter(Boolean).join(" · ");
+                  return <td key={cell.date} title={title} className="sp-locked">
+                    <button type="button" aria-label={row.fullName + " · " + title} disabled />
+                  </td>;
+                }
+                const excluded = sanctionCovers(row.sanction, cell.date);
+                const title = describe(cell) + (excluded ? " · Стягнення, без нарахування" : "");
                 const switched = !unit && cell.unit && cell.unit !== row.unit;
-                return <td key={cell.date} title={title} className={[(locked ? "sp-locked" : "sp-tone-" + tone(locations ? undefined : cell.choice)),
-                  excluded ? "sp-sanction-day" : "", cell.issue && !other ? "sp-issue" : "", cell.manual && !locked ? "sp-manual" : "", switched && !locked ? "sp-switched" : ""].join(" ")}>
-                  <button type="button" aria-label={row.fullName + " · " + title} disabled={locked}
-                    onClick={() => onCell(row, cell)}>{locked ? "" : label(cell, locations)}</button>
+                return <td key={cell.date} title={title} className={["sp-tone-" + tone(locations ? undefined : cell.choice),
+                  excluded ? "sp-sanction-day" : "", cell.issue ? "sp-issue" : "", cell.manual ? "sp-manual" : "", switched ? "sp-switched" : ""].join(" ")}>
+                  <button type="button" aria-label={row.fullName + " · " + title}
+                    onClick={() => onCell(row, cell)}>{label(cell, locations)}</button>
                 </td>;
               })}
               <td className="sp-total sp-high">{counts.high}</td><td className="sp-total sp-standard">{counts.standard}</td><td className="sp-total">{counts.ten}</td>
