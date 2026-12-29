@@ -6,7 +6,7 @@ import { notifyTransient } from "./notifications";
 import { currentBcsPaymentDate } from "./paymentSources";
 import { buildSharedTable, sharedTableName, writeSharedTable } from "./summaryPayTransfer";
 import { applyPayTable, preparePayTable, removePayTable, type PayTablePlan } from "./summaryPayTable";
-import { SummaryPayTableDialog } from "./SummaryPayTableDialog";
+import { SummaryPayExportDialog, SummaryPayTableDialog } from "./SummaryPayTableDialog";
 import { validPaymentMonth, shiftPaymentMonth, paymentMonthLabel } from "./paymentsModel";
 import { SummaryPayCard } from "./SummaryPayCard";
 import { SummaryPayReportDialog } from "./SummaryPayReportDialog";
@@ -22,7 +22,7 @@ import { useSummaryPayDraft } from "./useSummaryPayDraft";
 import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 import "./summaryPay.css";
 
-type Dialog = { kind: "sources" | "settings" | "report" } | { kind: "person"; id: string; fromReport?: boolean }
+type Dialog = { kind: "sources" | "settings" | "report" | "export" } | { kind: "person"; id: string; fromReport?: boolean }
   | { kind: "table"; fileName: string; plan: PayTablePlan; remaining: PayTableSource[] }
   | { kind: "day"; id: string; date: string } | { kind: "batch"; items: PayImportItem[]; remaining?: PayTableSource[] };
 
@@ -68,20 +68,23 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
   const sources = useMemo(() => new Set(files.map(paySourceKey)), [files]);
   const notices = files.reduce((n, f) => n + f.warnings.length, index.unmatched.length);
   const row = dialog && "id" in dialog ? rows.find((r) => r.id === dialog.id) : undefined;
+  const history = row && index.people.get(row.id);
+  const monthlyProfile = history?.ambiguousName ? undefined : history?.editor?.profile;
   const cell = dialog?.kind === "day" && row?.cells.find((c) => c.date === dialog.date);
   useEffect(() => registerWorkspaceFlush(async () => { await pending.current; await flush(); }), [flush]);
   const editingReportPerson = dialog?.kind === "person" && dialog.fromReport;
   function close() { setDialog(editingReportPerson ? { kind: "report" } : undefined); }
 
-  function exportTable() {
-    if (!native || !loaded || !rows.length || dialog || pending.current || busy) return;
+  function exportTable(version: 1 | 2) {
+    if (!native || !loaded || !rows.length || dialog?.kind !== "export" || pending.current || busy) return;
+    close();
     setExporting(true);
     void trackWorkspaceOperation(pending, async () => {
       await flush();
       const path = await save({ title: "Експорт усіх виплат за місяць", defaultPath: sharedTableName(month),
         filters: [{ name: "Зведені виплати", extensions: ["json"] }] });
       if (!path) return;
-      const saved = await writeSharedTable(buildSharedTable(state, rows, index), path);
+      const saved = await writeSharedTable(buildSharedTable(state, rows, index, version), path);
       notifyTransient("success", "Експортовано виплати за " + paymentMonthLabel(month) + ". Осіб · " + rows.length + ". Файл · " + saved);
     }).catch(failure).finally(() => setExporting(false));
   }
@@ -205,7 +208,7 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
       {!!rows.length && <button className="sp-btn" disabled={!loaded || busy} onClick={() => setDialog({ kind: "report" })}>
         <FileSpreadsheet size={16} />Рапорт на ДВ
       </button>}
-      <button className="sp-btn" disabled={busy || !loaded || !native || !rows.length} onClick={exportTable}
+      <button className="sp-btn" disabled={busy || !loaded || !native || !rows.length} onClick={() => setDialog({ kind: "export" })}
         title="Усі люди й підрозділи за вибраний місяць у JSON, незалежно від фільтрів">
         <FileOutput size={16} />Експорт таблиці
       </button>
@@ -237,11 +240,12 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
         <button className="sp-btn" onClick={() => controller.current?.abort()}>Скасувати</button></> : "Збереження змін…"}
     </div>}
     {active && dragging && <div className="sp-overlay">Відпустіть таблиці виплат, БЧС або ПБД для перевірки</div>}
+    {active && dialog?.kind === "export" && <SummaryPayExportDialog month={month} count={rows.length} onClose={close} onExport={exportTable} />}
     {active && dialog?.kind === "table" && <SummaryPayTableDialog key={dialog.remaining.length} plan={dialog.plan} fileName={dialog.fileName} onClose={close}
       remaining={dialog.remaining.length} onSkip={() => reviewTables(state, dialog.remaining)}
-      onApply={(selection) => replaceFiles(() => {
+      onApply={(selection, plan) => replaceFiles(() => {
         if (state !== dialog.plan.state) throw new Error("Дані виплат змінилися. Відкрийте таблицю для перевірки ще раз.");
-        return applyPayTable(dialog.plan, selection);
+        return applyPayTable(plan, selection);
       }, "Імпортовано виплати за " + paymentMonthLabel(dialog.plan.month) + ".")} />}
     {active && dialog?.kind === "batch" && <PayBatchDialog items={dialog.items} onClose={close}
       onContinue={dialog.remaining?.length ? () => reviewTables(state, dialog.remaining) : undefined}
@@ -256,7 +260,7 @@ export default function SummaryPayWorkspace({ active }: { active: boolean }) {
     {active && (dialog?.kind === "report" || editingReportPerson) && <SummaryPayReportDialog state={state} rows={rows} units={units}
       onPerson={(id) => setDialog({ kind: "person", id, fromReport: true })}
       index={index} filter={unit} native={native} busy={exporting} onSave={saveSetup} onClose={close} onExport={exportReport} />}
-    {active && dialog?.kind === "person" && row && <SummaryPayCard key={row.id} row={row} defaultStart={start} profile={state.profiles[row.id]}
+    {active && dialog?.kind === "person" && row && <SummaryPayCard key={row.id} row={row} defaultStart={start} profile={monthlyProfile ?? state.profiles[row.id]} monthly={!!monthlyProfile}
       reportPerson={state.reportPeople?.[row.id]} units={units} onClose={close}
       onSave={(value, person) => change(() => savePayCard(state, row.id, value, person))} />}
     {active && dialog?.kind === "day" && row && cell && <PayCellDialog row={row} cell={cell} unit={unit} onClose={close}

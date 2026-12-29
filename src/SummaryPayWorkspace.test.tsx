@@ -64,6 +64,7 @@ describe("Виплати у Summary", () => {
 
   it("shows a single row with source counts, inclusive dates and totals restricted to the selected unit", () => {
     const html = grid("");
+    expect(html).not.toContain("sp-section-toggle");
     expect(html.match(/aria-label="Картка /gu)).toHaveLength(1);
     expect(html.match(/class="sp-headcount">1</gu)).toHaveLength(2);
     expect(html.match(/<td [^>]*sp-locked/gu)).toHaveLength(27);
@@ -133,29 +134,47 @@ describe("Виплати у Summary", () => {
 });
 
 describe("Черговість у таблиці виплат", () => {
+  const entry = (fullName: string, unit: string, section: string) => ({
+    fullName, unit, section, rank: "солдат", position: "Посада", location: "ШТАБ",
+  });
+  const a = entry("ЯВІР Тест", "Штаб", "Ядро");
+  const b = entry("ОСОБА Тест", "Штаб", "Ядро");
+  const c = entry("АБЕТКА Тест", "Штаб", "Група А");
+  const d = entry("МАКЕТ Тест", "Перша", "Управління");
+  const records: PayBcsFile[] = [
+    { ...bcs("11", "", ""), people: [a, c, d, { ...b, unit: "Перша", section: "Екіпаж" }] },
+    { ...bcs("10", "", ""), people: [a, b, c, d] },
+  ];
+  const source = indexPaySources(records, month);
+  const monthly = payMonthRows({ ...newSummaryPay(), month, files: records }, source, month + "-30");
+  function renderGrid(unit: string) {
+    return renderToStaticMarkup(<SummaryPayGrid month={month} rows={monthly} units={source.units} unit={unit}
+      setUnit={vi.fn()} sources={new Set(records.map(paySourceKey))} onCell={vi.fn()} onPerson={vi.fn()} />);
+  }
+  function view(unit: string) {
+    return renderGrid(unit).split("<tbody>")[1].split("</tbody>")[0].split("<tr").slice(1).map((row) =>
+      row.includes('scope="rowgroup"') ? row.split("<span>")[1].split("</span>")[0].replace(/<[^>]+>/gu, "")
+        : row.split("<strong>")[1].split("</strong>")[0]);
+  }
+
   it("shows main headings, child headings and the right staff order for each company after a transfer", () => {
-    const entry = (fullName: string, unit: string, section: string) => ({
-      fullName, unit, section, rank: "солдат", position: "Посада", location: "ШТАБ",
-    });
-    const a = entry("ЯВІР Тест", "Штаб", "Ядро");
-    const b = entry("ОСОБА Тест", "Штаб", "Ядро");
-    const c = entry("АБЕТКА Тест", "Штаб", "Група А");
-    const d = entry("МАКЕТ Тест", "Перша", "Управління");
-    const records: PayBcsFile[] = [
-      { ...bcs("11", "", ""), people: [a, c, d, { ...b, unit: "Перша", section: "Екіпаж" }] },
-      { ...bcs("10", "", ""), people: [a, b, c, d] },
-    ];
-    const source = indexPaySources(records, month);
-    const monthly = payMonthRows({ ...newSummaryPay(), month, files: records }, source, month + "-30");
-    function view(unit: string) {
-      const html = renderToStaticMarkup(<SummaryPayGrid month={month} rows={monthly} units={source.units} unit={unit}
-        setUnit={vi.fn()} sources={new Set(records.map(paySourceKey))} onCell={vi.fn()} onPerson={vi.fn()} />);
-      return html.split("<tbody>")[1].split("</tbody>")[0].split("<tr").slice(1).map((row) =>
-        row.includes('scope="rowgroup"') ? row.split("<span>")[1].split("</span>")[0].replace(/<[^>]+>/gu, "")
-          : row.split("<strong>")[1].split("</strong>")[0]);
-    }
+    expect(renderGrid("")).toContain('role="switch" aria-checked="true"');
     expect(view("")).toEqual(["Штаб · 2", "Ядро · 1", a.fullName, "Група А · 1", c.fullName,
       "Перша · 2", "Управління · 1", d.fullName, "Екіпаж · 1", b.fullName]);
     expect(view("Штаб")).toEqual(["Штаб · 3", "Ядро · 2", a.fullName, b.fullName, "Група А · 1", c.fullName]);
+  });
+
+  it("keeps people in order with their main unit and counts when child headings are hidden", () => {
+    vi.stubGlobal("window", { localStorage: { getItem: (key: string) => key === "summary.payments.showSections" ? "false" : null } });
+    try {
+      const html = renderGrid("");
+      expect(html).toContain('role="switch" aria-checked="false"');
+      expect(html).not.toContain('class="sp-section"');
+      expect(html).not.toContain("Ядро");
+      expect(view("")).toEqual(["Штаб · 2", a.fullName, c.fullName, "Перша · 2", d.fullName, b.fullName]);
+      expect(view("Штаб")).toEqual(["Штаб · 3", a.fullName, b.fullName, c.fullName]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

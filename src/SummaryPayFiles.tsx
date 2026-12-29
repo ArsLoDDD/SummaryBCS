@@ -89,7 +89,7 @@ export function PaySourcesDialog({ files, index, onClose, onRemove, table }: {
     className="sp-dialog" destructive submitLabel="Вилучити таблицю" onClose={() => setRemoveTable(false)}
     onSubmit={(e) => { e.preventDefault(); table.remove(); }}>
     <p>Буде вилучено дані всіх імпортованих таблиць виплат за цей місяць. Люди, яких немає у БЧС, зникнуть з екрана.
-      Збережені БЧС, ПБД, картки й ручні правки залишаться.</p>
+      Періоди з імпортованих місячних карток також буде вилучено. Збережені БЧС, ПБД, загальні періоди, реквізити для рапорту й ручні правки залишаться.</p>
   </EditorDialog>;
   if (remove) return <EditorDialog title="Вилучити джерело з обліку?" className="sp-dialog" destructive submitLabel="Вилучити"
     onClose={() => setRemove(undefined)} onSubmit={(e) => { e.preventDefault(); onRemove(remove); }}>

@@ -5,7 +5,7 @@ import { changePayDays, indexPaySources, newSummaryPay, payMonthRows } from "./s
 import { payReportPreview } from "./summaryPayReport";
 import { payPersonId, restoreSummaryPay, serializeSummaryPay } from "./summaryPayStorage";
 import { applyPayTable, preparePayTable } from "./summaryPayTable";
-import { buildSharedTable, parseSharedTable, sharedTableName, writeSharedTable, type SharedPayTable } from "./summaryPayTransfer";
+import { buildSharedTable, marksOnlyTable, parseSharedTable, sharedTableName, writeSharedTable, type SharedPayTable } from "./summaryPayTransfer";
 import type { PayBcsFile, PayBcsPerson, SummaryPayState } from "./summaryPayTypes";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -24,8 +24,63 @@ const base = (...files: PayBcsFile[]): SummaryPayState => ({ ...newSummaryPay(),
 const restore = (value: SummaryPayState) => restoreSummaryPay(JSON.parse(serializeSummaryPay(value)));
 const sources = (s: SummaryPayState) => indexPaySources(s.files, s.month, s.editorTables?.[s.month]);
 const rows = (s: SummaryPayState) => payMonthRows(s, sources(s), now);
-const share = (s: SummaryPayState) => parseSharedTable(JSON.stringify(buildSharedTable(s, rows(s), sources(s))));
+// Keep exercising the original additive workflow with its actual v1 payload.
+const share = (s: SummaryPayState) => parseSharedTable(JSON.stringify(buildSharedTable(s, rows(s), sources(s), 1)));
+const full = (s: SummaryPayState) => parseSharedTable(JSON.stringify(buildSharedTable(s, rows(s), sources(s))));
 const merge = (s: SummaryPayState, table: SharedPayTable) => applyPayTable(preparePayTable(s, table, now), new Set());
+
+describe("Картки виплат у JSON версії 2", () => {
+  it("retains original periods, raw decisions and manual fallbacks, without leaking sources or other months", () => {
+    const sender = base(roster(1, person()), roster(2, person()), roster(29, person()));
+    const periods = [{ from: "2028-01-23", through: day(4) }, { from: day(28) }];
+    const units = [{ unit: first, from: day(1), through: day(3) }, { unit: second, from: day(4), through: "2028-03-10" }];
+    sender.profiles[id] = {
+      periods: [{ from: "2026-01-01", through: "2026-12-31" }, ...periods],
+      units: [...units, { from: "2028-04-01", unit: "private-unit" }],
+    };
+    const sanction = { order: "Наказ 1", unit: first, from: day(2), through: day(4) };
+    sender.reportPeople = { [id]: { taxId: "0000000000", attachedMonths: [month],
+      sanctions: { [month]: sanction, "2028-01": { order: "private-order", unit: first } } } };
+    sender.edits[id] = { [day(2)]: "БР", [day(3)]: "ВІДП", [day(8)]: "БР30", "2028-04-01": "30Б" };
+    const table = full(sender);
+    expect(table.version).toBe(2);
+    expect(table.people[0].attached).toBe(true);
+    expect(table.people[0].card).toEqual({
+      profile: { periods, units }, taxId: "0000000000", sanction,
+      manual: { [day(2)]: "30", [day(3)]: null },
+    });
+    expect(table.people[0].days).toEqual({ [day(1)]: "30", [day(2)]: "БР", [day(3)]: "ВІДП", [day(29)]: "30" });
+    expect(JSON.stringify(table)).not.toMatch(/2026-|2028-04|private-/u);
+    const marks = marksOnlyTable(table);
+    expect(marks).toEqual(share(sender));
+    expect(marks.people[0].days).toMatchObject({ [day(2)]: "ПУСТО", [day(3)]: "ПУСТО", [day(4)]: "ПУСТО" });
+    expect(marks.people[0]).not.toHaveProperty("card");
+    expect(table).toEqual(full(sender));
+  });
+
+  it("exports a completely inactive month without fabricating a start date", () => {
+    const sender = base(roster(1, person()));
+    sender.profiles[id] = { periods: [{ from: "2028-03-01" }] };
+    expect(full(sender).people[0]).toMatchObject({ card: { profile: { periods: [] } }, calendar: dates.map(() => null), days: {} });
+  });
+
+  it("rejects mismatched versions, dates, units, unexpected card fields and invalid manual fallbacks", () => {
+    const table = full(base(roster(1, person())));
+    const row = table.people[0];
+    const card = row.card!;
+    const bad = [
+      undefined, null, { ...card, sources: [] }, { ...card, taxId: 123 }, { ...card, profile: {} },
+      { profile: { periods: [] } }, { profile: { periods: [{ from: day(2) }] } },
+      { profile: { ...card.profile, units: [{ unit: second, from: day(1) }] } },
+      { profile: { ...card.profile, units: [{ unit: first, from: "2028-03-01" }] } },
+      { ...card, manual: { [day(1)]: "invalid" } }, { ...card, manual: { [day(2)]: null } },
+      { ...card, sanction: { unit: first, order: "Наказ", through: "2028-03-01" } },
+    ];
+    for (const value of bad) expect(() =>
+      parseSharedTable(JSON.stringify({ ...table, people: [{ ...row, card: value }] }))).toThrow();
+    for (const version of [1, 3]) expect(() => parseSharedTable(JSON.stringify({ ...table, version }))).toThrow();
+  });
+});
 
 describe("Обмін зведеною таблицею виплат за місяць", () => {
   it("round-trips daily units, staffing gaps, leap day, attachment and no-pay days without sending private records", () => {

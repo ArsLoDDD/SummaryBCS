@@ -19,8 +19,13 @@ export interface PbdSection { id: string; title: string; fields: PbdField[] }
 export interface PbdParticipant { id: string; fullName: string; rank: string; position: string; callsign: string; unitName: string; category?: PaymentCategory }
 export interface PbdEvent { fragments?: ReportFragment[]; id: string; date: string; time: string; text: string; included: boolean; participants: PbdParticipant[] }
 export interface PbdShelling { id: string; time: string; shellingType: string; target: string; direction: string; response: string }
-export interface PbdDay { date: string; values: Record<string, string>; events: PbdEvent[]; shellings: PbdShelling[]; structured?: PbdStructured; facts?: PbdSectionFacts; kspPositionId?: string; importedWord?: boolean; importNotes?: string; pendingCountDefaults?: boolean }
-export interface PbdWorkspaceState { version: 1; selectedDate: string; days: Record<string, PbdDay>; zeroNewCounts?: boolean }
+export interface PbdDay { date: string; values: Record<string, string>; events: PbdEvent[]; shellings: PbdShelling[]; structured?: PbdStructured; facts?: PbdSectionFacts; kspPositionId?: string; importedWord?: boolean; importNotes?: string; pendingCountDefaults?: boolean; inheritedFor?: string }
+interface PbdParameters { values: Record<string, string>; kspPositionId?: string }
+export interface PbdWorkspaceState {
+  version: 1; selectedDate: string; days: Record<string, PbdDay>; zeroNewCounts?: boolean;
+  /** Explicit parameter edits, independent of calendar navigation and Word snapshots. */
+  parameterDefaults?: Record<string, PbdParameters>;
+}
 export interface PbdBlockLine { text: string; kind: "paragraph" | "item" | "continuation"; bold?: boolean; runs?: { text: string; bold?: boolean }[] }
 export interface PbdDocument {
   values: Record<string, string>;
@@ -98,7 +103,9 @@ export const PBD_SECTIONS: PbdSection[] = [
 const fields = [...PBD_PARAMETER_FIELDS, ...PBD_SECTIONS.flatMap((section) => section.fields)];
 const fieldByKey = new Map(fields.map((item) => [item.key, item]));
 const battalionKeys = ["recipient", "military_unit_short_name", "battalion_short_name"];
-const carriedKeys = PBD_PARAMETER_FIELDS.map((item) => item.key).filter((key) => key !== "report_number" && !key.startsWith("signer_") && !battalionKeys.includes(key));
+const parameterKeys = PBD_PARAMETER_FIELDS.map(({ key }) => key).filter((key) => key !== "report_number" && !key.startsWith("signer_"));
+const kspKeys = parameterKeys.filter((key) => key.startsWith("ksp_"));
+const unitKey = (name: string) => "unit:" + name.normalize().trim().replace(/\s+/gu, " ").toLocaleLowerCase("uk");
 const specialKeys = new Set(["report_date", "period_start_date", "period_end_date", "period_events", "shelling_rows"]);
 const blockKeys = ["force_composition", "positions", "flight_operations", "command_duties", "guard_duties"] as const;
 export const PBD_TEXT_LIMIT = 32_767;
@@ -137,37 +144,116 @@ export function pbdBattalionDefaults(settings?: DocumentRequisites): Record<stri
   // The optional task title follows military_unit_short_name until the user supplies a separate one.
   return name ? { military_unit_short_name: name } : {};
 }
-function battalionSource(state: PbdWorkspaceState, unitName: string, defaults: Record<string, string>): PbdDay | undefined {
-  const current = state.days[state.selectedDate];
-  const hasBattalion = (day: PbdDay) => battalionKeys.some((key) => day.values[key] !== undefined && day.values[key] !== defaults[key]);
-  if (hasBattalion(current) && (!current.importedWord || current.values.unit_short_name === unitName)) return current;
-  // A blank date or an incomplete Word import need not break continuity. Keep the fields together.
-  let latest: PbdDay | undefined;
-  for (const day of Object.values(state.days)) {
-    if (!day.importedWord && day.values.unit_short_name === unitName && hasBattalion(day)
-      && (!latest || day.date > latest.date)) latest = day;
-  }
-  return latest;
+// Scope by the unit in the editor settings. The short name printed on a
+// report can be edited or imported and is not a stable key for preferences.
+export function savedPbdParameters(state: PbdWorkspaceState, unitName: string) {
+  return state.parameterDefaults?.[unitKey(unitName)];
 }
+
+export function pbdParametersOf(day: PbdDay): PbdParameters {
+  const hasKsp = day.kspPositionId || kspKeys.some((key) => day.values[key] !== undefined);
+  const values = Object.fromEntries(parameterKeys.filter((key) => day.values[key] !== undefined || (hasKsp && kspKeys.includes(key)))
+    .map((key) => [key, day.values[key] ?? ""]));
+  return { values, ...(day.kspPositionId && { kspPositionId: day.kspPositionId }) };
+}
+
+export function rememberPbdParameters(state: PbdWorkspaceState, unitName: string) {
+  const saved = pbdParametersOf(state.days[state.selectedDate]);
+  return { ...state, parameterDefaults: { ...state.parameterDefaults, [unitKey(unitName)]: saved } };
+}
+
+export function editPbdParameters(state: PbdWorkspaceState, unitName: string, patch: Record<string, string>, kspPositionId?: string) {
+  const ksp = kspKeys.some((key) => Object.hasOwn(patch, key));
+  const next = updatePbdDay(state, (current) => ({
+    ...current, values: { ...current.values, ...patch }, ...(ksp && { kspPositionId }),
+  }));
+  const keys = Object.keys(patch).filter((key) => parameterKeys.includes(key));
+  if (!keys.length) return next;
+  const previous = savedPbdParameters(state, unitName);
+  const values = { ...previous?.values };
+  for (const key of keys) values[key] = patch[key];
+  // Keep the position and the four values from the same selection together.
+  if (ksp) for (const key of kspKeys) values[key] = next.days[next.selectedDate].values[key] ?? "";
+  const position = ksp ? kspPositionId : previous?.kspPositionId;
+  return { ...next, parameterDefaults: { ...state.parameterDefaults,
+    [unitKey(unitName)]: { values, ...(position && { kspPositionId: position }) } } };
+}
+
+// Older drafts contain only daily copies. Use them for missing defaults, but
+// never promote an imported document to the user's saved preferences.
+function inheritedParameters(state: PbdWorkspaceState, unitName: string, settings?: DocumentRequisites): PbdParameters {
+  const previous = state.days[state.selectedDate];
+  const saved = savedPbdParameters(state, unitName);
+  const unit = saved?.values.unit_short_name ?? (unitName.trim() || previous.values.unit_short_name || "");
+  const matches = (day: PbdDay) => unitKey(day.values.unit_short_name ?? "") === unitKey(unit);
+  const values = pbdBattalionDefaults(settings);
+  const source = matches(previous) || (!state.parameterDefaults && !previous.importedWord) ? previous : undefined;
+  const legacy = Object.values(state.days).filter((day) => !day.importedWord && matches(day))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  for (const key of [...battalionKeys, "arm_number"]) {
+    const current = source?.values[key];
+    if (current !== undefined && current !== values[key] && (!source?.importedWord || current.trim())) values[key] = current;
+    else {
+      const prior = legacy.find((day) => day.values[key] !== undefined && day.values[key] !== values[key]);
+      if (prior) values[key] = prior.values[key];
+    }
+  }
+  const ksp = saved && kspKeys.some((key) => saved.values[key] !== undefined) ? saved : source;
+  for (const key of kspKeys) if (ksp?.values[key] !== undefined) values[key] = ksp.values[key];
+  return { values: { ...values, unit_short_name: unit, ...saved?.values },
+    ...(ksp?.kspPositionId && { kspPositionId: ksp.kspPositionId }) };
+}
+
 function emptyDay(date: string, unitName: string, state?: PbdWorkspaceState, settings?: DocumentRequisites): PbdDay {
   if (!validCrewDate(date)) throw new Error("Вкажіть коректну дату ПБД.");
-  const previous = state?.days[state.selectedDate];
-  const values = pbdBattalionDefaults(settings);
-  for (const key of carriedKeys) if (previous?.values[key]) values[key] = previous.values[key];
-  Object.assign(values, pbdSignerDefaults(settings));
-  values.unit_short_name = unitName.trim() || values.unit_short_name || "";
-  const battalion = state && battalionSource(state, values.unit_short_name, values);
-  for (const key of battalionKeys) if (battalion?.values[key] !== undefined) values[key] = battalion.values[key];
-  return { date, values, events: [], shellings: [], ...(previous?.kspPositionId === undefined ? {} : { kspPositionId: previous.kspPositionId }) };
+  const parameters = state ? inheritedParameters(state, unitName, settings)
+    : { values: { ...pbdBattalionDefaults(settings), unit_short_name: unitName.trim() } };
+  return { date, ...parameters, values: { ...parameters.values, ...pbdSignerDefaults(settings) }, events: [], shellings: [] };
 }
+
+// A date visited with the calendar already exists on disk. Only refresh a
+// placeholder, never change a report with authored fields or imported text.
+function placeholder(day: PbdDay, unitName: string, settings?: DocumentRequisites) {
+  if (day.importedWord || day.structured || day.facts || day.events.length || day.shellings.length) return false;
+  if (day.inheritedFor) return day.inheritedFor === unitKey(unitName);
+  if (day.kspPositionId) return false;
+  const initial = pbdBattalionDefaults(settings);
+  return Object.entries(day.values).every(([key, value]) => key.startsWith("signer_") ||
+    (key === "unit_short_name" ? !value || unitKey(value) === unitKey(unitName) : value === initial[key]));
+}
+
+export function fillImportedPbdParameters(state: PbdWorkspaceState, unitName: string, day: PbdDay): PbdDay {
+  const saved = savedPbdParameters(state, unitName);
+  const unit = day.values.unit_short_name?.trim();
+  if (!saved || !unit || ![unitName, saved.values.unit_short_name].some((name) => name && unitKey(unit) === unitKey(name))) return day;
+  const values = { ...day.values };
+  for (const key of [...battalionKeys, "arm_number"]) {
+    if (!values[key]?.trim() && saved.values[key]) values[key] = saved.values[key];
+  }
+  // Do not mix imported and saved location details or link a Word file to a directory entry.
+  if (!kspKeys.some((key) => values[key]?.trim())) {
+    for (const key of kspKeys) if (saved.values[key]) values[key] = saved.values[key];
+  }
+  return Object.keys(values).some((key) => values[key] !== day.values[key]) ? { ...day, values } : day;
+}
+
 export function createPbdWorkspace(date = initialPbdDate(), unitName = "", settings?: DocumentRequisites): PbdWorkspaceState {
   return { version: 1, selectedDate: date, days: { [date]: emptyDay(date, unitName, undefined, settings) } };
 }
 export function openPbdDate(state: PbdWorkspaceState, date: string, unitName: string, settings?: DocumentRequisites): PbdWorkspaceState {
   if (!validCrewDate(date)) throw new Error("Вкажіть коректну дату ПБД.");
-  if (state.days[date]) return { ...state, selectedDate: date };
+  const existing = state.days[date];
+  if (existing) {
+    const opened = { ...state, selectedDate: date };
+    if (!placeholder(existing, unitName, settings)) return opened;
+    const parameters = inheritedParameters(state, unitName, settings);
+    const refreshed = { ...existing, ...parameters, values: { ...existing.values, ...parameters.values } };
+    if (savedPbdParameters(state, unitName)) refreshed.inheritedFor = unitKey(unitName);
+    return { ...opened, days: { ...state.days, [date]: refreshed } };
+  }
   if (Object.keys(state.days).length >= maxDays) throw new Error("Досягнуто ліміт збережених дат ПБД.");
   const day = emptyDay(date, unitName, state, settings);
+  if (savedPbdParameters(state, unitName)) day.inheritedFor = unitKey(unitName);
   if (state.zeroNewCounts) day.pendingCountDefaults = true;
   return { ...state, selectedDate: date, days: { ...state.days, [date]: day } };
 }
@@ -176,7 +262,10 @@ export function updatePbdDay(state: PbdWorkspaceState, update: (day: PbdDay) => 
   if (!current) throw new Error("Спочатку оберіть дату ПБД.");
   const next = update(withPbdCountDefaults(current));
   if (next.date !== state.selectedDate) throw new Error("Дата донесення змінюється окремо від його вмісту.");
-  return { ...state, days: { ...state.days, [state.selectedDate]: next } };
+  // Once a user starts writing, this date owns its exact header permanently.
+  const edited = next.inheritedFor === undefined ? next : { ...next };
+  if (edited.inheritedFor !== undefined) delete edited.inheritedFor;
+  return { ...state, days: { ...state.days, [state.selectedDate]: edited } };
 }
 
 /** Only an explicit edit confirms that empty counts are zero. */
@@ -271,9 +360,34 @@ export function restorePbdWorkspace(value: unknown): PbdWorkspaceState {
     if (day.importNotes !== undefined) days[date].importNotes = text(day.importNotes);
     if (day.importedWord && day.importNotes === undefined) recoverPbdImportNotes(days[date]);
     if (day.pendingCountDefaults !== undefined) days[date].pendingCountDefaults = day.pendingCountDefaults;
+    if (day.inheritedFor !== undefined) {
+      const unit = text(day.inheritedFor);
+      if (unitKey(unit.slice(5)) !== unit || day.importedWord || Object.keys(values).some((key) =>
+        !parameterKeys.includes(key) && !key.startsWith("signer_"))) return invalid();
+      days[date].inheritedFor = unit;
+    }
   }
   if (!days[raw.selectedDate]) return invalid();
-  return { version: 1, selectedDate: raw.selectedDate, days, ...(raw.zeroNewCounts === undefined ? {} : { zeroNewCounts: raw.zeroNewCounts }) };
+  const result: PbdWorkspaceState = { version: 1, selectedDate: raw.selectedDate, days,
+    ...(raw.zeroNewCounts === undefined ? {} : { zeroNewCounts: raw.zeroNewCounts }) };
+  if (raw.parameterDefaults !== undefined) {
+    const presets = record(raw.parameterDefaults);
+    if (!presets || Object.keys(presets).length > maxDays) return invalid();
+    result.parameterDefaults = {};
+    for (const [unit, entry] of Object.entries(presets)) {
+      const preset = record(entry);
+      const fields = record(preset?.values);
+      if (unitKey(text(unit).slice(5)) !== unit || !preset || !fields) return invalid();
+      const values: Record<string, string> = {};
+      for (const [key, value] of Object.entries(fields)) {
+        if (!parameterKeys.includes(key)) return invalid();
+        values[key] = text(value);
+      }
+      result.parameterDefaults[unit] = { values,
+        ...(preset.kspPositionId === undefined ? {} : { kspPositionId: text(preset.kspPositionId) }) };
+    }
+  }
+  return result;
 }
 
 /** Never replace a readable draft with data that this same version cannot reopen. */

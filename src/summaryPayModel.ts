@@ -19,6 +19,12 @@ export function payChoiceLabel(choice: PaymentDayChoice): string {
 
 export function setPayProfile(state: SummaryPayState, id: string, value: PayProfile): SummaryPayState {
   const profile = validatePayProfile(value);
+  const table = state.editorTables?.[state.month];
+  if (table?.some((row) => row.id === id && row.profile)) {
+    // A handoff affects this month's card, never the recipient's other months.
+    const rows = table.map((row) => row.id === id ? { ...row, profile } : row);
+    return { ...state, editorTables: { ...state.editorTables, [state.month]: rows } };
+  }
   const profiles = { ...state.profiles };
   if (profile.periods?.length || profile.units?.length) profiles[id] = profile;
   else delete profiles[id];
@@ -205,7 +211,10 @@ export function indexPaySources(files: PayFile[], month?: string, table: PayEdit
     const history = people.get(id) ?? { id, bcs: new Map(), dates: [], pbd: new Map() };
     people.set(id, { ...history, editor, ambiguousName: ambiguous.has(id) });
     if (editor.unit && !history.dates.length) units.add(editor.unit);
-    if (!ambiguous.has(id)) for (const unit of editor.calendar ?? []) if (unit) units.add(unit);
+    if (!ambiguous.has(id)) {
+      for (const unit of editor.calendar ?? []) if (unit) units.add(unit);
+      for (const entry of editor.profile?.units ?? []) units.add(entry.unit);
+    }
   }
   for (const file of files) {
     if (file.kind !== "pbd") continue;
@@ -265,7 +274,8 @@ function resolveCell(date: string, bcs: PayBcsPerson | undefined, pbd: PayPbdFac
 function rowFor(history: History, state: SummaryPayState, index: PaySourceIndex, days: string[], start: string, today: string): PayRow {
   const { id, bcs, dates, pbd, editor, ambiguousName } = history;
   const firstSeen = dates[0] ?? "", lastSeen = dates.at(-1) ?? "";
-  const profile = state.profiles[id];
+  const monthly = ambiguousName ? undefined : editor?.profile;
+  const profile = monthly ?? state.profiles[id];
   const edits = state.edits[id];
   let cursor = 0;
   let display = bcs.get(firstSeen) ?? editor!;
@@ -276,18 +286,26 @@ function rowFor(history: History, state: SummaryPayState, index: PaySourceIndex,
     const next = bcs.get(dates[cursor]);
     const sharedUnit = ambiguousName ? undefined : editor?.calendar?.[i];
     const localUnit = next && next.unit !== display.unit ? "" : display.unit;
-    const autoUnit = fact?.unit ?? (edits?.[date] && dates.length ? localUnit : sharedUnit ?? localUnit);
+    const autoUnit = monthly && sharedUnit != null ? sharedUnit
+      : fact?.unit ?? (edits?.[date] && dates.length ? localUnit : sharedUnit ?? localUnit);
     const unit = payUnitOnDate(profile, date) ?? autoUnit;
-    // An imported staffing gap is local to this month. It must never hide the
-    // recipient's own roster, individual staffing periods or saved decisions.
-    const outsideTable = sharedUnit === null && !fact && !pbd.has(date) && !edits?.[date];
+    // Legacy tables carry gaps but no card. A complete card with an explicit
+    // empty list means the person was outside service for the entire month.
+    const outsideTable = monthly ? monthly.periods?.length === 0
+      : sharedUnit === null && !fact && !pbd.has(date) && !edits?.[date];
     const active = payInService(profile, start, date) && (!outsideTable || !!profile?.periods?.length);
     if (active && unit) group = unit;
     const cell = resolveCell(date, fact, pbd.get(date) ?? [], edits?.[date], active, autoUnit, unit, index.bcsDays.has(date), today);
     if (outsideTable) cell.outsideTable = true;
     const imported = editor?.days[date];
     if (ambiguousName) cell.issue = "У БЧС є обидва варіанти ПІБ. Імпортовані позначки пропущено.";
-    else if (imported && fact?.location !== "СЗЧ" && fact?.location !== "АЛКО") {
+    else if (!imported && editor?.blankDates?.includes(date)) {
+      cell.tableBlank = true;
+      if (active && !cell.manual && cell.automatic) {
+        cell.choice = undefined;
+        cell.issue = "У Зведенні за цей день порожньо. Звірте позначку за БЧС або ПБД.";
+      }
+    } else if (imported && fact?.location !== "СЗЧ" && fact?.location !== "АЛКО") {
       cell.imported = imported;
       if (active && !cell.manual) {
         cell.choice = imported;
@@ -298,9 +316,20 @@ function rowFor(history: History, state: SummaryPayState, index: PaySourceIndex,
     return cell;
   });
   const sanction = state.reportPeople?.[id]?.sanctions?.[state.month];
-  const fullName = editor && !ambiguousName && payPersonId(editor.fullName) !== id ? editor.fullName : display.fullName;
-  return { id, ...(sanction ? { sanction } : {}), fullName, rank: display.rank || editor?.rank || "", unit: group || display.unit, cells, firstSeen, lastSeen,
-    servicePeriods: profile?.periods?.length ? profile.periods : [{ from: start }] };
+  const fullName = editor && !ambiguousName && (monthly || payPersonId(editor.fullName) !== id) ? editor.fullName : display.fullName;
+  const rank = (monthly && editor?.rank) || display.rank || editor?.rank || "";
+  let servicePeriods = profile?.periods?.length ? profile.periods : [{ from: start }];
+  if (!profile?.periods?.length && cells.some((cell) => cell.outsideTable)) {
+    // Old JSON files only recorded the active days, without explicit ranges.
+    servicePeriods = [];
+    for (const [i, cell] of cells.entries()) {
+      if (!cell.active) continue;
+      if (!cells[i - 1]?.active) servicePeriods.push({ from: cell.date });
+      servicePeriods[servicePeriods.length - 1].through = cell.date;
+    }
+  }
+  return { id, ...(sanction ? { sanction } : {}), fullName, rank, unit: group || (monthly && editor?.unit) || display.unit,
+    cells, firstSeen, lastSeen, servicePeriods, unitPeriods: profile?.units };
 }
 
 export function payMonthRows(state: SummaryPayState, index = indexPaySources(state.files, state.month, state.editorTables?.[state.month]), today = currentBcsPaymentDate()): PayRow[] {

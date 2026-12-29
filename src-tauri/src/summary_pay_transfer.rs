@@ -27,7 +27,7 @@ fn validate(payload: &str) -> Result<(), String> {
         return Err(INVALID.into());
     }
     let data: Envelope<'_> = serde_json::from_str(payload).map_err(|_| INVALID)?;
-    if data.format != FORMAT || data.version != 1 {
+    if data.format != FORMAT || !matches!(data.version, 1 | 2) {
         return Err(INVALID.into());
     }
     if data.month.len() != 7
@@ -88,7 +88,9 @@ mod tests {
         assert!(read(&file, &[]).is_err());
         write(&file, SAMPLE, &[]).unwrap();
         assert_eq!(read(&file, &[]).unwrap(), SAMPLE);
-        let revised = SAMPLE.replace("ЛІК", "ВІДП");
+        let revised = SAMPLE
+            .replace("ЛІК", "ВІДП")
+            .replace("version\":1", "version\":2");
         write(&file, &revised, &[]).unwrap();
         assert!(write(&file, "{}", &[]).is_err());
         assert_eq!(read(&file, &[]).unwrap(), revised);
@@ -109,7 +111,8 @@ mod tests {
         ] {
             assert!(validate(&SAMPLE.replace("2026-12", month)).is_err());
         }
-        assert!(validate(&SAMPLE.replace("version\":1", "version\":2")).is_err());
+        assert!(validate(&SAMPLE.replace("version\":1", "version\":2")).is_ok());
+        assert!(validate(&SAMPLE.replace("version\":1", "version\":3")).is_err());
         assert!(validate(&SAMPLE.replace("Макет", r"\uDEAD")).is_err());
         assert!(validate(&" ".repeat(MAX_DRAFT_SIZE + 1)).is_err());
         for count in [0, 1, 20_000, 20_001] {

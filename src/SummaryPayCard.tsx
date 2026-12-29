@@ -13,6 +13,7 @@ import "./summaryPayCard.css";
 interface Props {
   row: PayRow;
   profile?: PayProfile;
+  monthly?: boolean;
   reportPerson?: PayReportPerson;
   defaultStart: string;
   units: string[];
@@ -58,7 +59,7 @@ function Remove({ label, onClick }: { label: string; onClick: () => void }) {
 function activeDays(row: PayRow, draft: PayProfile, defaultStart: string) {
   return row.cells.flatMap((cell) => {
     if (!payInService(draft, defaultStart, cell.date) || (cell.outsideTable && !draft.periods?.length)) return [];
-    const choice = cell.manual ?? cell.imported ?? cell.automatic ?? cell.choice;
+    const choice = cell.manual ?? cell.imported ?? (cell.tableBlank ? undefined : cell.automatic ?? cell.choice);
     const unit = payUnitOnDate(draft, cell.date) ?? cell.autoUnit ?? cell.bcs?.unit ?? cell.unit;
     return [{ date: cell.date, unit, choice }];
   });
@@ -77,7 +78,7 @@ function MonthReview({ active, month }: { active: ReturnType<typeof activeDays>;
   </details>;
 }
 
-export function SummaryPayCard({ row, profile, reportPerson, defaultStart, units, onSave, onClose }: Props) {
+export function SummaryPayCard({ row, profile, monthly, reportPerson, defaultStart, units, onSave, onClose }: Props) {
   // Keep inherited dates implicit. Saving a unit change must not freeze today's
   // shared start date on a person who has no individual staffing periods.
   const [periods, setPeriods] = useState<PayPeriod[]>(() => profile?.periods ?? []);
@@ -95,9 +96,10 @@ export function SummaryPayCard({ row, profile, reportPerson, defaultStart, units
   const [order, setOrder] = useState(saved?.order ?? "");
   const [reportUnit, setReportUnit] = useState(saved?.unit);
   const [confirmed, setConfirmed] = useState(false);
-  const visible = periods.length ? periods : [{ from: defaultStart }];
+  const inactiveMonth = monthly && profile?.periods?.length === 0 && !periods.length;
+  const visible = inactiveMonth ? [] : periods.length ? periods : [{ from: defaultStart }];
   const checked = readProfile(periods, groups);
-  const active = checked.value ? activeDays(row, checked.value, defaultStart) : [];
+  const active = checked.value && !inactiveMonth ? activeDays(row, checked.value, defaultStart) : [];
   const validDates = calendar.includes(from) && calendar.includes(through) && from <= through;
   const affected = validDates ? active.filter((day) => sanctionCovers({ from, through }, day.date)) : [];
   const activeUnits = affected.map((day) => day.unit).filter(Boolean);
@@ -123,7 +125,7 @@ export function SummaryPayCard({ row, profile, reportPerson, defaultStart, units
   return <EditorDialog className="summary-pay-card" title={row.fullName} onClose={onClose}
     closeOnBackdrop={false} submitDisabled={!checked.value || !report} onSubmit={(e) => {
       e.preventDefault();
-      if (checked.value && report) onSave(checked.value, report);
+      if (checked.value && report) onSave(inactiveMonth ? { ...checked.value, periods: [] } : checked.value, report);
     }}>
     <div className="summary-pay-bio">
       <strong>{[row.rank, row.unit].filter(Boolean).join(" · ")}</strong>
@@ -133,8 +135,9 @@ export function SummaryPayCard({ row, profile, reportPerson, defaultStart, units
     <section>
       <header><h4>Перебування у штаті</h4>
         {periods.length ? <button type="button" className="bcs-data-button" onClick={() => setPeriods([])}>
-          Повернути спільну дату</button> : <span>{shared}</span>}
+          Повернути спільну дату</button> : <span>{inactiveMonth ? "Поза штатом увесь місяць" : shared}</span>}
       </header>
+      {monthly && <p>Картка зі Зведення БЧС. Ці періоди діють лише за {paymentMonthLabel(month)}.</p>}
       <p>За межами цих дат клітинки заблоковані. Якщо період триває, залиште кінцеву дату порожньою.</p>
       {visible.map((entry, index) => <div className="summary-pay-dates" key={index}>
         <Dates entry={entry} label={"Період у штаті " + (index + 1)}
@@ -155,7 +158,7 @@ export function SummaryPayCard({ row, profile, reportPerson, defaultStart, units
     </section>
     <section>
       <header><h4>Підрозділ за днями</h4></header>
-      <p>Підрозділ береться з БЧС. Вкажіть його вручну лише за дні, коли облік веде інший підрозділ або даних бракує.</p>
+      <p>{monthly ? "Підрозділ за кожен день перенесено з таблиці Зведення." : "Підрозділ береться з БЧС."} Вкажіть його вручну лише за дні, коли облік веде інший підрозділ або даних бракує.</p>
       {groups.map((entry, index) => {
         const selected = options.find(({ label }) => label === entry.unit);
         const manual = entry.manual || !options.length || (!!entry.unit && !selected);

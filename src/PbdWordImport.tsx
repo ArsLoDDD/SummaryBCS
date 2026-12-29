@@ -7,7 +7,7 @@ import { EditorDialog } from "./EditorDialog";
 import { notifyTransient } from "./notifications";
 import { parseEditorPbd, type EditorPbdImport } from "./pbdEditorImport";
 import { sourceWarningLinks, type ImportedPbdText } from "./pbdSummaryParse";
-import { buildPbdPreview, pbdDisplayDate, pbdDocumentPages, pbdValidationIssues, type PbdDay, type PbdIssueTarget, type PbdWorkspaceState } from "./pbdModel";
+import { buildPbdPreview, fillImportedPbdParameters, pbdDisplayDate, pbdDocumentPages, pbdValidationIssues, type PbdDay, type PbdIssueTarget, type PbdWorkspaceState } from "./pbdModel";
 import { highlightPbdRow, PbdEditorTextPages, previewRows } from "./PbdPreviewPages";
 import { locatePbdPreviewRow } from "./pbdPreviewNavigation";
 import { nativeFileDropAction } from "./summaryFiles";
@@ -16,7 +16,7 @@ import { copyPbdDayToDate } from "./pbdDateCopy";
 import { PbdReportDate, usePbdReportDate } from "./PbdReportDate";
 
 type ImportTarget = PbdIssueTarget | { section: string };
-type Preview = EditorPbdImport & { path: string };
+type Preview = EditorPbdImport & { path: string; filled?: boolean };
 const input = [{ name: "ПБД у Word", extensions: ["doc", "docx"] }];
 
 export async function readEditorWord(paths: string[], read: (path: string) => Promise<ImportedPbdText>): Promise<Preview> {
@@ -28,8 +28,8 @@ export async function readEditorWord(paths: string[], read: (path: string) => Pr
   return { ...parseEditorPbd(await read(path)), path };
 }
 
-export function PbdWordImport({ active, windowDrop = false, disabled, workspace, apply }: {
-  active: boolean; windowDrop?: boolean; disabled: boolean; workspace: PbdWorkspaceState;
+export function PbdWordImport({ active, windowDrop = false, disabled, workspace, unitName, apply }: {
+  active: boolean; windowDrop?: boolean; disabled: boolean; workspace: PbdWorkspaceState; unitName: string;
   apply: (day: PbdDay, path: string, replace: boolean) => Promise<void>;
 }) {
   const [preview, setPreview] = useState<Preview>();
@@ -53,8 +53,10 @@ export function PbdWordImport({ active, windowDrop = false, disabled, workspace,
       const selected = paths ?? await open({ multiple: false, directory: false, filters: input, title: "Імпортувати ПБД у редактор" });
       if (!selected) return;
       choice.select();
-      setPreview(await readEditorWord(typeof selected === "string" ? [selected] : selected,
-        (path) => invoke("pbd_summary_import", { path })));
+      const imported = await readEditorWord(typeof selected === "string" ? [selected] : selected,
+        (path) => invoke("pbd_summary_import", { path }));
+      const day = fillImportedPbdParameters(workspace, unitName, imported.day);
+      setPreview({ ...imported, day, filled: day !== imported.day });
     } catch (cause) {
       notifyTransient("error", cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -110,6 +112,7 @@ export function PbdWordImport({ active, windowDrop = false, disabled, workspace,
       </div></div>
       <PbdReportDate choice={choice} disabled={disabled || busy} />
       <p>Текст відкриється в полях редактора без прив’язки до довідників. Для Word діятиме шаблон програми. Денний файл в архіві ПБД оновиться автоматично.</p>
+      {preview.filled && <p>Порожні реквізити доповнено зі збережених параметрів ПБД вашого підрозділу. Перевірте їх після імпорту.</p>}
       <PbdImportChecks preview={preview} date={choice.valid ? choice.date : day.date} />
       {error && <p className="pbd-import-warning" role="alert">{error}</p>}
     </EditorDialog>}

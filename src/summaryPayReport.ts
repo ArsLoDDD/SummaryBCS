@@ -141,10 +141,12 @@ export function payReportPreview(state: SummaryPayState, rows: PayRow[], index: 
       if (same) warn("Однаковий ІПН з «" + same + "». Перевірте картки обох осіб.");
       taxIds.set(taxId, fullName);
     }
-    const rank = person?.rank || row.rank;
+    const table = history?.ambiguousName ? undefined : history?.editor;
+    const rank = table?.profile ? row.rank : person?.rank || row.rank;
+    const position = (table?.profile && table.position) || person?.position || table?.position || "";
     if (!rank) warn("У БЧС не заповнено звання.");
     order.set(id, row.placementByUnit?.get(lastUnit)?.order ?? Number.MAX_SAFE_INTEGER);
-    people.push({ id, fullName, rank, taxId, position: person?.position || (history?.ambiguousName ? "" : history?.editor?.position) || "", days,
+    people.push({ id, fullName, rank, taxId, position, days,
       category: state.reportPeople?.[id]?.attachedMonths?.includes(state.month) ? "attached" : "regular",
       includedInReport: true, discipline: included.has("sanctions") && has.has("sanctions") ? sanction?.order ?? "" : "" });
   }

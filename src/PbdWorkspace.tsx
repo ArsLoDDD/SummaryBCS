@@ -31,8 +31,8 @@ import { WorkspaceSaveQueue } from "./workspaceSaveQueue";
 import { registerWorkspaceFlush, trackWorkspaceOperation } from "./workspaceClose";
 import {
   PBD_TEXT_LIMIT, PBD_PARAMETER_FIELDS, PBD_SECTIONS, buildPbdDocument, buildPbdPreview, createPbdEvent, createPbdShelling,
-  createPbdWorkspace, fillEmptyPbdCounts, initialPbdDate, openPbdDate, pbdBattalionDefaults, pbdDisplayDate, pbdDocumentPages, pbdDocumentText,
-  pbdValidationIssues, pbdFileName, pbdParticipants, pbdPeriod, restorePbdWorkspace,
+  createPbdWorkspace, editPbdParameters, fillEmptyPbdCounts, initialPbdDate, openPbdDate, pbdBattalionDefaults, pbdDisplayDate, pbdDocumentPages, pbdDocumentText,
+  pbdParametersOf, rememberPbdParameters, savedPbdParameters, pbdValidationIssues, pbdFileName, pbdParticipants, pbdPeriod, restorePbdWorkspace,
   setPbdCountDefaults, updatePbdDay, validatePbdDraftPayload, withPbdCountDefaults, type PbdDay, type PbdEvent, type PbdField,
   type PbdIssueTarget, type PbdParticipant, type PbdWorkspaceState,
 } from "./pbdModel";
@@ -47,7 +47,9 @@ const errorMessage = (error: unknown) => typeof error === "string" ? error : err
 /** A bad or unreadable draft must reject, never replace it with a fresh report. */
 export async function readPbdWorkspace(load: () => Promise<string | null>, unitName: string, date = initialPbdDate(), settings?: DocumentRequisites): Promise<PbdWorkspaceState> {
   const payload = await load();
-  return payload === null ? createPbdWorkspace(date, unitName, settings) : restorePbdWorkspace(JSON.parse(payload));
+  if (payload === null) return createPbdWorkspace(date, unitName, settings);
+  const stored = restorePbdWorkspace(JSON.parse(payload));
+  return openPbdDate(stored, stored.selectedDate, unitName, settings);
 }
 
 export function filterPbdParticipants(people: readonly PbdParticipant[], query: string): PbdParticipant[] {
@@ -172,6 +174,10 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   const peopleEvent = day.events.find((event) => event.id === peopleEventId);
   const disabled = !ready || loadBlocked || exporting || importing || Boolean(source?.busy);
   const sourceUnitName = source?.unitName ?? "";
+  const savedParameters = savedPbdParameters(workspace, sourceUnitName);
+  const printed = pbdParametersOf(day);
+  const canRemember = Object.entries(printed.values).some(([key, value]) => value.trim() && value !== savedParameters?.values[key]);
+  const canRestore = savedParameters && Object.entries(savedParameters.values).some(([key, value]) => value !== (day.values[key] ?? ""));
   const eventLimitReached = day.events.length >= 1_000;
   useEffect(() => {
     const id = newEventId.current;
@@ -335,6 +341,20 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   }
   const changeValue = (key: string, value: string) => changeDay((current) => ({ ...current, values: { ...current.values, [key]: value } }));
   const changeEvent = (id: string, patch: Partial<PbdEvent>) => changeDay((current) => ({ ...current, events: current.events.map((event) => event.id === id ? { ...event, ...patch } : event) }));
+  function changeParameter(key: string, value: string) {
+    if (!disabled) setWorkspace((current) => editPbdParameters(current, sourceUnitName, { [key]: value }));
+  }
+  async function saveParameters() {
+    if (!native || (saveStatus === "saved" && !saveQueue.hasPending)) return;
+    try {
+      await saveQueue.enqueue(latestPayload.current);
+      await saveQueue.flush();
+      setSaveStatus("saved");
+    } catch (error) {
+      setSaveStatus("error");
+      throw new Error("Не вдалося зберегти параметри ПБД. " + errorMessage(error));
+    }
+  }
   function changeDate(date: string) {
     if (disabled) return;
     try {
@@ -438,7 +458,7 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
   return <section className="pbd-workspace" aria-label="Підсумкове бойове донесення">
     <header className="pbd-heading"><div><h2>ПБД</h2><p>Підсумкове бойове донесення · {day.values.unit_short_name || sourceUnitName || "підрозділ не вказано"}</p></div>
       <div className="pbd-heading-actions">
-      {native && <PbdWordImport active={active} windowDrop={Boolean(onOpenImported)} disabled={disabled} workspace={workspace} apply={importDay}/>}
+      {native && <PbdWordImport active={active} windowDrop={Boolean(onOpenImported)} disabled={disabled} workspace={workspace} unitName={sourceUnitName} apply={importDay}/>}
       <ReportDateControl value={workspace.selectedDate} onChange={changeDate} disabled={disabled} label="Дата донесення" previousLabel="Попередня дата ПБД" nextLabel="Наступна дата ПБД" />
       </div>
     </header>
@@ -527,7 +547,7 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
     {active && crewOverviewOpen && <PbdCrewOverviewDialog date={pbdDisplayDate(day.date)}
       rows={personnel} onClose={() => setCrewOverviewOpen(false)} />}
     {parametersOpen && <PbdParametersDialog workspace={workspace} disabled={disabled}
-      signerPending={signerPending} onClose={closeParameters} onCopy={copyDay}>
+      signerPending={signerPending} onClose={closeParameters} onCopy={copyDay} onSave={saveParameters}>
       <label className="pbd-check pbd-count-defaults">
         <input type="checkbox" checked={Boolean(workspace.zeroNewCounts)} disabled={disabled || signerPending} onChange={(event) => {
           const enabled = event.target.checked;
@@ -537,15 +557,30 @@ export default function PbdWorkspace({ source, onOpenData, onOpenSignerSettings,
           <small>При ввімкненні заповнюється поточне донесення, надалі — лише нові дати. Введені числа зберігаються.</small>
         </span>
       </label>
-      <PbdFields fields={PBD_PARAMETER_FIELDS.filter((field) => !PBD_KSP_KEYS.includes(field.key) && !field.key.startsWith("signer_"))} values={day.values} disabled={disabled} onChange={changeValue} />
+      {(canRemember || canRestore) && <div className="pbd-inline-actions">
+        {canRestore && <button type="button" className="crew-button" disabled={disabled || signerPending}
+          onClick={() => changeDay((current) => ({ ...current, ...savedParameters,
+            values: { ...current.values, ...savedParameters.values },
+            kspPositionId: PBD_KSP_KEYS.some((key) => key in savedParameters.values) ? savedParameters.kspPositionId : current.kspPositionId }))}>
+          Підставити збережені реквізити</button>}
+        {canRemember && <button type="button" className="crew-button" disabled={disabled || signerPending}
+          onClick={() => setWorkspace((current) => rememberPbdParameters(current, sourceUnitName))}>
+          Запам’ятати реквізити цього ПБД</button>}
+      </div>}
+      <PbdFields fields={PBD_PARAMETER_FIELDS.filter((field) => !PBD_KSP_KEYS.includes(field.key) && !field.key.startsWith("signer_"))} values={day.values} disabled={disabled} onChange={changeParameter} />
       <PbdSignerPicker key={day.date} settings={sourceSettings} values={day.values} onPendingChange={setSignerPending}
         onOpenSignerSettings={onOpenSignerSettings && (() => { closeParameters(); onOpenSignerSettings(); })}
         date={pbdDisplayDate(day.date)} disabled={disabled} onApply={(fields) => changeDay((current) => ({ ...current, values: { ...current.values, ...fields } }))}>
         <PbdFields fields={PBD_PARAMETER_FIELDS.filter((field) => field.key.startsWith("signer_"))} values={day.values} disabled={disabled} onChange={changeValue} />
       </PbdSignerPicker>
       {day.importedWord && !day.kspPositionId && <PbdFields fields={PBD_PARAMETER_FIELDS.filter((field) => PBD_KSP_KEYS.includes(field.key))}
-        values={day.values} disabled={disabled || signerPending} onChange={changeValue} />}
-      <PbdKspReference day={day} source={source} disabled={disabled || signerPending} onOpenData={() => { closeParameters(); onOpenData(); }} onChange={(next) => changeDay((current) => ({ ...current, kspPositionId: next.kspPositionId, values: { ...current.values, ...Object.fromEntries(PBD_KSP_KEYS.map((key) => [key, next.values[key] ?? ""])) } }))} />
+        values={day.values} disabled={disabled || signerPending} onChange={changeParameter} />}
+      <PbdKspReference day={day} source={source} disabled={disabled || signerPending} onOpenData={() => { closeParameters(); onOpenData(); }}
+        onChange={(next) => {
+          if (disabled) return;
+          const fields = Object.fromEntries(PBD_KSP_KEYS.map((key) => [key, next.values[key] ?? ""]));
+          setWorkspace((current) => editPbdParameters(current, sourceUnitName, fields, next.kspPositionId));
+        }} />
     </PbdParametersDialog>}
     {peopleEvent && <EditorDialog title="Особовий склад події" className="pbd-people-modal" showCancel={false} submitLabel="Готово" onClose={() => setPeopleEventId(null)} onSubmit={(event) => { event.preventDefault(); setPeopleEventId(null); }}><p className="pbd-dialog-help">Обираються люди з вкладки «Дані». Їхні ПІБ, звання та посади зберігаються в цій події; зміни довідника не переписують донесення.</p><label className="pbd-people-search"><Search size={16} /><input aria-label="Пошук учасників події" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ПІБ, позивний, посада" /></label><div className="pbd-people-list">{shownPeople.map((person) => <label key={person.id}><input type="checkbox" checked={peopleEvent.participants.some((item) => item.id === person.id)} disabled={disabled} onChange={(input) => changeEvent(peopleEvent.id, { participants: input.target.checked ? [...peopleEvent.participants, { ...person }] : peopleEvent.participants.filter((item) => item.id !== person.id) })} /><span><strong>{person.fullName}{person.callsign ? ` (${person.callsign})` : ""}</strong><small>{[person.rank, person.position, person.unitName].filter(Boolean).join(" · ")}</small></span></label>)}{!shownPeople.length && <p className="pbd-empty">{participants.length ? "За цим запитом людей не знайдено." : "У «Даних» поки немає доступних записів особового складу."}</p>}</div><p className="pbd-dialog-help">Обрано: {peopleEvent.participants.length}. Збережені учасники залишаються в події, навіть якщо їх уже немає у поточному переліку.</p><button type="button" className="crew-button" onClick={() => { setPeopleEventId(null); onOpenData(); }}>Відкрити «Дані»</button></EditorDialog>}
     {deleteEventId && <EditorDialog title="Видалити подію?" destructive submitLabel="Видалити" onClose={() => setDeleteEventId(null)} onSubmit={(event) => { event.preventDefault(); removeEvent(deleteEventId); }}><p>Подію та її збережений склад буде вилучено з донесення за цю дату. Замість видалення можна зняти галочку включення в документ.</p></EditorDialog>}

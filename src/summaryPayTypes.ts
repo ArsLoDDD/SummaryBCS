@@ -52,6 +52,10 @@ export interface PayEditorRow {
   editorId?: string;
   /** One unit per day of a shared month. Null means outside the sender's staffing period. */
   calendar?: (string | null)[];
+  /** A complete Summary card overrides global periods for this month only. */
+  profile?: PayProfile;
+  /** Empty in the incoming month despite pre-existing local daily evidence. */
+  blankDates?: string[];
   /** Intermediate name keys after multiple successive corrections. */
   aliases?: string[];
   fullName: string;
@@ -83,6 +87,7 @@ export interface PayCell {
   automatic?: PaymentDayChoice;
   manual?: PaymentDayChoice;
   imported?: PaymentDayChoice;
+  tableBlank?: boolean;
   bcs?: PayBcsPerson;
   pbd: PayPbdFact[];
   issue?: string;
@@ -100,6 +105,7 @@ export interface PayRow {
   cells: PayCell[];
   placementByUnit?: Map<string, PayPlacement>;
   servicePeriods?: PayPeriod[];
+  unitPeriods?: PayUnitPeriod[];
   sanction?: { order: string; unit: string; from?: string; through?: string };
   firstSeen: string;
   lastSeen: string;

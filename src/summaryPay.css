@@ -37,7 +37,13 @@
 .sp-segment button:hover { color: #173976; }
 .sp-segment b { margin-left: 3px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .sp-segment button[aria-pressed=true] { background: #e5eeff; color: #164397; border-color: #c7dafe; }
-.sp-locations { margin-left: auto; }
+.sp-view-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.sp-section-toggle span {
+  display: flex; align-items: center; width: 30px; height: 18px; padding: 3px;
+  border-radius: 10px; background: #728097; box-sizing: border-box;
+}
+.sp-section-toggle span::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: white; }
+.sp-section-toggle[aria-checked=true] span { justify-content: flex-end; background: var(--sp-blue); }
 .sp-failure, .sp-scope { padding: 7px 14px; color: #76400a; background: #fffaed; font-size: 13px; }
 .sp-scope { color: #28518a; background: #eff6ff; }
 .sp-empty, .sp-no-results, .sp-overlay { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
@@ -126,7 +132,7 @@
   .sp-grid .sp-person { width: 168px; min-width: 168px; max-width: 168px; }
   .sp-legend { max-height: 66px; overflow-y: auto; }
   .sp-toolbar, .sp-filters { gap: 6px; padding: 7px; }
-  .sp-locations { margin-left: 0; }
+  .sp-view-controls { margin-left: 0; }
 }
 @media (max-height: 580px) {
   .sp-workspace:not([hidden]) { overflow-y: auto; }

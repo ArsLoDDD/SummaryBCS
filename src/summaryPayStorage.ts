@@ -158,6 +158,15 @@ export function restoreSummaryPay(raw: unknown): SummaryPayState {
         if (row.calendar !== undefined && (!Array.isArray(row.calendar) || row.calendar.length !== dateCount)) invalid();
         const calendar = row.calendar?.map((entry) => entry === null ? null : string(entry));
         if (!editorId && !calendar) invalid();
+        const profile = row.profile === undefined ? undefined : validatePayProfile(row.profile as PayProfile);
+        if (profile && !calendar) invalid();
+        if (row.blankDates !== undefined && (!profile || !Array.isArray(row.blankDates)
+          || row.blankDates.length > dateCount)) invalid();
+        const blankDates = row.blankDates?.map((value) => {
+          const day = date(value);
+          if (!day.startsWith(month)) invalid();
+          return day;
+        });
         checkPersonId(id);
         const key = payPersonId(fullName);
         checkPersonId(key);
@@ -178,7 +187,8 @@ export function restoreSummaryPay(raw: unknown): SummaryPayState {
           if (!date(day).startsWith(month) || !validPayChoice(value)) invalid();
           days[day] = value;
         }
-        return { id, ...(editorId && { editorId }), ...(calendar && { calendar }), fullName, ...(aliases.length ? { aliases } : {}),
+        return { id, ...(editorId && { editorId }), ...(calendar && { calendar }), ...(profile && { profile }),
+          ...(blankDates?.length && { blankDates }), fullName, ...(aliases.length ? { aliases } : {}),
           rank: string(row.rank), position: string(row.position), unit: string(row.unit), days };
       });
     }

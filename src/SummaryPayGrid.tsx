@@ -39,8 +39,9 @@ export function PayCellDialog({ row, cell, unit, onClose, onSave, onPerson }: {
       <p><b>БЧС</b> · {cell.bcs ? [cell.bcs.unit, cell.bcs.section, cell.bcs.location || "Статус не заповнено", cell.bcs.position].filter(Boolean).join(" · ") : "Немає запису за цей день"}</p>
       {cell.pbd.length ? cell.pbd.map((fact, i) => <p key={i}><b>ПБД</b> · {fact.reason}</p>) : <p><b>ПБД</b> · Немає поіменного підтвердження</p>}
       {cell.imported && <p><b>Імпортована таблиця</b> · {payChoiceLabel(cell.imported)}</p>}
-      {cell.imported && cell.automatic && cell.automatic !== cell.imported && <p><b>За БЧС та ПБД</b> · {automatic}</p>}
-      <p>За джерелами · <b>{cell.imported ? payChoiceLabel(cell.imported) : automatic}</b>{cell.manual && " · Вручну · " + payChoiceLabel(cell.manual)}</p>
+      {cell.tableBlank && <p><b>Імпортована таблиця</b> · порожньо</p>}
+      {(cell.imported || cell.tableBlank) && cell.automatic && cell.automatic !== cell.imported && <p><b>За БЧС та ПБД</b> · {automatic}</p>}
+      <p>За джерелами · <b>{cell.tableBlank ? "порожньо" : cell.imported ? payChoiceLabel(cell.imported) : automatic}</b>{cell.manual && " · Вручну · " + payChoiceLabel(cell.manual)}</p>
     </div>
     {cell.issue && <p className="sp-warn">{cell.issue}</p>}
     <div className="sp-dates">
@@ -64,8 +65,14 @@ type Filter = "all" | "check" | "gap" | "staff" | "edited";
 const pageSize = 160;
 const filterOptions: [Filter, string][] = [["all", "Усі"], ["check", "Перевірити"], ["gap", "З пропусками"], ["staff", "Зміни складу"], ["edited", "Ручні зміни"]];
 
-function describe(cell: PayCell) {
-  return [displayCrewDate(cell.date), cell.unit, cell.bcs?.section, cell.bcs?.location, cell.pbd.length ? "ПБД" : "",
+const sectionsKey = "summary.payments.showSections";
+function initialSections() {
+  try { return typeof window === "undefined" || window.localStorage.getItem(sectionsKey) !== "false"; }
+  catch { return true; }
+}
+
+function describe(cell: PayCell, showSections: boolean) {
+  return [displayCrewDate(cell.date), cell.unit, showSections && cell.bcs?.section, cell.bcs?.location, cell.pbd.length ? "ПБД" : "",
     cell.choice ? payChoiceLabel(cell.choice) : "Порожньо", cell.imported ? "Імпортована таблиця" : "", cell.manual ? "Вручну" : "", cell.issue].filter(Boolean).join(" · ");
 }
 function label(cell: PayCell, locations: boolean) {
@@ -110,6 +117,12 @@ export const SummaryPayGrid = memo(function SummaryPayGrid({ month, rows, units,
 }) {
   const [query, setQuery] = useState("");
   const [locations, setLocations] = useState(false);
+  const [showSections, setShowSections] = useState(initialSections);
+  function toggleSections() {
+    setShowSections(!showSections);
+    try { window.localStorage.setItem(sectionsKey, String(!showSections)); }
+    catch { /* The view still works when local preferences are unavailable. */ }
+  }
   const [filter, setFilter] = useState<Filter>("all");
   const [requested, setPage] = useState(0);
   const dates = paymentDays(month);
@@ -160,7 +173,13 @@ export const SummaryPayGrid = memo(function SummaryPayGrid({ month, rows, units,
         onChange={(name) => { setUnit(name); setPage(0); }} /></div>
       <div className="sp-segment">{filterOptions.map(([key, title]) => <button type="button" key={key} aria-pressed={filter === key}
         onClick={() => { setFilter(key); setPage(0); }}>{title} <b>{filtered.filter(({ counts }) => counts[key]).length}</b></button>)}</div>
-      <button type="button" className="sp-btn sp-locations" aria-pressed={locations} onClick={() => setLocations(!locations)}>{locations ? "Показати виплати" : "Місце за БЧС"}</button>
+      <div className="sp-view-controls">
+        {detailed.size > 0 && <button type="button" className="sp-btn sp-section-toggle" role="switch"
+          aria-checked={showSections} onClick={toggleSections}>
+          <span aria-hidden="true" />Підпідрозділи
+        </button>}
+        <button type="button" className="sp-btn sp-locations" aria-pressed={locations} onClick={() => setLocations(!locations)}>{locations ? "Показати виплати" : "Місце за БЧС"}</button>
+      </div>
     </div>
     {filter === "staff" && <div className="sp-scope">Людина змінила підрозділ або є лише в частині БЧС за дні у штаті. Натисніть на ПІБ, щоб звірити дати зарахування та виключення.</div>}
     {unit && <div className="sp-scope">Показано людей за їхніми днями в «{unit}». Дні в інших підрозділах затемнено і виключено з підсумків.</div>}
@@ -183,7 +202,7 @@ export const SummaryPayGrid = memo(function SummaryPayGrid({ month, rows, units,
             {firstInGroup && <tr className="sp-group">
               <th scope="rowgroup" colSpan={dates.length + 4}><span><UsersRound size={14} />{group} · {groupCounts.get(group)}</span></th>
             </tr>}
-            {firstInBlock && detailed.has(group) && <tr className="sp-section">
+            {showSections && firstInBlock && detailed.has(group) && <tr className="sp-section">
               <th scope="rowgroup" colSpan={dates.length + 4}><span>
                 {placement?.section ? placement.section + " · " + sectionCounts.get(placement.sectionOrder)
                   : placement ? "БЧС без назви групи" : "За періодом у картці"}
@@ -203,7 +222,7 @@ export const SummaryPayGrid = memo(function SummaryPayGrid({ month, rows, units,
                   </td>;
                 }
                 const excluded = sanctionCovers(row.sanction, cell.date);
-                const title = describe(cell) + (excluded ? " · Стягнення, без нарахування" : "");
+                const title = describe(cell, showSections) + (excluded ? " · Стягнення, без нарахування" : "");
                 const switched = !unit && cell.unit && cell.unit !== row.unit;
                 return <td key={cell.date} title={title} className={["sp-tone-" + tone(locations ? undefined : cell.choice),
                   excluded ? "sp-sanction-day" : "", cell.issue ? "sp-issue" : "", cell.manual ? "sp-manual" : "", switched ? "sp-switched" : ""].join(" ")}>

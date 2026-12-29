@@ -45,9 +45,9 @@ export function PbdReportDate({ choice, disabled }: {
   </div>;
 }
 
-export function PbdParametersDialog({ workspace, disabled, signerPending, onClose, onCopy, children }: {
+export function PbdParametersDialog({ workspace, disabled, signerPending, onClose, onCopy, onSave, children }: {
   workspace: PbdWorkspaceState; disabled: boolean; signerPending: boolean; onClose: () => void;
-  onCopy: (date: string, replace: boolean) => Promise<void>; children: ReactNode;
+  onSave: () => Promise<void>; onCopy: (date: string, replace: boolean) => Promise<void>; children: ReactNode;
 }) {
   const choice = usePbdReportDate(workspace, workspace.selectedDate, "parameters");
   const [busy, setBusy] = useState(false);
@@ -55,11 +55,11 @@ export function PbdParametersDialog({ workspace, disabled, signerPending, onClos
   const blocked = disabled || signerPending || busy;
   async function submit() {
     if (blocked || !choice.canSubmit) return;
-    if (!choice.changed) { onClose(); return; }
     setBusy(true);
     setError("");
     try {
-      await onCopy(choice.date, choice.replace);
+      if (choice.changed) await onCopy(choice.date, choice.replace);
+      else await onSave();
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -75,7 +75,7 @@ export function PbdParametersDialog({ workspace, disabled, signerPending, onClos
     {error && <p role="alert" className="pbd-import-warning">{error}</p>}
     <p className="pbd-dialog-help">{choice.changed
       ? "Після збереження відкриється копія з усіма розділами. Її реквізити можна буде змінити окремо."
-      : "Щоб створити копію цього ПБД, виберіть іншу дату. Решта параметрів зберігається одразу."}</p>
+      : "Для копії виберіть іншу дату. Зміни адресата, назв підрозділу й батальйону, АРМ та КСП запам’ятовуються для нових ПБД. Номер і разовий підписант діють лише в цьому документі."}</p>
     <fieldset className="pbd-parameter-fields" disabled={choice.changed || busy}>{children}</fieldset>
   </EditorDialog>;
 }
