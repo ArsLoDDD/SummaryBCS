@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import CrewPersonnelCell from "./CrewPersonnelCell";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { ArrowDown, ArrowUp, Download, FilePlus2, FileSpreadsheet, LoaderCircle, Trash2, X } from "lucide-react";
@@ -16,8 +17,9 @@ import "./crewBcsSummary.css";
 const filters = [{ name: "БЧС екіпажів", extensions: ["xlsx"] }];
 
 export function CrewSummaryTable({ section }: { section: CrewSection }) {
-  const { title, compact, totals, rows, merges } = section;
+  const { title, compact, totals, rows, merges, personnel } = section;
   const headers = compact ? COMPACT_CREW_HEADERS : CREW_BCS_HEADERS;
+  const crewColumn = headers.indexOf("Екіпаж");
   const spans = rows.map(() => headers.map((): number => 1));
   for (const { first, last, col } of merges) {
     spans[first][col] = last - first + 1;
@@ -29,10 +31,16 @@ export function CrewSummaryTable({ section }: { section: CrewSection }) {
       {!compact && totals.map((total) => <span key={total.label}>{total.label} <b>{total.count}</b></span>)}
     </header>
     <div className="cs-scroll" tabIndex={0} role="region" aria-label={title}>
-      <table className={compact ? "cs-table compact" : "cs-table"} aria-label={title}>
-        <thead><tr>{headers.map((name) => <th key={name} scope="col">{name}</th>)}</tr></thead>
+      <table className={"cs-table" + (compact ? " compact" : "") + (personnel ? " with-personnel" : "")} aria-label={title}>
+        <thead><tr>{headers.map((name, j) => <Fragment key={name}>
+          <th scope="col">{name}</th>
+          {personnel && j === crewColumn && <th className="cs-personnel" scope="col">Особовий склад</th>}
+        </Fragment>)}</tr></thead>
         <tbody>{rows.map((row, i) => <tr key={i}>{row.map((value, j) =>
-          spans[i][j] > 0 && <td key={j} rowSpan={spans[i][j]}>{value || "—"}</td>)}</tr>)}</tbody>
+          <Fragment key={j}>
+            {spans[i][j] > 0 && <td rowSpan={spans[i][j]}>{value || "—"}</td>}
+            {personnel && j === crewColumn && <CrewPersonnelCell members={personnel[i]} />}
+          </Fragment>)}</tr>)}</tbody>
       </table>
     </div>
   </section>;
@@ -49,12 +57,15 @@ export default function CrewBcsSummary({ active, savedName = "", regimentName, o
   const [name, setName] = useState<string | null>(null);
   const [confirmedDate, setConfirmedDate] = useState(false);
   const [confirmedRows, setConfirmedRows] = useState(false);
+  const [withPersonnel, setWithPersonnel] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const pending = useRef<Promise<void> | null>(null);
   useEffect(() => registerWorkspaceFlush(async () => { await pending.current; }), []);
   const native = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  const model = useMemo(() => mergeCrewWorkbooks(files, name, savedName), [files, name, savedName]);
+  const hasPersonnel = files.some((file) => file.workbook.sections.some((section) => section.personnel));
+  const includePersonnel = hasPersonnel && withPersonnel;
+  const model = useMemo(() => mergeCrewWorkbooks(files, name, savedName, includePersonnel), [files, name, savedName, includePersonnel]);
   const knownDate = files.find((file) => file.date)?.date;
   const date = knownDate || manualDate;
   const missingDate = files.some((file) => !file.date);
@@ -64,6 +75,7 @@ export default function CrewBcsSummary({ active, savedName = "", regimentName, o
     && (!missingDate || confirmedDate) && (!model.warnings.length || confirmedRows);
   function changeFiles(next: CrewBcsFile[]) {
     setFiles(next);
+    setWithPersonnel(false);
     setConfirmedDate(false);
     setConfirmedRows(false);
     if (!next.length) { setName(null); setManualDate(""); }
@@ -139,6 +151,10 @@ export default function CrewBcsSummary({ active, savedName = "", regimentName, o
           Щоб указати смугу, виберіть її в БЧС ОС і повторно експортуйте БЧС екіпажів.
         </div>}
         <div className="cs-stats" role="status">
+          {hasPersonnel && <label className="report-option" title="Додати наявний у файлах особовий склад до таблиці й Excel">
+            <input type="checkbox" checked={includePersonnel} disabled={busy}
+              onChange={(event) => { setWithPersonnel(event.target.checked); setConfirmedRows(false); }} />З ОС
+          </label>}
           <span>Підрозділів <b>{model.units.length}</b></span><span>Екіпажів <b>{model.active + model.compact}</b></span>
           <span>Працюють <b>{model.active}</b></span><span>Формуються або неактивні <b>{model.compact}</b></span>
           <span>Позицій <b>{model.positions}</b></span>

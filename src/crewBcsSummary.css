@@ -29,8 +29,12 @@
 .cs-scroll { overflow: auto; max-height: 65vh; }
 .cs-table { width: 100%; min-width: 1540px; border-spacing: 0; table-layout: fixed; font: 13px/1.4 Arial,sans-serif; }
 .cs-table.compact { min-width: 780px; }
+.cs-table.with-personnel { min-width: 1780px; }
+.cs-table.compact.with-personnel { min-width: 1020px; }
+.cs-table th.cs-personnel { width: 240px; }
 .cs-table th, .cs-table td { padding: 8px; white-space: pre-line; overflow-wrap: anywhere; border-right: 1px solid #e0e6ef; border-top: 1px solid #e0e6ef; text-align: left; }
 .cs-table th { position: sticky; top: 0; background: #f5f7fb; color: #40536e; font-size: 12px; }
-.cs-table:not(.compact) :is(th:nth-child(8),th:nth-child(12),th:last-child) { width: 10%; }
+.cs-table:not(.compact,.with-personnel) :is(th:nth-child(8),th:nth-child(12),th:last-child),
+.cs-table.with-personnel:not(.compact) :is(th:nth-child(9),th:nth-child(13),th:last-child) { width: 10%; }
 .cs-table:not(.compact) th:nth-child(2) { width: 6%; }
 .cs-table tr:hover td { background: #f4f8ff; }

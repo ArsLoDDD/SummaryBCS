@@ -32,6 +32,38 @@ function source(): CrewBcsSource {
 }
 
 describe("БЧС Екіпажі", () => {
+  it("adds a cell per named crew member only by request, using flight-plan ranks and initials", () => {
+    const input = source();
+    const first = input.data.blocks.find((block) => block.id === "a")!;
+    first.slots = 3;
+    input.data.peopleBySlot = {
+      "a:0": { ...emptyPerson("a"), rank: "старший солдат", fullName: "Приклад Іван Петрович", callsign: "Позивний" },
+      "a:1": { ...emptyPerson("a"), rank: "молодший сержант", fullName: "Зразок О.М." },
+      "a:2": { ...emptyPerson("a"), rank: "лейтенант", fullName: " " },
+      "e:0": { ...emptyPerson("e"), rank: "капітан", fullName: "Тест Марія Василівна" },
+    };
+    const before = structuredClone(input);
+    const usual = crewBcsModel(input);
+    const model = crewBcsModel({ ...input, withPersonnel: true });
+    const roster = ["мол. серж. ЗРАЗОК О.М.", "ст. сол. ПРИКЛАД І.П."];
+    expect(usual.sections.every((section) => !("personnel" in section))).toBe(true);
+    expect(model.sections.map((section) => section.personnel)).toEqual([[roster, [], []], [[]], [["кап. ТЕСТ М.В."]]]);
+    expect(model.sections).toMatchObject(usual.sections);
+    expect(JSON.stringify(model.sections)).not.toMatch(/Позивний|Петрович|00[123]/u);
+    expect(input).toEqual(before);
+    const html = renderToStaticMarkup(<CrewBcsSheet model={model} reportDate={input.reportDate}
+      setWithPersonnel={() => {}} setReportDate={() => {}} battalion={false} disabled={false}
+      setUnit={() => {}} memory={new Map()} onChange={() => {}} />);
+    expect(html).toMatch(/type="checkbox"[^>]*checked=""\/>З ОС/);
+    expect(html.match(/>Особовий склад</g)).toHaveLength(3);
+    expect(html).toContain("<div>" + roster.join("</div><div>") + "</div>");
+    expect(html).toContain("кап. ТЕСТ М.В.");
+    input.data.blocks.forEach((block) => { block.battalionUnit = block.id === "a" ? "company1" : "company2"; });
+    const single = crewBcsModel({ ...input, withPersonnel: true }, "1 РУБАК");
+    expect(single.sections.map((section) => section.personnel)).toEqual([[roster]]);
+    expect(JSON.stringify(single.sections)).not.toContain("ТЕСТ М.В.");
+  });
+
   it("reads the live position and the entire work area without rewriting the plan or leaking serials", () => {
     const input = source();
     const snapshot = structuredClone(input);
@@ -196,8 +228,11 @@ describe("БЧС Екіпажі", () => {
     const model = crewBcsModel(input);
     const exported = structuredClone(model.sections);
     const html = renderToStaticMarkup(<CrewBcsSheet model={model} reportDate={input.reportDate}
+      setWithPersonnel={() => {}}
       setReportDate={() => {}} battalion={false} disabled={false} setUnit={() => {}} memory={new Map()} onChange={() => {}} />);
     expect(html).toContain("Район і напрямок роботи");
+    expect(html).toContain("З ОС");
+    expect(html).not.toMatch(/Особовий склад|ПРИХОВАНЕ/u);
     expect(html).toContain("Модель 1 (ФПВ)\nМодель 2 (ФПВ)");
     expect(html).toContain("Модель e (ФПВ)");
     expect(html).not.toContain("<small>ФПВ</small>");

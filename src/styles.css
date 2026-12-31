@@ -1220,6 +1220,12 @@ button:disabled {
   zoom: var(--bcs-table-zoom);
 }
 
+.crew-bcs-table td.crew-personnel, .cs-table td.crew-personnel {
+  padding: 0;
+  border-inline: 1px solid #dce4ef;
+}
+.crew-personnel > div { padding: 6px 10px; }
+.crew-personnel > div + div { border-top: 1px solid #dce4ef; }
 .crew-bcs-footer {
   display: block;
   padding: 16px;

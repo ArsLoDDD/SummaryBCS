@@ -4,7 +4,7 @@ import { COMPACT_CREW_HEADERS, CREW_BCS_HEADERS, crewUnitParts, groupCrewBcs, ty
 /** The XLSX reader expands vertical merges and discards the old totals. */
 export interface CrewWorkbook {
   footerLabel: string;
-  sections: { title: string; compact: boolean; rows: string[][] }[];
+  sections: { title: string; compact: boolean; rows: string[][]; personnel?: string[][] }[];
 }
 
 // The Excel form may wrap the parent and child unit on separate lines in A3.
@@ -81,12 +81,12 @@ function readEntry(row: string[], sector: string, compact: boolean, id: string, 
   };
 }
 
-export function mergeCrewWorkbooks(files: CrewSources, name: string | null = null, savedName = "") {
+export function mergeCrewWorkbooks(files: CrewSources, name: string | null = null, savedName = "", withPersonnel = false) {
   const { units: aliases, suggestedName, conflict } = resolveUnits(files, savedName, name);
   const battalion = conflict ? "" : label(name ?? suggestedName);
   const entries: CrewSectionEntry[] = [];
   const labels = new Map<string, string>();
-  const seen = new Set<string>();
+  const seen = new Map<string, CrewSectionEntry[]>();
   const sources = new Map<string, string>();
   const warnings: string[] = [];
   let duplicates = 0, compact = 0, missingReadiness = 0, unknownStrips = 0;
@@ -97,12 +97,16 @@ export function mergeCrewWorkbooks(files: CrewSources, name: string | null = nul
       const strip = section.compact ? "" : sectorName(section.title);
       const sector = CREW_STRIPS.find((value) => key(value) === key(strip)) ?? "";
       if (strip && !sector) unknownStrips += section.rows.length;
-      for (const row of section.rows) {
+      if (withPersonnel && section.personnel && section.personnel.length !== section.rows.length) {
+        throw new Error("Перевірте відповідність особового складу екіпажам у файлі «" + file + "».");
+      }
+      for (const [index, row] of section.rows.entries()) {
         if (row.length !== width || !row[0].trim() || !row[section.compact ? 2 : 5].trim()) {
           throw new Error("Перевірте назви підрозділів, екіпажів і стовпці у файлі «" + file + "».");
         }
         const raw = label(row[0]);
         const entry = readEntry(row, sector, section.compact, String(entries.length), aliases.get(raw) ?? raw);
+        if (withPersonnel) entry.personnel = section.personnel?.[index] ?? [];
         if (battalion && key(entry.unit) !== key(battalion)) {
           entry.unitLabel = battalion + " (" + entry.unit + ")";
         }
@@ -113,8 +117,18 @@ export function mergeCrewWorkbooks(files: CrewSources, name: string | null = nul
         const signature = JSON.stringify([entry.compact, key(sector), unit, entry.type, entry.coordinates,
           entry.positionName, entry.name, entry.duty, entry.aircraft, entry.readiness,
           entry.bro, entry.area, entry.direction, entry.note]);
-        if (seen.has(signature)) { duplicates++; continue; }
-        seen.add(signature);
+        // A copy without the optional column must neither erase a roster
+        // nor count the same crew twice. Distinct nonempty rosters conflict.
+        const copies = seen.get(signature) ?? [];
+        const match = copies.find((other) => !other.personnel?.length || !entry.personnel?.length ||
+          JSON.stringify(other.personnel) === JSON.stringify(entry.personnel));
+        if (match) {
+          if (entry.personnel?.length) match.personnel = entry.personnel;
+          duplicates++;
+          continue;
+        }
+        copies.push(entry);
+        seen.set(signature, copies);
         const prior = sources.get(identity);
         if (prior) {
           const where = prior === file ? "у файлі «" + file + "»" : "у файлах «" + prior + "» і «" + file + "»";

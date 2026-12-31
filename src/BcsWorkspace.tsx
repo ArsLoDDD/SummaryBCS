@@ -340,11 +340,13 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   const [crewBcsDays, setCrewBcsDays] = useState<CrewBcsDays>({});
   const crewDay = crewBcsDays[reportDate];
   const [crewUnit, setCrewUnit] = useState("");
+  const [crewWithPersonnel, setCrewWithPersonnel] = useState(false);
   const crewView = isEditor && currentView === "bcs" && crewTab;
   const { seniorUnitShortName, battalionShortName, regimentShortName } = documentRequisites;
   const crewSheet = useMemo(() => crewView && active
-    ? crewBcsModel({ unitName, seniorUnitShortName, battalionShortName, regimentShortName, structureType, reportDate, data: editorData, flightPlanByBlock, day: crewDay }, structureType === "battalion" ? crewUnit : "")
-    : null, [active, crewView, unitName, seniorUnitShortName, battalionShortName, regimentShortName, reportDate, editorData, flightPlanByBlock, structureType, crewUnit, crewDay]);
+    ? crewBcsModel({ unitName, seniorUnitShortName, battalionShortName, regimentShortName, structureType, reportDate, data: editorData,
+        flightPlanByBlock, day: crewDay, withPersonnel: crewWithPersonnel }, structureType === "battalion" ? crewUnit : "")
+    : null, [active, crewView, unitName, seniorUnitShortName, battalionShortName, regimentShortName, reportDate, editorData, flightPlanByBlock, structureType, crewUnit, crewDay, crewWithPersonnel]);
   const dataNavigation = useRef<BcsDataNavigation | null>(null);
   const [scrollMemory] = useState<EditorScrollMemory>(() => new Map());
   const [sheetUnit, setSheetUnit] = useState("management");
@@ -538,6 +540,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     dataNavigation.current = null;
     scrollMemory.clear();
     setCrewUnit("");
+    setCrewWithPersonnel(false);
     setDataUnit(undefined);
     setSheetUnit(data.blocks.find((block) => block.battalionUnit && !block.battalionDisabled)?.battalionUnit ?? "management");
     setShowAll(false);
@@ -1199,6 +1202,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
               onCommanderChange={changeCommander}
             />
           ) : crewSheet ? <CrewBcsSheet model={crewSheet} reportDate={reportDate} setReportDate={changeReportDate}
+            setWithPersonnel={setCrewWithPersonnel}
             battalion={!!battalion} setUnit={setCrewUnit} disabled={busy || !draftReady || draftLoadBlocked || externalBusy}
             onChange={(edit) => {
               const working = "partner" in edit ? new Set(crewSheet.working.map((crew) => crew.id)) : undefined;

@@ -25,6 +25,23 @@ const FULL: [&str; 13] = [
     "Примітки",
 ];
 const COMPACT: [&str; 6] = [FULL[0], FULL[1], FULL[5], FULL[8], FULL[7], FULL[12]];
+const PERSONNEL: &str = "Особовий склад";
+const PERSONNEL_WIDTH: f64 = 48.0;
+
+// Keep the original logical column indices for grouping and totals. Only the
+// displayed table inserts a column directly after the crew name.
+fn crew_column(compact: bool) -> usize {
+    if compact {
+        2
+    } else {
+        5
+    }
+}
+
+fn sheet_column(index: usize, compact: bool, personnel: bool) -> usize {
+    index + usize::from(personnel && index > crew_column(compact))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CrewBcsRequest {
@@ -42,6 +59,8 @@ struct Section {
     title: String,
     compact: bool,
     rows: Vec<Vec<String>>,
+    #[serde(default)]
+    personnel: Option<Vec<Vec<String>>>,
     merges: Vec<Merge>,
     totals: Vec<Total>,
 }
@@ -68,6 +87,16 @@ fn column(index: usize) -> char {
 }
 
 impl Section {
+    fn members(&self, index: usize) -> &[String] {
+        self.personnel.as_ref().map_or(&[], |lists| &lists[index])
+    }
+
+    fn physical_rows(&self) -> usize {
+        self.personnel.as_ref().map_or(self.rows.len(), |lists| {
+            lists.iter().map(|list| list.len().max(1)).sum()
+        })
+    }
+
     fn headers(&self) -> &'static [&'static str] {
         if self.compact {
             &COMPACT
@@ -80,7 +109,20 @@ impl Section {
     /// Never hide content by merging two different values.
     fn checked_spans(&self) -> Result<Vec<[usize; FULL.len()]>, String> {
         let headers = self.headers();
-        let crew_col = if self.compact { 2 } else { 5 };
+        let crew_col = crew_column(self.compact);
+        if let Some(lists) = &self.personnel {
+            if lists.len() != self.rows.len() {
+                return Err(
+                    "Кількість списків особового складу не відповідає кількості екіпажів.".into(),
+                );
+            }
+            for name in lists.iter().flatten() {
+                validate_text(name, PERSONNEL, 500)?;
+                if name.trim().is_empty() {
+                    return Err("Перевірте порожні ПІБ у складі екіпажу.".into());
+                }
+            }
+        }
         if self.title.trim().is_empty()
             || self.rows.is_empty()
             || self.totals.len() != if self.compact { 2 } else { 3 }
@@ -116,7 +158,7 @@ impl Section {
         }
         let mut spans = vec![[1; FULL.len()]; self.rows.len()];
         for &Merge { first, last, col } in &self.merges {
-            if col >= if self.compact { 2 } else { 5 } || first >= last || last >= self.rows.len() {
+            if col >= crew_col || first >= last || last >= self.rows.len() {
                 return Err("Некоректний діапазон об’єднання клітинок БЧС екіпажів.".into());
             }
             for (index, span) in spans.iter_mut().enumerate().take(last + 1).skip(first) {
@@ -157,21 +199,28 @@ struct Row {
 }
 
 impl Layout {
-    fn columns(&self, xml: &mut String) {
+    fn columns(&self, xml: &mut String, with_personnel: bool) {
         xml.push_str("<cols>");
-        // N and O are unused but have explicit widths in the sample.
-        for (i, width) in self
-            .widths
-            .iter()
-            .copied()
-            .chain([16.44, 19.11])
-            .enumerate()
-        {
+        let mut widths = self.widths.to_vec();
+        widths.extend([16.44, 19.11]);
+        if with_personnel {
+            widths.insert(crew_column(false) + 1, PERSONNEL_WIDTH);
+            // The compact table uses D for names and shares all widths.
+            widths[crew_column(true) + 1] = PERSONNEL_WIDTH;
+        }
+        for (i, width) in widths.iter().enumerate() {
             let col = i + 1;
-            let style = if matches!(col, 2 | 11 | 12) { 2 } else { 1 };
+            let style = if [1, 10, 11]
+                .iter()
+                .any(|&c| sheet_column(c, false, with_personnel) == i)
+            {
+                2
+            } else {
+                1
+            };
             write!(xml, r#"<col collapsed="false" customWidth="true" hidden="false" outlineLevel="0" max="{col}" min="{col}" style="{style}" width="{width}"/>"#).unwrap();
         }
-        xml.push_str(r#"<col collapsed="false" customWidth="false" hidden="false" outlineLevel="0" max="16384" min="16" style="1" width="8.88"/></cols>"#);
+        write!(xml, r#"<col collapsed="false" customWidth="false" hidden="false" outlineLevel="0" max="16384" min="{}" style="1" width="8.88"/></cols>"#, widths.len() + 1).unwrap();
     }
 
     // The source contains three differently formatted bands and one compact
@@ -232,10 +281,17 @@ fn has_position(row: &[String]) -> bool {
     !row[2].trim().is_empty() || !row[3].trim().is_empty()
 }
 
-// E is merged per position. Its result depends on all I cells in that merge.
-fn position_cell(xml: &mut String, first: usize, span: usize, cache: &str, style: usize) {
-    let last = first + span - 1;
-    write!(xml, r#"<c r="E{first}" s="{style}" t="str"><f>IF(COUNTIF(I{first}:I{last},"Боєготовий")&gt;0,"Боєздатна",IF(COUNTIF(I{first}:I{last},"Небоєготовий")={span},"Небоєздатна",""))</f><v>{}</v></c>"#,quick_xml::escape::escape(cache)).unwrap();
+// The range covers every physical row, but only crew anchors carry readiness.
+fn position_cell(
+    xml: &mut String,
+    first: usize,
+    last: usize,
+    crews: usize,
+    ready: char,
+    cache: &str,
+    style: usize,
+) {
+    write!(xml, r#"<c r="E{first}" s="{style}" t="str"><f>IF(COUNTIF({ready}{first}:{ready}{last},"Боєготовий")&gt;0,"Боєздатна",IF(COUNTIF({ready}{first}:{ready}{last},"Небоєготовий")={crews},"Небоєздатна",""))</f><v>{}</v></c>"#,quick_xml::escape::escape(cache)).unwrap();
 }
 
 fn count_cell(
@@ -281,12 +337,13 @@ fn worksheet(request: &CrewBcsRequest) -> Result<String, String> {
     if request.unit_name.trim().is_empty() || request.sections.is_empty() {
         return Err("Вкажіть підрозділ і додайте екіпажі для експорту.".into());
     }
+    let with_personnel = request.sections.iter().any(|s| s.personnel.is_some());
     let row_count: usize = 2 + request
         .sections
         .iter()
-        .map(|s| 2 + s.rows.len() + s.totals.len())
+        .map(|s| 2 + s.physical_rows() + s.totals.len())
         .sum::<usize>();
-    if row_count > 1_048_576 {
+    if row_count > 1_048_576 || (with_personnel && row_count > import::MAX_ROWS) {
         return Err("Перевищено кількість рядків на аркуші Excel.".into());
     }
     let layout: Layout =
@@ -298,13 +355,20 @@ fn worksheet(request: &CrewBcsRequest) -> Result<String, String> {
         .split_once("<cols/>")
         .ok_or("Пошкоджено шаблон БЧС екіпажів.")?;
     let mut xml = head.replace("{last}", &row_count.to_string());
-    layout.columns(&mut xml);
+    if with_personnel {
+        xml = xml.replace("A1:M", "A1:N");
+    }
+    layout.columns(&mut xml, with_personnel);
     xml.push_str("<sheetData>");
     let mut row = 1;
     let mut merges = Vec::new();
     for (number, section) in request.sections.iter().enumerate() {
         let spans = section.checked_spans()?;
         let compact = section.compact;
+        let crew = crew_column(compact);
+        let displayed = |col| sheet_column(col, compact, with_personnel);
+        let notes_start = column(displayed(5));
+        let notes_end = column(displayed(7));
         let (title, header, body, totals) = layout.section(number, compact);
         // The wide main heading is intentionally offset within A:J in the
         // supplied form. Keep those spaces out of the stored sector name.
@@ -318,25 +382,38 @@ fn worksheet(request: &CrewBcsRequest) -> Result<String, String> {
             )
         };
         title.text(&mut xml, row, &[&label])?;
-        let last = if compact { 'K' } else { 'J' };
+        let last = column(displayed(if compact { 10 } else { 9 }));
         merges.push(format!("A{row}:{last}{row}"));
         row += 1;
-        header.text(&mut xml, row, section.headers())?;
+        let labels = section.headers();
+        header.start(&mut xml, row, header.height)?;
+        for (i, &style) in header.styles.iter().enumerate() {
+            if style != 0 {
+                let col = displayed(i);
+                cell(
+                    &mut xml,
+                    col,
+                    row,
+                    labels.get(i).copied().unwrap_or(""),
+                    style,
+                );
+                if with_personnel && i == crew {
+                    cell(&mut xml, crew + 1, row, PERSONNEL, style);
+                }
+            }
+        }
+        xml.push_str("</row>");
         if compact {
-            merges.push(format!("F{row}:H{row}"));
+            merges.push(format!("{notes_start}{row}:{notes_end}{row}"));
         }
         row += 1;
-        for range in &section.merges {
-            let col = column(range.col);
-            merges.push(format!(
-                "{col}{}:{col}{}",
-                row + range.first,
-                row + range.last
-            ));
-        }
         let first = row;
-        let end = first + section.rows.len() - 1;
-        let readiness = if compact { 'D' } else { 'I' };
+        let mut starts = vec![first];
+        for index in 0..section.rows.len() {
+            starts.push(starts[index] + section.members(index).len().max(1));
+        }
+        let end = starts[section.rows.len()] - 1;
+        let readiness = column(displayed(if compact { 3 } else { 8 }));
         let position_formula = !compact
             && section.totals[0].count > 0
             && section
@@ -349,42 +426,80 @@ fn worksheet(request: &CrewBcsRequest) -> Result<String, String> {
 
         for (index, (values, span)) in section.rows.iter().zip(spans).enumerate() {
             let prototype = &body[index.min(body.len() - 1)];
-            prototype.start(
-                &mut xml,
-                row,
-                body_height(section, values, &layout.widths, prototype.height),
-            )?;
-            for (i, &style) in prototype.styles.iter().enumerate() {
-                if style == 0 {
+            let members = section.members(index);
+            let height = body_height(section, values, &layout.widths, prototype.height)
+                / members.len().max(1) as f64;
+            let last = starts[index + 1] - 1;
+            for (i, &count) in span.iter().take(values.len()).enumerate() {
+                if count == 0 {
                     continue;
                 }
-                if i >= values.len()
-                    || span[i] == 0
-                    || (!compact && i == 4 && !has_position(values))
-                {
-                    cell(&mut xml, i, row, "", style);
-                } else if i == 0 && style == 7 && values[i].ends_with(')') {
-                    // A3 in the first band has no automatic wrapping. Keep its
-                    // exact template style and split the two short names.
-                    cell(&mut xml, i, row, &values[i].replacen(" (", "\n(", 1), style);
-                } else if position_formula && i == 4 {
-                    position_cell(&mut xml, row, span[i], &values[i], style);
-                } else {
-                    cell(&mut xml, i, row, &values[i], style);
+                let bottom = starts[index + count] - 1;
+                if compact && i == 5 {
+                    merges.push(format!("{notes_start}{row}:{notes_end}{bottom}"));
+                } else if bottom > row {
+                    let col = column(displayed(i));
+                    merges.push(format!("{col}{row}:{col}{bottom}"));
                 }
             }
-            if compact {
-                merges.push(format!("F{row}:H{row}"));
+            while row <= last {
+                let offset = row - starts[index];
+                let name = members.get(offset).map_or("", String::as_str);
+                let name_height = wrapped_line_count(name, PERSONNEL_WIDTH) as f64 * 17.0 + 3.0;
+                prototype.start(&mut xml, row, height.max(name_height))?;
+                for (i, &style) in prototype.styles.iter().enumerate() {
+                    if style == 0 {
+                        continue;
+                    }
+                    let col = displayed(i);
+                    if offset != 0
+                        || i >= values.len()
+                        || span[i] == 0
+                        || (!compact && i == 4 && !has_position(values))
+                    {
+                        cell(&mut xml, col, row, "", style);
+                    } else if i == 0 && style == 7 && values[i].ends_with(')') {
+                        // A3 in the first band has no automatic wrapping.
+                        cell(
+                            &mut xml,
+                            col,
+                            row,
+                            &values[i].replacen(" (", "\n(", 1),
+                            style,
+                        );
+                    } else if position_formula && i == 4 {
+                        position_cell(
+                            &mut xml,
+                            row,
+                            starts[index + span[i]] - 1,
+                            span[i],
+                            readiness,
+                            &values[i],
+                            style,
+                        );
+                    } else {
+                        cell(&mut xml, col, row, &values[i], style);
+                    }
+                    if with_personnel && i == crew {
+                        cell(&mut xml, crew + 1, row, name, if compact { 34 } else { 24 });
+                    }
+                }
+                xml.push_str("</row>");
+                xlsx::validate_export_sheet_size(&xml)?;
+                row += 1;
             }
-            xml.push_str("</row>");
-            xlsx::validate_export_sheet_size(&xml)?;
-            row += 1;
         }
 
         for (index, (total, prototype)) in section.totals.iter().zip(totals).enumerate() {
             prototype.start(&mut xml, row, prototype.height)?;
-            let crew_col = if compact { 4 } else { 5 };
-            for (i, &style) in prototype.styles.iter().enumerate() {
+            let crew_col = displayed(if compact { 4 } else { 5 });
+            for (original, &style) in prototype.styles.iter().enumerate() {
+                // In the full table the crew count can occupy the new column.
+                let i = if compact {
+                    displayed(original)
+                } else {
+                    original
+                };
                 if style == 0 {
                     continue;
                 }
@@ -428,7 +543,8 @@ fn worksheet(request: &CrewBcsRequest) -> Result<String, String> {
         .unwrap_or(&request.unit_name);
     validate_text(footer_label, "Нижній підпис", 550)?;
     layout.rows[33].text(&mut xml, row, &[footer_label])?;
-    merges.push(format!("A{row}:M{row}"));
+    let last = column(sheet_column(FULL.len() - 1, false, with_personnel));
+    merges.push(format!("A{row}:{last}{row}"));
     write!(xml, r#"</sheetData><mergeCells count="{}">"#, merges.len()).unwrap();
     for reference in merges {
         write!(xml, r#"<mergeCell ref="{reference}"/>"#).unwrap();
@@ -501,6 +617,57 @@ mod tests {
     }
 
     #[test]
+    fn separate_person_cells_round_trip_without_changing_crew_counts() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("З ОС.xlsx");
+        let mut request = sample(&path);
+        let full = vec![
+            vec!["с-т ПРИКЛАД А.Б.".to_owned(), "=тест & <Б>".to_owned()],
+            vec![],
+        ];
+        let compact = vec![vec![
+            "солд. ПРИКЛАД В.".to_owned(),
+            "ст. солд. ПРИКЛАД Г.".to_owned(),
+        ]];
+        request.sections[0].personnel = Some(full.clone());
+        request.sections[1].personnel = Some(compact.clone());
+        let sheet = worksheet(&request).unwrap();
+        for range in [
+            "A1:N16", "A3:A5", "E3:E5", "F3:F4", "N3:N4", "C11:C12", "G11:I12", "A16:N16",
+        ] {
+            assert!(sheet.contains(&format!(r#"ref="{range}""#)), "{range}");
+        }
+        assert!(sheet.contains(r#"COUNTIF(J3:J5,"Небоєготовий")=2"#));
+        assert!(sheet.contains(r#"COUNTIF(J3:J5,"Боєготовий")</f><v>2"#));
+        assert!(sheet.contains(r#"COUNTIF(E11:E12,"Небоєготовий")</f><v>1"#));
+        export(request).unwrap();
+        let mut archive = ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+        let rows = xlsx::read_sheet(&mut archive, "Аркуш1").unwrap();
+        assert_eq!(rows[1].cells[6].value, PERSONNEL);
+        assert_eq!(rows[2].cells[6].value, full[0][0]);
+        assert_eq!(rows[3].cells[6].value, full[0][1]);
+        assert!(!rows[3].cells[6].has_formula);
+        assert_eq!(rows[9].cells[3].value, PERSONNEL);
+        let workbook = import::read(&path).unwrap();
+        let main = &workbook.sections[0];
+        assert_eq!(main.rows.len(), 2);
+        assert_eq!(main.rows[0][12], "=1+2");
+        assert_eq!(main.rows[1][5], "Макет 2");
+        assert_eq!(main.rows[0][..5], main.rows[1][..5]);
+        assert_eq!(main.personnel.as_ref(), Some(&full));
+        assert_eq!(workbook.sections[1].personnel.as_ref(), Some(&compact));
+        assert_eq!(workbook.sections[1].rows[0][5], "Примітка");
+        for invalid in [
+            sheet.replace("F3:F4", "F3:F5"),
+            sheet.replace("G11:I12", "G11:I13"),
+            sheet.replace("J3:J4", "J3:J5"),
+        ] {
+            xlsx::write_styled_workbook(&path, "Аркуш1", &invalid, STYLES, THEME).unwrap();
+            assert!(import::read(&path).is_err());
+        }
+    }
+
+    #[test]
     fn reimports_both_layouts_without_totals_or_formatting_line_breaks() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("БЧС Екіпажі.xlsx");
@@ -516,6 +683,10 @@ mod tests {
         );
         assert_eq!(result.sections.len(), 2);
         let full = &result.sections[0];
+        assert!(serde_json::to_value(full)
+            .unwrap()
+            .get("personnel")
+            .is_none());
         assert_eq!(full.title, "Смуга А & Б");
         assert!(!full.compact);
         assert_eq!(full.rows.len(), 2);
@@ -750,5 +921,7 @@ mod tests {
         reject(|r| r.sections[0].rows[0][12] = "текст\n".repeat(55));
         reject(|r| r.sections[1].rows[0][4] = "\0".into());
         reject(|r| r.sections[1].totals[0].crew_count = 2);
+        reject(|r| r.sections[0].personnel = Some(vec![vec![]]));
+        reject(|r| r.sections[1].personnel = Some(vec![vec!["\0".into()]]));
     }
 }

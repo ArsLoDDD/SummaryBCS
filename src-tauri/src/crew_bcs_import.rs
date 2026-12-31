@@ -1,6 +1,6 @@
 //! Read the visible crew tables only. Totals and calculated readiness of a
 //! position are recomputed by the combined sheet, never used as roster rows.
-use super::{COMPACT, FULL};
+use super::{crew_column, sheet_column, COMPACT, FULL, PERSONNEL};
 use crate::{
     crew_register::{validate_path, validate_text},
     xlsx::{self, SheetRow},
@@ -12,7 +12,7 @@ use zip::ZipArchive;
 const FORMAT: &str =
     "Не розпізнано таблицю «БЧС Екіпажі». Виберіть XLSX, експортований з цієї вкладки Редактора.";
 const MERGE: &str = "Перевірте об’єднані клітинки у файлі БЧС екіпажів.";
-const MAX_ROWS: usize = 20_000;
+pub(super) const MAX_ROWS: usize = 20_000;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +26,8 @@ pub(super) struct Section {
     pub(super) title: String,
     pub(super) compact: bool,
     pub(super) rows: Vec<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) personnel: Option<Vec<Vec<String>>>,
 }
 
 fn value(row: &SheetRow, col: usize) -> &str {
@@ -46,7 +48,7 @@ fn matches_header(row: &SheetRow, labels: &[&str]) -> bool {
 
 fn address(cell: &str, offset: usize) -> Option<(usize, usize)> {
     let column = cell.as_bytes().first()?.checked_sub(b'A' + offset as u8)? as usize;
-    if column >= FULL.len() {
+    if column >= FULL.len() + 1 - offset {
         return None;
     }
     let row = cell[1..].parse::<usize>().ok()?;
@@ -55,7 +57,7 @@ fn address(cell: &str, offset: usize) -> Option<(usize, usize)> {
 
 // Only vertical merges can carry values into subsequent rows. Never apply
 // fill-down heuristics to genuinely blank positions or aircraft types.
-type Merges = HashMap<(usize, usize), usize>;
+type Merges = HashMap<(usize, usize), (usize, usize)>;
 fn vertical_merges(xml: &str, offset: usize) -> Result<Merges, String> {
     let mut ranges = Merges::new();
     for raw in xml.split("<mergeCell ").skip(1) {
@@ -66,12 +68,11 @@ fn vertical_merges(xml: &str, offset: usize) -> Result<Merges, String> {
         if start == end {
             continue; // title, footer or compact note
         }
-        if col != right
-            || col >= 5
+        if col > right
             || start > end
             || end - start >= MAX_ROWS
-            || ranges.len() >= MAX_ROWS * 5
-            || ranges.insert((start, col), end).is_some()
+            || ranges.len() >= MAX_ROWS * FULL.len()
+            || ranges.insert((start, col), (end, right)).is_some()
         {
             return Err(MERGE.into());
         }
@@ -82,18 +83,21 @@ fn vertical_merges(xml: &str, offset: usize) -> Result<Merges, String> {
 fn body(
     rows: &[SheetRow],
     compact: bool,
+    personnel: &mut Option<Vec<Vec<String>>>,
     merges: &mut Merges,
     budget: &mut usize,
 ) -> Result<Vec<Vec<String>>, String> {
     let labels = if compact { &COMPACT[..] } else { &FULL[..] };
-    let crew = if compact { 2 } else { 5 };
+    let crew = crew_column(compact);
+    let with_personnel = personnel.is_some();
     let mut expanded: Vec<Vec<String>> = Vec::with_capacity(rows.len());
     let mut ends = [0; 5];
+    let mut crew_end = 0;
     for row in rows {
         if row
             .cells
             .iter()
-            .skip(labels.len())
+            .skip(labels.len() + usize::from(with_personnel))
             .any(|cell| !cell.value.trim().is_empty())
         {
             return Err(format!(
@@ -101,9 +105,44 @@ fn body(
                 row.number
             ));
         }
+        // Only an explicit merge of the crew name can join multiple people
+        // to a crew. Never infer membership from blank cells or equal names.
+        if let Some(lists) = personnel.as_mut() {
+            let continuation = row.number <= crew_end;
+            if !continuation {
+                crew_end = row.number;
+                if let Some((last, right)) = merges.remove(&(row.number, crew)) {
+                    if right != crew {
+                        return Err(MERGE.into());
+                    }
+                    crew_end = last;
+                }
+                lists.push(Vec::new());
+            }
+            let name = value(row, crew + 1);
+            validate_text(name, PERSONNEL, 500)?;
+            if !name.trim().is_empty() {
+                *budget = budget
+                    .checked_sub(name.len())
+                    .ok_or("Завеликий обсяг даних БЧС екіпажів.")?;
+                lists.last_mut().ok_or(MERGE)?.push(name.to_owned());
+            }
+            if continuation {
+                if row
+                    .cells
+                    .iter()
+                    .enumerate()
+                    .any(|(i, cell)| i != crew + 1 && !cell.value.trim().is_empty())
+                {
+                    return Err(MERGE.into());
+                }
+                continue;
+            }
+        }
         let mut cells = Vec::with_capacity(labels.len());
         for (col, label) in labels.iter().enumerate() {
-            let mut text = value(row, col);
+            let displayed = sheet_column(col, compact, with_personnel);
+            let mut text = value(row, displayed);
             if col < crew {
                 let end = &mut ends[col];
                 if row.number <= *end {
@@ -112,8 +151,25 @@ fn body(
                         return Err(MERGE.into());
                     }
                     text = anchor;
-                } else if let Some(last) = merges.remove(&(row.number, col)) {
+                } else if let Some((last, right)) = merges.remove(&(row.number, col)) {
+                    if right != col {
+                        return Err(MERGE.into());
+                    }
                     *end = last;
+                }
+                if crew_end > row.number && *end < crew_end {
+                    return Err(MERGE.into());
+                }
+            } else if col > crew && crew_end > row.number {
+                // Except for the member list, every cell spans the crew.
+                // The compact notes column also spans three columns.
+                let right = if compact && col == 5 {
+                    displayed + 2
+                } else {
+                    displayed
+                };
+                if merges.remove(&(row.number, displayed)) != Some((crew_end, right)) {
+                    return Err(MERGE.into());
                 }
             }
             *budget = budget
@@ -139,7 +195,7 @@ fn body(
         expanded.push(cells);
     }
     let last = rows.last().ok_or("У таблиці БЧС немає екіпажів.")?.number;
-    if ends.iter().any(|end| *end > last) {
+    if crew_end > last || ends.iter().any(|end| *end > last) {
         return Err(MERGE.into());
     }
     Ok(expanded)
@@ -190,13 +246,23 @@ fn parse(rows: &mut [SheetRow], xml: &str) -> Result<Workbook, String> {
             });
         };
         validate_text(title, "Назва розділу", 500)?;
-        let compact = matches_header(header, &COMPACT);
-        if !compact && !matches_header(header, &FULL) {
+        let compact = value(header, crew_column(true)).trim() == COMPACT[crew_column(true)];
+        let mut labels = if compact {
+            COMPACT.to_vec()
+        } else {
+            FULL.to_vec()
+        };
+        let member_col = crew_column(compact) + 1;
+        let with_personnel = value(header, member_col).trim() == PERSONNEL;
+        if with_personnel {
+            labels.insert(member_col, PERSONNEL);
+        }
+        if !matches_header(header, &labels) {
             return Err(FORMAT.into());
         }
         index += 1;
         let first = index;
-        let total_col = if compact { 4 } else { 5 };
+        let total_col = sheet_column(if compact { 4 } else { 5 }, compact, with_personnel);
         while let Some(data) = rows.get(index) {
             if value(data, total_col).trim() == "Всього екіпажів"
                 && if compact {
@@ -216,11 +282,19 @@ fn parse(rows: &mut [SheetRow], xml: &str) -> Result<Workbook, String> {
         {
             return Err(FORMAT.into());
         }
-        let entries = body(&rows[first..index], compact, &mut merges, &mut budget)?;
+        let mut personnel = with_personnel.then(Vec::new);
+        let entries = body(
+            &rows[first..index],
+            compact,
+            &mut personnel,
+            &mut merges,
+            &mut budget,
+        )?;
         sections.push(Section {
             title: title.to_owned(),
             compact,
             rows: entries,
+            personnel,
         });
         index += totals;
     }

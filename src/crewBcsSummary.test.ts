@@ -11,6 +11,19 @@ const other = (...rows: string[][]) => ({ title: "Екіпажі, що форм�
 const file = (path: string, ...sections: CrewWorkbook["sections"]) => ({ path, workbook: { footerLabel: "Зразок", sections } });
 
 describe("Зведення БЧС екіпажів", () => {
+  it("keeps rosters aligned on regrouping, flags conflicts, and fills blanks in old sections", () => {
+    const second = full("Б");
+    second[2] = "КОД 2";
+    const first = { ...band("Смуга 119 обр ТрО", full("А"), second), personnel: [["А1"], ["Б1"]] };
+    const another = { ...band("Смуга 119 обр ТрО", full("В"), full("А")), personnel: [["В1", "В2"], ["А2"]] };
+    const files = [file("1.xlsx", first), file("2.xlsx", another, other(compact("Г")))];
+    const result = mergeCrewWorkbooks(files, null, "", true);
+    expect(result.warnings).toHaveLength(1);
+    expect(result.sections[0].rows.map((row) => row[5])).toEqual(["А", "В", "А", "Б"]);
+    expect(result.sections[0].personnel).toEqual([["А1"], ["В1", "В2"], ["А2"], ["Б1"]]);
+    expect(result.sections[1].personnel).toEqual([[]]);
+    expect(mergeCrewWorkbooks(files)).toMatchObject({ active: 3, compact: 1, duplicates: 1, warnings: [] });
+  });
   it("handles an empty selection without inventing a date, unit or section", () => {
     expect(mergeCrewWorkbooks([])).toEqual({ sections: [], units: [], active: 0, compact: 0, positions: 0,
       missingReadiness: 0, duplicates: 0, warnings: [], suggestedName: "", battalion: "", conflict: false, unknownStrips: 0 });

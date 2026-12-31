@@ -7,9 +7,13 @@ import CustomSelect from "./CustomSelect";
 import { STRUCTURE_TYPES, type StructureType } from "./structure";
 import { createEditorResetBundle, editorDataBundleSummary, parseEditorDataBundle, parseEditorDataImport, runEditorDataBarrier, serializeEditorDataBundle, type EditorDataBundle, type EditorTransferMode } from "./editorDataTransfer";
 import { notifyTransient } from "./notifications";
+import { battalionNames, battalionOverview } from "./battalion";
+import type { BcsEditorData } from "./bcsEditorData";
+import { unitDataBundle } from "./unitDataBundle";
 
 const message = (cause: unknown) => cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "Не вдалося перенести дані. Початкові файли не змінено.";
 interface Props {
+  battalionData?: BcsEditorData;
   disabled?: boolean;
   showReset?: boolean;
   unitName?: string;
@@ -18,7 +22,8 @@ interface Props {
 }
 
 /** Keep mounted outside the editor generation that the parent replaces. */
-export default function EditorDataTransferControls({ disabled = false, showReset = false, unitName, beforeTransfer, afterTransfer }: Props) {
+export default function EditorDataTransferControls({ battalionData, disabled = false, showReset = false, unitName, beforeTransfer, afterTransfer }: Props) {
+  const [unit, setUnit] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [exportConfirm, setExportConfirm] = useState(false);
   const [resetType, setResetType] = useState<StructureType | null>(null);
@@ -34,14 +39,16 @@ export default function EditorDataTransferControls({ disabled = false, showReset
     finally { operation.current = false; setBusy(false); }
   }
   async function exportData() {
+    if (unit !== null && (!battalionData || !battalionNames.has(unit))) return;
     setExportConfirm(false);
     await run(async () => {
-      const path = await save({ title: "Експортувати всі дані редактора", defaultPath: "Дані SummaryBCS.json", filters: [{ name: "Дані редактора SummaryBCS", extensions: ["json"] }] });
+      const name = unit ? battalionNames.get(unit) : null;
+      const path = await save({ title: name ? `Експортувати дані: ${name}` : "Експортувати всі дані редактора", defaultPath: name ? `Дані SummaryBCS — ${name}.json` : "Дані SummaryBCS.json", filters: [{ name: "Дані редактора SummaryBCS", extensions: ["json"] }] });
       if (!path) return;
       const saved = await runEditorDataBarrier("export", beforeTransfer, afterTransfer, async () => {
         const raw = await invoke<string>("editor_data_export_bundle", { createdAt: new Date().toISOString() });
         const bundle = parseEditorDataBundle(raw);
-        return invoke<string>("editor_data_write_file", { path, payload: serializeEditorDataBundle(bundle) });
+        return invoke<string>("editor_data_write_file", { path, payload: serializeEditorDataBundle(unit ? unitDataBundle(bundle, unit) : bundle) });
       });
       notifyTransient("success", `Дані редактора експортовано: ${saved}`);
     });
@@ -77,7 +84,8 @@ export default function EditorDataTransferControls({ disabled = false, showReset
     });
   }
   return <>
-    <button type="button" className="bcs-data-button" disabled={unavailable} onClick={() => setExportConfirm(true)}>{busy ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}Експортувати дані</button>
+    <button type="button" className="bcs-data-button" disabled={unavailable} onClick={() => { setUnit(null); setExportConfirm(true); }}>{busy ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}Експортувати дані</button>
+    {battalionData && <button type="button" className="bcs-data-button" disabled={unavailable} onClick={() => { setUnit(""); setExportConfirm(true); }}><Download size={16} />Експортувати підрозділ</button>}
     <button type="button" className="bcs-data-button" disabled={unavailable} onClick={() => void readImport()}><Upload size={16} />Імпортувати дані</button>
     {showReset && <button type="button" className="bcs-data-button editor-reset-button" disabled={unavailable}
       onClick={() => setResetType("battalion")}><RotateCcw size={16} />Скинути дані</button>}
@@ -92,8 +100,14 @@ export default function EditorDataTransferControls({ disabled = false, showReset
       <p>Програма збереже зашифровані резервні копії. Файли в архіві й довідник готових текстів залишаться.</p>
       <p className="editor-reset-hint">Щоб самостійно повернути ці дані пізніше, спершу скористайтеся «Експортувати дані». Закрийте інші вікна редактора на цьому ПК перед скиданням.</p>
     </EditorDialog>}
-    {exportConfirm && <EditorDialog title="Експортувати всі дані редактора?" onClose={() => setExportConfirm(false)} onSubmit={(event) => { event.preventDefault(); void exportData(); }} submitLabel="Експортувати">
-      <p>До файла потраплять картки людей, дати зарахування, територіальні місця й історія служби, підрозділи, позиції, екіпажі, параметри польотів, ПБД, записи ЖБД, виплати та збережені БР із шаблонами Word.</p>
+    {exportConfirm && <EditorDialog title={unit === null ? "Експортувати всі дані редактора?" : "Експортувати один підрозділ"} submitDisabled={unavailable || unit === ""} onClose={() => setExportConfirm(false)} onSubmit={(event) => { event.preventDefault(); void exportData(); }} submitLabel="Експортувати">
+      {unit !== null && battalionData ? <>
+        <div className="bcs-data-field"><span>Підрозділ</span>
+          <CustomSelect portal ariaLabel="Підрозділ для експорту" value={unit} options={[{ value: "", label: "Оберіть підрозділ" }, ...battalionOverview(battalionData).groups.map(({ id, name, count }) => ({ value: id, label: `${name} · ОС: ${count}` }))]} onChange={setUnit} />
+        </div>
+        <p>У файлі будуть повні картки ОС, історія служби, структура, позиції, екіпажі, плани польотів, пов’язані виплати та записи ПБД вибраного підрозділу.</p>
+        <p>Спільні БР, ЖБД, підписанти й записи без однозначної прив’язки не переносяться. Перевірте примітки й ручні тексти перед передаванням. Імпорт замінить усі дані редактора отримувача.</p>
+      </> : <p>До файла потраплять картки людей, дати зарахування, територіальні місця й історія служби, підрозділи, позиції, екіпажі, параметри польотів, ПБД, записи ЖБД, виплати та збережені БР із шаблонами Word.</p>}
       <p>JSON не зашифрований і міститиме персональні дані. Зберігайте його у захищеному місці та передавайте лише уповноваженим особам.</p>
     </EditorDialog>}
     {preview && summary && <EditorDialog title="Замінити всі дані редактора?" onClose={() => setPreview(null)} onSubmit={(event) => { event.preventDefault(); void importData(); }} submitLabel="Імпортувати та замінити">

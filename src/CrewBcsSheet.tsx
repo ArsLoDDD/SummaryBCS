@@ -6,6 +6,7 @@ import { useEditorScroll, type EditorScrollMemory } from "./useEditorScroll";
 import { validCrewDate } from "./crewRegister";
 import { EditorDialog } from "./EditorDialog";
 import ReportDateControl from "./ReportDateControl";
+import CrewPersonnelCell from "./CrewPersonnelCell";
 import CustomSelect from "./CustomSelect";
 import "./crewBcs.css";
 
@@ -14,6 +15,7 @@ interface Props {
   reportDate: string;
   setReportDate: (date: string) => void;
   setUnit: (unit: string) => void;
+  setWithPersonnel: (withPersonnel: boolean) => void;
   battalion: boolean;
   disabled: boolean;
   memory: EditorScrollMemory;
@@ -60,12 +62,12 @@ function Readiness({ value }: { value?: string }) {
 // A screen row always describes one crew. The separate XLSX layout keeps
 // shared cells merged and may leave values blank below their anchors.
 function SectionTable({ section, items, disabled, onChange, onRotation }: {
-  section: Pick<CrewSection, "title" | "compact" | "totals">; items: CrewEntry[]; disabled: boolean;
+  section: CrewSection; items: CrewEntry[]; disabled: boolean;
   onChange: Props["onChange"]; onRotation: (id: string) => void;
 }) {
-  const { title, compact, totals } = section;
+  const { title, compact, totals, personnel } = section;
   const positions = readinessByPosition(items);
-  return <section className="crew-bcs-group">
+  return <section className={"crew-bcs-group" + (personnel ? " with-personnel" : "")}>
     <div className="crew-bcs-heading">
       <h3>{title}</h3>
       <div className="crew-bcs-totals">
@@ -76,6 +78,7 @@ function SectionTable({ section, items, disabled, onChange, onRotation }: {
     <table className={compact ? "crew-bcs-table compact" : "crew-bcs-table"} aria-label={title}>
       <thead><tr>
         <th scope="col">Екіпаж і підрозділ</th>
+        {personnel && <th scope="col">Особовий склад</th>}
         <th scope="col">{compact ? "Статус" : "Позиція"}</th>
         {!compact && <th scope="col">Чергування</th>}
         <th scope="col">Засіб</th>
@@ -83,12 +86,13 @@ function SectionTable({ section, items, disabled, onChange, onRotation }: {
         <th scope="col">Примітки</th>
       </tr></thead>
       <tbody>
-        {items.map((entry) => <tr key={entry.id}>
+        {items.map((entry, index) => <tr key={entry.id}>
           <th scope="row">
             <strong>{entry.name || "Без назви"}</strong>
             <small>{entry.unitLabel || "Підрозділ не вказано"}</small>
             <Readiness value={entry.readiness} />
           </th>
+          {personnel && <CrewPersonnelCell members={personnel[index]} />}
           {compact ? <td>{entry.status}</td> : <>
             <td>
               <strong>{entry.positionName || "—"}</strong>
@@ -119,7 +123,7 @@ function SectionTable({ section, items, disabled, onChange, onRotation }: {
   </section>;
 }
 
-export default function CrewBcsSheet({ model, reportDate, setReportDate, setUnit, battalion, disabled, memory, onChange }: Props) {
+export default function CrewBcsSheet({ model, reportDate, setReportDate, setUnit, setWithPersonnel, battalion, disabled, memory, onChange }: Props) {
   const scroll = useEditorScroll(memory, "crew-bcs-" + model.filter);
   const [dialog, setDialog] = useState<{ id: string; date: string }>();
   const cannotEdit = disabled || !validCrewDate(reportDate);
@@ -138,6 +142,10 @@ export default function CrewBcsSheet({ model, reportDate, setReportDate, setUnit
       </div>
       <ReportDateControl label="Дата БЧС" value={reportDate} onChange={setReportDate} disabled={disabled}
         previousLabel="Попередня дата БЧС" nextLabel="Наступна дата БЧС" />
+      <label className="report-option" title="Додати скорочені звання та ПІБ у таблицю й Excel">
+        <input type="checkbox" checked={model.withPersonnel} disabled={disabled}
+          onChange={(event) => setWithPersonnel(event.target.checked)} />З ОС
+      </label>
       <div className="crew-bcs-counts">
         <span>Екіпажів <b>{model.entries.length}</b></span>
         <span>Працюють <b>{model.active}</b></span>

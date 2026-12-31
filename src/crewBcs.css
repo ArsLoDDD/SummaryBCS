@@ -12,6 +12,8 @@
 .crew-bcs-scroll:focus-visible { outline: 2px solid #2458d3; outline-offset: -2px; }
 .crew-bcs-group { min-width: 960px; }
 .crew-bcs-group:has(.crew-bcs-table.compact) { min-width: 640px; }
+.crew-bcs-group.with-personnel { min-width: 1200px; }
+.crew-bcs-group.with-personnel:has(.crew-bcs-table.compact) { min-width: 880px; }
 .crew-bcs-heading {
   display: flex;
   align-items: center;
@@ -55,6 +57,12 @@
 .crew-bcs-table:not(.compact) thead th:nth-child(4) { width: 13%; }
 .crew-bcs-table:not(.compact) thead th:nth-child(5) { width: 20%; }
 .crew-bcs-table.compact thead th:last-child { width: 32%; }
+.with-personnel .crew-bcs-table thead th:nth-child(2) { width: 240px; }
+.with-personnel .crew-bcs-table:not(.compact) thead th:first-child { width: 14%; }
+.with-personnel .crew-bcs-table:not(.compact) thead th:nth-child(3) { width: 13%; }
+.with-personnel .crew-bcs-table:not(.compact) thead th:nth-child(4) { width: 12%; }
+.with-personnel .crew-bcs-table:not(.compact) thead th:nth-child(5) { width: 10%; }
+.with-personnel .crew-bcs-table:not(.compact) thead th:nth-child(6) { width: 16%; }
 .crew-bcs-table tr > th:first-child { position: sticky; left: 0; box-shadow: 1px 0 #dee6f0; }
 .crew-bcs-table thead th:first-child { z-index: 3; }
 .crew-bcs-table tbody th { background: white; font-weight: 400; z-index: 1; }

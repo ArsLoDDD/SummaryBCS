@@ -89,6 +89,7 @@ export default function EditorApp() {
         <h2>Дані</h2>
         <div className="editor-data-transfer-actions">
           <EditorDataTransferControls disabled={!source?.ready || Boolean(source?.busy) || Boolean(transfer) || !transferProtectionReady}
+            battalionData={source?.data.blocks.some((block) => block.battalionUnit) ? source.data : undefined}
             showReset={tab === "data" && dataTab === "settings"} unitName={source?.unitName}
             beforeTransfer={beforeTransfer} afterTransfer={afterTransfer} />
         </div>

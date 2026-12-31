@@ -13,6 +13,22 @@ const workbook: CrewWorkbook = { footerLabel: "А", sections: [
 ] };
 
 describe("Файли БЧС екіпажів у Summary", () => {
+  it("previews and exports imported personnel only on request in both layouts", () => {
+    const withNames = { ...workbook, sections: [
+      { ...workbook.sections[0], personnel: [["сол. ЗРАЗОК А.Б.", "сол. ПРИКЛАД Г.Д."], []] },
+      { ...workbook.sections[1], personnel: [["кап. ТЕСТ О.М."]] },
+    ] };
+    const files = [{ path, workbook }, { path: "new.xlsx", workbook: withNames }];
+    expect(JSON.stringify(mergeCrewWorkbooks(files).sections)).not.toContain("ЗРАЗОК");
+    const report = mergeCrewWorkbooks(files, null, "", true);
+    expect(report).toMatchObject({ duplicates: 3, active: 2, compact: 1, warnings: [] });
+    expect(report.sections.map((section) => section.personnel)).toEqual(withNames.sections.map((section) => section.personnel));
+    const [full, compact] = report.sections.map((section) => renderToStaticMarkup(<CrewSummaryTable section={section} />));
+    expect(full.match(/<th /g)).toHaveLength(14);
+    expect(full).toContain("<div>сол. ЗРАЗОК А.Б.</div><div>сол. ПРИКЛАД Г.Д.</div>");
+    expect(compact.match(/<th /g)).toHaveLength(7);
+    expect(compact).toContain("кап. ТЕСТ О.М.");
+  });
   it("identifies a single report day, ignoring directory names and repeated paths", async () => {
     const load = vi.fn(async () => workbook);
     const files = await addCrewFiles([], [path, path.replaceAll("\\", "/").toLowerCase(), "/тест 25.12.2026 (1).XLSX"], load);

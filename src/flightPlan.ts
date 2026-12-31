@@ -1,6 +1,7 @@
 import { crewExportName } from "./crewRegister";
 import { journalDate, shiftReportDate } from "./documentDate";
 import { personnelByBlock, type SharedEditorBridge } from "./editorShared";
+import type { EditorPersonnelRow } from "./bcsEditorData";
 import { emptyFlightWeather, FLIGHT_WEATHER_FIELDS, flightWeatherIssues, formatFlightWeather, parseFlightWeather, type FlightWeatherValues } from "./flightWeather";
 
 export const FLIGHT_PLAN_HEADERS = [
@@ -147,6 +148,18 @@ function flightPlanPersonName(fullName: string): string {
   }).join("");
   return [surname.toLocaleUpperCase("uk-UA"), initials].filter(Boolean).join(" ");
 }
+export function flightPlanMembers(rows: EditorPersonnelRow[]) {
+  return rows.filter((row) => row.person.fullName.trim()).sort((left, right) =>
+    rankWeight(left.person.rank) - rankWeight(right.person.rank)
+    || left.person.fullName.localeCompare(right.person.fullName, "uk") || left.index - right.index);
+}
+
+export function flightPlanRankAndName({ person }: EditorPersonnelRow) {
+  const rank = person.rank.trim();
+  return [FLIGHT_PLAN_SHORT_RANKS[rank.toLocaleLowerCase("uk-UA")] ?? rank, flightPlanPersonName(person.fullName)]
+    .filter(Boolean).join(" ");
+}
+
 function flightTaskText(task: string): string {
   const value = task.trim();
   if (!value || /^Бойове\s+чергування(?:[,\s]|$)/iu.test(value)) return value;
@@ -168,13 +181,9 @@ export function projectFlightPlan(source: FlightSource, reportDate = flightPlanD
   const rows = source.data.blocks.filter((block) => block.kind === "crew").flatMap((block): FlightPlanRow[] => {
     const flight = crewFlightData(source.flightPlanByBlock?.[block.id], block.status === "Працюючий");
     if (!flight.included) return [];
-    const members = (people.get(block.id) ?? []).filter((row) => row.person.fullName.trim()).sort((left, right) => {
-      return rankWeight(left.person.rank) - rankWeight(right.person.rank)
-        || left.person.fullName.localeCompare(right.person.fullName, "uk") || left.index - right.index;
-    });
-    const personText = (row: typeof members[number]) => [
-      FLIGHT_PLAN_SHORT_RANKS[row.person.rank.trim().toLocaleLowerCase("uk-UA")] ?? row.person.rank.trim(),
-      flightPlanPersonName(row.person.fullName),
+    const members = flightPlanMembers(people.get(block.id) ?? []);
+    const personText = (row: EditorPersonnelRow) => [
+      flightPlanRankAndName(row),
       row.person.callsign?.trim() ? `(${row.person.callsign.trim()})` : "",
     ].filter(Boolean).join(" ");
     const commander = members.find((row) => row.key === source.commanderByBlock[block.id]);

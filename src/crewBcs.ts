@@ -4,7 +4,8 @@ import type { BcsEditorData } from "./bcsEditorData";
 import { safeFilePart } from "./bcsFileName";
 import { displayCrewDate, validCrewDate } from "./crewRegister";
 import type { CrewBcsDay } from "./crewBcsDays";
-import { crewFlightData, flightAreaText, type FlightPlanByBlock } from "./flightPlan";
+import { personnelByBlock } from "./editorShared";
+import { crewFlightData, flightAreaText, flightPlanMembers, flightPlanRankAndName, type FlightPlanByBlock } from "./flightPlan";
 
 export const CREW_BCS_HEADERS = [
   "Підрозділ", "Тип БпЛА", "Координати", "Позиція", "Боєготовність позиції", "Екіпаж",
@@ -25,6 +26,7 @@ export interface CrewBcsSource {
   data: BcsEditorData;
   flightPlanByBlock?: FlightPlanByBlock;
   day?: CrewBcsDay;
+  withPersonnel?: boolean;
 }
 interface Merge { first: number; last: number; col: number }
 interface Total { label: string; count: number; crewLabel: string; crewCount: number }
@@ -32,6 +34,8 @@ export interface CrewSection {
   title: string;
   compact: boolean;
   rows: string[][];
+  /** Parallel to rows so that merged ranges and totals always count crews. */
+  personnel?: string[][];
   merges: Merge[];
   totals: Total[];
 }
@@ -96,10 +100,10 @@ export function crewBcsName(unit: string, date: string) {
   return "БЧС Екіпажі " + safeFilePart(unit) + " " + displayCrewDate(date) + ".xlsx";
 }
 
-// Project only cells present in the crew sheet. Serial numbers, personal data,
-// weather and the rest of the flight plan never go to the XLSX command.
+// Names and abbreviated ranks are opt-in. Never send callsigns or serials.
 export function crewBcsEntries(source: CrewBcsSource) {
   const { data, flightPlanByBlock } = source;
+  const people = source.withPersonnel ? personnelByBlock(data) : null;
   const unitName = editorUnit(source);
   const positions = new Map(data.positions.map((position) => [position.id, position]));
   const blocks = data.blocks.filter((b) => b.kind === "crew" && !b.battalionDisabled);
@@ -124,6 +128,7 @@ export function crewBcsEntries(source: CrewBcsSource) {
     const note = source.day?.notes[block.id];
     return {
       id: block.id, name: block.name.trim(), unit, unitLabel: unit, type,
+      ...(people ? { personnel: flightPlanMembers(people.get(block.id) ?? []).map(flightPlanRankAndName) } : {}),
       sector, positionName, coordinates, positionId: positionName || coordinates ? position?.id ?? "" : "",
       aircraft: aircraftText(aircraft, type),
       bro: position?.broUnit?.trim() || (position?.bro ?? block.bro).trim(),
@@ -141,7 +146,7 @@ export type CrewEntry = ReturnType<typeof crewBcsEntries>[number];
 // These are the displayed cells and grouping keys shared with imported XLSX rows.
 export type CrewSectionEntry = Pick<CrewEntry,
   "id" | "unit" | "unitLabel" | "name" | "type" | "sector" | "positionId" | "coordinates" | "positionName" |
-  "aircraft" | "bro" | "area" | "direction" | "compact" | "readiness" | "duty" | "note">;
+  "aircraft" | "bro" | "area" | "direction" | "compact" | "readiness" | "duty" | "note" | "personnel">;
 
 function mergeRuns(items: CrewSectionEntry[], cols: number[], identity: (entry: CrewSectionEntry) => string) {
   const merges: Merge[] = [];
@@ -202,7 +207,8 @@ function section(title: string, items: CrewSectionEntry[], compact: boolean): Cr
     { label: "Боєздатні", count: count("Боєздатна"), crewLabel: "Боєготові", crewCount: crewCount("Боєготовий") },
     { label: "Небоєздатні", count: count("Небоєздатна"), crewLabel: "Небоєготові", crewCount: crewCount("Небоєготовий") },
   ];
-  return { title, compact, rows, merges, totals };
+  return { title, compact, rows, merges, totals,
+    ...(items.some((e) => e.personnel) ? { personnel: items.map((e) => e.personnel ?? []) } : {}) };
 }
 
 // The status selects the layout. The flight-plan flag only selects the duty.
@@ -249,6 +255,7 @@ export function crewBcsModel(source: CrewBcsSource, filter = "") {
   const regiment = source.regimentShortName?.trim() || (isBattalion ? senior : "");
   return {
     entries: visible, groups, sections, issue, unitName, units, filter,
+    withPersonnel: !!source.withPersonnel,
     footerLabel: crewBcsFooter(battalion, regiment, sections),
     missingFooterNames: !battalion || !regiment,
     working: entries.filter((entry) => !entry.compact),
