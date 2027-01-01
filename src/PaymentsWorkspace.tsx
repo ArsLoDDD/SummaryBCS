@@ -337,9 +337,9 @@ export default function PaymentsWorkspace({ source, pbdSource = null, onOpenData
         await saveQueue.enqueue(payload);
         await saveQueue.flush();
         if (action === "export") {
-          const path = await save({ title: "Експорт таблиці виплат", defaultPath: paymentTableFileName(month), filters });
+          const path = await save({ title: "Експорт таблиці виплат", defaultPath: paymentTableFileName(month, source?.unitName), filters });
           if (!path) return;
-          const saved = await exportPaymentTable(buildPaymentTable(month), path);
+          const saved = await exportPaymentTable(buildPaymentTable(month, source?.unitName), path);
           setNotice({ kind: "success", text: "Таблицю виплат збережено · " + saved });
           return;
         }

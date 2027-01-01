@@ -510,9 +510,9 @@ pub(crate) fn read_bcs_archive(
     mut archive: ZipArchive<File>,
 ) -> Result<ImportedEditorWorkspace, String> {
     xlsx::validate_archive(&mut archive)?;
-    let rows = xlsx::read_bcs_sheet(&mut archive)?;
+    let (rows, layout) = crate::bcs_settings::read(&mut archive)?;
     let merges = read_merges(&mut archive)?;
-    let mut workspace = import_sheet(rows, merges)?;
+    let mut workspace = import_normalized(&rows, merges, layout)?;
     summary::restore_unit_strengths(&mut workspace, &mut archive);
     if let Some((locations, mut assignments)) =
         crate::bcs_locations::read_from_archive(&mut archive)?
@@ -539,16 +539,25 @@ pub(crate) fn read_bcs_archive(
     Ok(workspace)
 }
 
+#[cfg(test)]
 fn import_sheet(
     mut rows: Vec<SheetRow>,
-    mut merges: Vec<MergeRange>,
+    merges: Vec<MergeRange>,
 ) -> Result<ImportedEditorWorkspace, String> {
     let layout = crate::bcs_rules::normalize_bcs_columns(&mut rows);
+    import_normalized(&rows, merges, layout)
+}
+
+fn import_normalized(
+    rows: &[SheetRow],
+    mut merges: Vec<MergeRange>,
+    layout: crate::bcs_rules::ImportedColumns,
+) -> Result<ImportedEditorWorkspace, String> {
     for range in &mut merges {
         range.first_column = layout.canonical(range.first_column);
         range.last_column = layout.canonical(range.last_column);
     }
-    parse_workspace(&rows, &merges)
+    parse_workspace(rows, &merges)
 }
 
 fn parse_workspace(

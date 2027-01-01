@@ -27,12 +27,18 @@ export function paymentCellChoice(person: PaymentPerson, date: string): PaymentD
   return isPaymentDayMarker(marker) ? marker : effectivePaymentStatus(person, date);
 }
 
-export function paymentTableFileName(month: PaymentMonth) {
-  const unit = month.parameters.unitShortName.replace(/[<>:"/\\|?*\p{Cc}]/gu, "_").slice(0, 100).trim();
+// A person's unitName is the name of a roster block (often a crew).
+// The workbook heading is the reporting company for the entire sheet.
+function reportingUnit(month: PaymentMonth, rosterUnit: string) {
+  return month.parameters.unitShortName.trim() || rosterUnit.trim();
+}
+
+export function paymentTableFileName(month: PaymentMonth, rosterUnit = "") {
+  const unit = reportingUnit(month, rosterUnit).replace(/[<>:"/\\|?*\p{Cc}]/gu, "_").slice(0, 100).trim();
   return ["Виплати", unit, paymentMonthLabel(month.month)].filter(Boolean).join(" ") + ".xlsx";
 }
 
-export function buildPaymentTable(month: PaymentMonth): PaymentTable {
+export function buildPaymentTable(month: PaymentMonth, rosterUnit = ""): PaymentTable {
   const dates = paymentDays(month.month);
   const people = month.people.map((person): PaymentTablePerson => {
     const { id, fullName, rank, position, unitName, category, includedInReport, discipline } = person;
@@ -45,7 +51,7 @@ export function buildPaymentTable(month: PaymentMonth): PaymentTable {
     }
     return { id, fullName, rank, position, unitName, category, includedInReport, discipline, days };
   });
-  return { month: month.month, unitName: month.parameters.unitShortName, people };
+  return { month: month.month, unitName: reportingUnit(month, rosterUnit), people };
 }
 
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && !!v && !Array.isArray(v);

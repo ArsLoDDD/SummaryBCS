@@ -1,0 +1,21 @@
+.sp-signer-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; padding: 12px; border: 1px solid #c9d9f2; border-radius: 8px; background: #f5f8fe; font-size: 13px; }
+.sp-signer-bar, .sp-signer-bar [role=radiogroup], .sp-signer-bar label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.sp-signer-bar > b { margin-right: auto; color: #1a417f; font-size: 14px; }
+.sp-signer-bar > span { color: #475a75; }
+.sp-signer-bar label { cursor: pointer; gap: 5px; }
+.sp-signer-bar input[type=radio] { margin: 0; accent-color: #2458d3; }
+.sp-signer-bar .bcs-data-button { min-height: 32px; padding: 6px 10px; font-size: 13px; }
+.sp-signer-actions { justify-content: flex-end; }
+.sp-signer-actions span { margin-right: auto; }
+.sp-signer-fields { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 10px; }
+.sp-signer-fields > :last-child { grid-column: 1 / -1; }
+.sp-signer-form .bcs-data-field { gap: 5px; }
+.sp-signer-form .bcs-data-field input { min-height: 35px; padding: 6px 9px; }
+.sp-signer-list { margin-top: 6px; max-height: min(25vh, 185px); overflow-y: auto; overscroll-behavior: contain; }
+.sp-signer-list button { display: flex; width: 100%; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 7px 9px; text-align: left; color: #234b8c; font-size: 13px; border: 0; background: white; }
+.sp-signer-list button + button { border-top: 1px solid #e2e8f1; }
+.sp-signer-list button:hover, .sp-signer-list button:focus-visible { background: #e4efff; outline-offset: -2px; }
+.sp-signer-list span { font-size: 12px; color: #445875; }
+@media (max-width: 540px) {
+  .sp-signer-fields { grid-template-columns: minmax(0, 1fr); }
+}

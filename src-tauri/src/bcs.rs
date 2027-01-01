@@ -1,5 +1,7 @@
 #[path = "bcs_attachments.rs"]
 mod attachments;
+#[cfg(test)]
+use crate::bcs_rules::normalize_bcs_columns;
 use attachments::{counted, Transfer};
 #[cfg(test)]
 #[path = "bcs_attachment_tests.rs"]
@@ -13,11 +15,10 @@ use ranks::RankBreakdown;
 use crate::bcs_rules::{
     assignment_key, attachment_note, battalion_heading, battalion_order_for_name, battalion_row,
     battalion_section_matches, battalion_unit, canonical_crew_strip, current_battalion_label,
-    format_full_name, has_battalion_header, is_tvo_position, is_valid_attached_from,
-    normalize_bcs_columns, person_key, personnel_kind, read_attachment_origin,
-    read_exclude_from_counts, validated_kind, BcsColumns, ATTACHED_FROM_COLUMN,
-    ATTACHED_FROM_MARKER, CREW_READINESS, CREW_READINESS_COLUMN, EXCLUDE_FROM_COUNTS_COLUMN,
-    EXCLUDE_FROM_COUNTS_MARKER,
+    format_full_name, has_battalion_header, is_tvo_position, is_valid_attached_from, person_key,
+    personnel_kind, read_attachment_origin, read_exclude_from_counts, validated_kind, BcsColumns,
+    ATTACHED_FROM_COLUMN, ATTACHED_FROM_MARKER, CREW_READINESS, CREW_READINESS_COLUMN,
+    EXCLUDE_FROM_COUNTS_COLUMN, EXCLUDE_FROM_COUNTS_MARKER,
 };
 use crate::xlsx::{self, Cell, SheetRow};
 use serde::{Deserialize, Serialize};
@@ -164,6 +165,7 @@ pub struct UnitPreview {
     unit_name: String,
     date: String,
     row_count: usize,
+    excluded_count: usize,
     personnel_count: usize,
     authorized_strength: i64,
 }
@@ -745,10 +747,8 @@ fn parse_file(path: &Path) -> Result<ParsedBcs, String> {
     let mut archive = ZipArchive::new(file)
         .map_err(|_| format!("«{file_name}»: пошкоджений або невалідний XLSX."))?;
     xlsx::validate_archive(&mut archive).map_err(|message| format!("«{file_name}»: {message}"))?;
-    let mut sheet_rows = xlsx::read_bcs_sheet(&mut archive)
+    let (sheet_rows, _) = crate::bcs_settings::read(&mut archive)
         .map_err(|message| format!("«{file_name}»: {message}"))?;
-
-    normalize_bcs_columns(&mut sheet_rows);
 
     let title = sheet_rows
         .iter()
@@ -1357,6 +1357,11 @@ pub fn preview_files(paths: &[PathBuf]) -> Result<ImportPreview, String> {
                 unit_name: item.unit_name,
                 date: item.date,
                 row_count: item.rows.len(),
+                excluded_count: item
+                    .rows
+                    .iter()
+                    .filter(|r| r.exclude_from_counts && attachments::roster_entry(r))
+                    .count(),
                 personnel_count: ranks.all.total() as usize,
                 authorized_strength: item.authorized_strength,
             }
@@ -3307,16 +3312,14 @@ fn write_summary_package(
     path: &Path,
     bcs_sheet: &str,
     analytics_sheet: &str,
-    locations_sheet: Option<&str>,
+    extras: xlsx::BcsExtras,
     charts: &[ChartSpec],
     styles: &str,
     theme: &str,
 ) -> Result<(), String> {
     xlsx::validate_export_sheet_size(bcs_sheet)?;
     xlsx::validate_export_sheet_size(analytics_sheet)?;
-    if let Some(sheet) = locations_sheet {
-        xlsx::validate_export_sheet_size(sheet)?;
-    }
+    extras.validate()?;
     let file = File::create(path).map_err(|_| "Не вдалося створити Excel-файл.".to_string())?;
     let mut archive = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -3347,12 +3350,7 @@ fn write_summary_package(
         ("xl/worksheets/sheet2.xml", analytics_sheet),
         ("xl/worksheets/_rels/sheet2.xml.rels", sheet_rels),
     ];
-    xlsx::write_bcs_parts(
-        &mut archive,
-        options,
-        &fixed_files,
-        locations_sheet.map(|sheet| (3, sheet)),
-    )?;
+    xlsx::write_bcs_parts(&mut archive, options, &fixed_files, 3, extras)?;
     archive
         .start_file("xl/drawings/drawing1.xml", options)
         .map_err(|_| "Не вдалося сформувати Excel-файл.".to_string())?;
@@ -3556,6 +3554,7 @@ fn export_workbook_with_titles(
         merges.push(format!("A6:{last}6"));
         cursor = 7;
     }
+    let mut exclusions = Vec::new();
     for unit in units {
         write_unit_rows(
             &mut sheet,
@@ -3566,6 +3565,13 @@ fn export_workbook_with_titles(
             continuous,
             layout,
         )?;
+        // Use the final sheet coordinates. Unit headers and source row
+        // numbers differ across the two layouts and when reordering units.
+        let first_row = cursor - unit.rows.len();
+        exclusions.extend(unit.rows.iter().enumerate().filter_map(|(offset, row)| {
+            row.exclude_from_counts
+                .then_some((first_row + offset, row.full_name.as_str()))
+        }));
     }
     let data_end = cursor.saturating_sub(1);
     let summary = cursor + 2;
@@ -3597,11 +3603,15 @@ fn export_workbook_with_titles(
     )?;
     let mut styles = bcs_styles();
     let locations_sheet = housing::render(units, housing, &mut styles)?;
+    let settings = crate::bcs_settings::render(exclusions)?;
     write_summary_package(
         path,
         &sheet,
         &analytics_sheet,
-        locations_sheet.as_deref(),
+        xlsx::BcsExtras {
+            locations: locations_sheet.as_deref(),
+            settings: settings.as_deref(),
+        },
         &charts,
         &styles,
         include_str!("../resources/bcs-reference-theme.xml"),

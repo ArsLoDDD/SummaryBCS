@@ -36,6 +36,18 @@ describe("обмін таблицями виплат", () => {
     expect(paymentTableFileName(local())).toBe("Виплати Підрозділ А лютий 2028.xlsx");
   });
 
+  it("uses the roster’s company for the workbook when report parameters are blank and keeps the crew label separate", () => {
+    const sheet = local({ ...person(), unitName: "Екіпаж «Альфа»" });
+    sheet.parameters.unitShortName = "   ";
+    expect(buildPaymentTable(sheet, " 2 РУБАК ")).toMatchObject({
+      unitName: "2 РУБАК", people: [{ unitName: "Екіпаж «Альфа»" }],
+    });
+    expect(paymentTableFileName(sheet, " 2 РУБАК ")).toBe("Виплати 2 РУБАК лютий 2028.xlsx");
+    expect(buildPaymentTable(sheet).unitName).toBe("");
+    sheet.parameters.unitShortName = "1 рота";
+    expect(buildPaymentTable(sheet, "2 РУБАК").unitName).toBe("1 рота");
+  });
+
   it("exports every day code, including a leap day and an explicit zero, without leaking card metadata", () => {
     const choices: PaymentDayChoice[] = ["БР", "БР30", "30Б", "30", "ПУСТО", "ВІДП", "ВІДР", "ЛІК", "НАВЧ", "ПТЗ"];
     const dates = [...paymentDays(month).slice(0, 9), month + "-29"];

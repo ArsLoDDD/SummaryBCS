@@ -30,13 +30,19 @@ function person(blockId: string, fullName: string, patch: Partial<PersonInput> =
 describe("BCS editor shared data", () => {
   it("keeps the five strip choices independent of linked positions and removes the field on kind change", () => {
     const list = ["119 обр ТрО", "115 обр ТрО", "105 обр ТрО", "4 прикз", "22 ОМБр"];
-    expect(CREW_STRIP_OPTIONS).toEqual(list.map((value) => ({ value, label: value })));
+    const [clear, ...strips] = CREW_STRIP_OPTIONS;
+    expect(clear).toEqual({ value: "", label: "Не вказано" });
+    expect(strips).toEqual(list.map((value) => ({ value, label: value })));
     const a = block("a", { positionName: "TEST", crewStrip: list[0] });
     const b = block("b", { positionName: "TEST", crewStrip: list[1] });
     const data = normalizeEditorData([a, b], {});
     expect(data.positionByBlock.a).toBe(data.positionByBlock.b);
     const changed = updateEditorBlock(data, "a", { crewStrip: list[4] });
     expect(changed.blocks.map((crew) => crew.crewStrip)).toEqual([list[4], list[1]]);
+    const cleared = updateEditorBlock(changed, "a", { crewStrip: clear.value });
+    expect(cleared.blocks[0]).not.toHaveProperty("crewStrip");
+    expect(cleared.blocks[1].crewStrip).toBe(list[1]);
+    expect(cleared.positionByBlock).toEqual(changed.positionByBlock);
     expect(setEditorBlockPosition(changed, "a", null).blocks[0].crewStrip).toBe(list[4]);
     expect(updateEditorBlock(changed, "a", { kind: "department" }).blocks.find((b) => b.id === "a")!.crewStrip).toBeUndefined();
     expect(() => updateEditorBlock(changed, "a", { crewStrip: "Стороння смуга" })).toThrow("зі списку");

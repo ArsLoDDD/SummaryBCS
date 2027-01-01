@@ -73,8 +73,25 @@ describe("battalion workbooks and standalone units", () => {
     expect(summarySelection(changed)).toEqual({ paths: [path], unitOrder: ["management", "medical", "staff"] });
     expect(summarySelection(resetSummaryOrder(changed)).unitOrder).toEqual(["management", "staff", "medical"]);
     expect(reorderSummaryUnit(changed, 1, 2).defaultUnits).toBeUndefined();
-    expect(await importSummaryFileBatch(changed, ["c:\\reports\\BATTALION.xlsx"], load)).toBe(changed);
     expect(load).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
+  it("refreshes exclusions and IDs on a repeat drop while retaining manual unit order", async () => {
+    const single = battalionPreview(["management", "staff", "medical"]);
+    const current = reorderSummaryUnit(single, 2, 1);
+    const revised = structuredClone(single);
+    for (const unit of revised.units) unit.id = "v2:" + unit.id;
+    revised.units[2].excludedCount = 1;
+    revised.units[2].personnelCount--;
+    revised.totalPersonnel--;
+    const load = vi.fn(async () => revised);
+    const path = single.units[0].path;
+    const next = await importSummaryFileBatch(current, ["c:\\reports\\BATTALION.xlsx", path], load);
+    expect(load).toHaveBeenCalledExactlyOnceWith([path]);
+    expect(summarySelection(next!)).toEqual({ paths: [path], unitOrder: ["v2:management", "v2:medical", "v2:staff"] });
+    expect(next?.units[1]).toMatchObject({ personnelCount: 3, excludedCount: 1 });
+    expect(next?.totalPersonnel).toBe(11);
+    expect(resetSummaryOrder(next!).units).toEqual(revised.units);
   });
 
   it("revalidates one path per file and applies backend order when appending to a split roster", async () => {
@@ -157,12 +174,14 @@ describe("summary file batches", () => {
       .toEqual(["/Reports/A.xlsx", "/Reports/a.xlsx"]);
   });
 
-  it("does not reimport a duplicate-only or empty drop", async () => {
+  it("refreshes the entire batch once for an existing path and ignores empty drops", async () => {
     const current = preview(["C:\\1.xlsx", "C:\\2.xlsx"]);
     const load = vi.fn(async (paths: string[]) => preview(paths));
-    expect(await importSummaryFileBatch(current, ["c:/1.xlsx", "C:\\2.xlsx"], load)).toBe(current);
+    await importSummaryFileBatch(current, ["c:/1.xlsx"], load);
+    expect(load).toHaveBeenCalledExactlyOnceWith(["C:\\1.xlsx", "C:\\2.xlsx"]);
+    load.mockClear();
     expect(await importSummaryFileBatch(current, [], load)).toBe(current);
-    expect(await importSummaryFileBatch(null, [""], load)).toBeNull();
+    expect(await importSummaryFileBatch(null, ["", " "], load)).toBeNull();
     expect(load).not.toHaveBeenCalled();
   });
 

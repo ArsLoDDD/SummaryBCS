@@ -384,6 +384,7 @@ fn exclusion_on_either_half_of_an_attachment_keeps_both_rows_and_counts_neither(
         assert_eq!(preview.total_personnel, 0);
         for unit in &preview.units {
             assert_eq!(unit.ranks.all.total(), 0);
+            assert_eq!(unit.excluded_count, usize::from(unit.unit_name == "Рота Б"));
             assert_eq!(
                 serde_json::to_value(unit).unwrap()["housing"]["people"],
                 json!([])

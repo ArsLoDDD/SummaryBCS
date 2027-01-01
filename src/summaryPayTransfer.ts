@@ -3,7 +3,7 @@ import { paymentDays, paymentMonthLabel, validPaymentMonth, type PaymentDayChoic
 import { payInService, payUnitOnDate, sanctionCovers, validatePayProfile } from "./summaryPayPeriods";
 import { validateReportPerson } from "./summaryPayPerson";
 import { payPersonId, validPayChoice } from "./summaryPayStorage";
-import type { PaySourceIndex } from "./summaryPayModel";
+import { payMonthRows, type PaySourceIndex } from "./summaryPayModel";
 import type { PayPeriod, PayProfile, PayRow, SummaryPayState } from "./summaryPayTypes";
 
 const format = "summary-bcs-payments";
@@ -111,7 +111,12 @@ export function marksOnlyTable(table: SharedPayTable): SharedPayTable {
 export function buildSharedTable(state: SummaryPayState, rows: PayRow[], index: PaySourceIndex, version: 1 | 2 = 2): SharedPayTable {
   const { month } = state;
   const dates = paymentDays(month);
-  if (!rows.length || rows.length !== index.people.size || index.month !== month) throw new Error("Відкрийте повну таблицю за потрібний місяць.");
+  const removed = state.removedRows?.[month];
+  const expected = removed ? new Set(payMonthRows(state, index).map((row) => row.id)) : index.people;
+  if (!rows.length || rows.length !== expected.size || index.month !== month || new Set(rows.map((r) => r.id)).size !== rows.length
+    || rows.some((r) => !expected.has(r.id) || r.cells.some((cell) => cell.active && removed?.[r.id]?.includes(cell.unit)))) {
+    throw new Error("Відкрийте повну таблицю за потрібний місяць.");
+  }
   const people = rows.map((row): SharedPerson => {
     const history = index.people.get(row.id)!;
     const editor = history.ambiguousName ? undefined : history.editor;

@@ -1,0 +1,50 @@
+.sp-report .bcs-data-modal-actions { flex-wrap: wrap; }
+.sp-report-units-heading { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 14px; }
+.sp-report-units-heading b { margin-right: auto; }
+.sp-report-units-heading button { padding: 5px 2px; border: 0; background: none; color: #244f94; font-size: 13px; cursor: pointer; }
+.sp-report-units-heading button:hover { text-decoration: underline; }
+.sp-report-unit-list { max-height: min(29vh, 255px); overflow-y: auto; margin-top: 5px; border-block: 1px solid #dbe2ee; }
+.sp-report-unit { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 5px; padding: 6px 0; font-size: 13px; }
+.sp-report-unit + .sp-report-unit { border-top: 1px solid #edf0f5; }
+.sp-report-unit > span { font-weight: 600; overflow-wrap: anywhere; }
+.sp-report-unit label { cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; color: #556379; }
+.sp-report-unit label:has(:checked) { background: #e7effe; color: #1a4494; }
+.sp-report-unit label:last-child:has(:checked) { background: #f0f2f5; color: #4b566a; }
+.sp-report-unit input { margin: 0; accent-color: #2153ba; }
+.sp-report-targets { display: flex; flex-wrap: wrap; gap: 6px; }
+.sp-report-targets button { display: grid; gap: 3px; min-width: 0; text-align: left; cursor: pointer; background: white; color: #334663; border-radius: 7px; padding: 8px 10px; border: 1px solid #ced7e6; overflow-wrap: anywhere; }
+.sp-report-targets button[aria-pressed=true] { border-color: #3563bd; background: #edf4ff; color: #1b418d; }
+.sp-report-targets small { font-size: 12px; }
+.sp-report-scope { font-size: 14px; overflow-wrap: anywhere; }
+.sp-report-scope p { margin: 3px 0 0; color: #4b5c77; }
+@media (max-width: 570px) {
+  .sp-report-unit { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .sp-report-unit > span { grid-column: 1 / -1; }
+  .sp-report-unit label { padding: 6px 2px; font-size: 12px; gap: 3px; }
+  .sp-report-units-heading b { width: 100%; }
+}
+
+.sp-report-units-heading .sp-command-switch { background: #eaf1ff; border-radius: 6px; font-weight: 600; padding: 6px 9px; }
+.sp-command-help { color: #4b5c77; margin: 8px 0; line-height: 1.45; }
+.sp-command-list { max-height: min(37vh, 350px); overflow-y: auto; border-block: 1px solid #dbe2ee; }
+.sp-command-group { display: grid; grid-template-columns: minmax(155px, 1fr) minmax(220px, 1.55fr) auto; align-items: center; gap: 6px 12px; padding: 9px 4px; font-size: 13px; }
+.sp-command-group:first-child { background: #f4f7fd; }
+.sp-command-group + .sp-command-group { border-top: 1px solid #e4e9f3; }
+.sp-command-group label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.sp-command-group input { margin: 0; accent-color: #2153ba; }
+.sp-command-title { overflow-wrap: anywhere; font-weight: 600; }
+.sp-command-title small { color: #54637a; font-weight: 400; font-size: 12px; display: block; margin-top: 3px; }
+.sp-command-picker { min-width: 0; }
+.sp-command-picker .custom-select-trigger { font-size: 13px; background: white; }
+.sp-command-actions { display: grid; justify-items: start; }
+.sp-command-actions button { border: 0; cursor: pointer; color: #1b4e9c; background: transparent; font-size: 13px; padding: 4px; }
+.sp-command-actions button:hover { text-decoration: underline; }
+.sp-command-members { grid-column: 1 / -1; display: flex; gap: 6px 14px; flex-wrap: wrap; color: #40526e; padding: 2px 0 2px 20px; }
+.sp-command-members label { overflow-wrap: anywhere; }
+@media (max-width: 610px) {
+  .sp-command-group { grid-template-columns: minmax(0, 1fr) auto; }
+  .sp-command-title { grid-column: 1 / -1; }
+  .sp-command-members { padding-left: 0; }
+}
+.sp-command-replaces { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: #40526e; }
+.sp-command-replaces .custom-select { width: min(260px, 100%); }

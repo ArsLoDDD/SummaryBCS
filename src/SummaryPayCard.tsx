@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import CustomSelect from "./CustomSelect";
 import { EditorDialog } from "./EditorDialog";
+import { PayRemoveRowDialog } from "./SummaryPayFiles";
 import { displayCrewDate } from "./crewRegister";
 import { paymentDays, paymentMonthLabel } from "./paymentsModel";
 import { payChoiceLabel } from "./summaryPayModel";
@@ -17,6 +18,9 @@ interface Props {
   reportPerson?: PayReportPerson;
   defaultStart: string;
   units: string[];
+  /** The unit of the clicked row or day. Report links have no row context. */
+  rowUnit?: string;
+  onRemove?: (unit: string) => void;
   onSave: (profile: PayProfile, reportPerson: PayReportPerson) => void;
   onClose: () => void;
 }
@@ -58,7 +62,7 @@ function Remove({ label, onClick }: { label: string; onClick: () => void }) {
 
 function activeDays(row: PayRow, draft: PayProfile, defaultStart: string) {
   return row.cells.flatMap((cell) => {
-    if (!payInService(draft, defaultStart, cell.date) || (cell.outsideTable && !draft.periods?.length)) return [];
+    if (cell.removed || !payInService(draft, defaultStart, cell.date) || (cell.outsideTable && !draft.periods?.length)) return [];
     const choice = cell.manual ?? cell.imported ?? (cell.tableBlank ? undefined : cell.automatic ?? cell.choice);
     const unit = payUnitOnDate(draft, cell.date) ?? cell.autoUnit ?? cell.bcs?.unit ?? cell.unit;
     return [{ date: cell.date, unit, choice }];
@@ -78,7 +82,8 @@ function MonthReview({ active, month }: { active: ReturnType<typeof activeDays>;
   </details>;
 }
 
-export function SummaryPayCard({ row, profile, monthly, reportPerson, defaultStart, units, onSave, onClose }: Props) {
+export function SummaryPayCard({ row, profile, monthly, reportPerson, defaultStart, units, rowUnit, onRemove, onSave, onClose }: Props) {
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
   // Keep inherited dates implicit. Saving a unit change must not freeze today's
   // shared start date on a person who has no individual staffing periods.
   const [periods, setPeriods] = useState<PayPeriod[]>(() => profile?.periods ?? []);
@@ -122,13 +127,17 @@ export function SummaryPayCard({ row, profile, monthly, reportPerson, defaultSta
   function updateUnit(index: number, patch: Partial<UnitDraft>) {
     setGroups((items) => items.map((item, i) => i === index ? { ...item, ...patch } : item));
   }
+  if (confirmRemoval && onRemove) return <PayRemoveRowDialog row={row} unit={rowUnit} month={month}
+    onClose={() => setConfirmRemoval(false)} onConfirm={onRemove} />;
   return <EditorDialog className="summary-pay-card" title={row.fullName} onClose={onClose}
+    secondaryActions={onRemove && <button type="button" className="bcs-data-button bcs-data-delete summary-pay-remove"
+      onClick={() => setConfirmRemoval(true)}>Видалити рядок</button>}
     closeOnBackdrop={false} submitDisabled={!checked.value || !report} onSubmit={(e) => {
       e.preventDefault();
       if (checked.value && report) onSave(inactiveMonth ? { ...checked.value, periods: [] } : checked.value, report);
     }}>
     <div className="summary-pay-bio">
-      <strong>{[row.rank, row.unit].filter(Boolean).join(" · ")}</strong>
+      <strong>{[row.rank, rowUnit === "" ? "Підрозділ не вказано" : rowUnit ?? row.unit].filter(Boolean).join(" · ")}</strong>
       {row.firstSeen && <span>Перша згадка в БЧС · {displayCrewDate(row.firstSeen)}
         {row.lastSeen && row.lastSeen !== row.firstSeen && " · Остання " + displayCrewDate(row.lastSeen)}</span>}
     </div>

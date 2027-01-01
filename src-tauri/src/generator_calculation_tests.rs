@@ -253,7 +253,10 @@ fn acting_assignment_is_a_standalone_token_and_excel_keeps_it_dynamic() {
     assert!(sheet.contains("<f t=\"shared\" si=\"1\" ref=\"V7:V12\">IF($U7=&quot;temporaryActing&quot;,1,IF($U7=&quot;temporary&quot;,IF(ISNUMBER(SEARCH("));
     assert!(sheet.contains("CHAR(11)"));
     assert!(sheet.contains("CHAR(12)"));
-    assert!(sheet.contains("_xlfn.UNICHAR(160)"));
+    assert!(!sheet.contains("_xlfn."));
+    assert!(sheet.contains(",&quot;\u{a0}&quot;,&quot; &quot;)"));
+    assert!(sheet.contains("CHAR(34)"));
+    assert!(sheet.contains("CHAR(92)"));
     assert!(!sheet.contains("UNICHAR(11)"));
     assert!(!sheet.contains("UNICHAR(12)"));
 }
@@ -305,7 +308,10 @@ fn unicode_blank_minimum_fields_cannot_bypass_filled_export_validation() {
 #[test]
 fn dynamic_helper_formulas_stay_within_excels_nesting_limit() {
     let (spaces, acting) = temporary_acting_formulas(7, BcsColumns(false));
-    let name = format!("TRIM({})", whitespace_formula("$N7"));
+    let name = format!(
+        r#"IF(TRIM($AM7)="1","",TRIM(IFERROR({},UPPER($N7))))"#,
+        whitespace_formula("$N7")
+    );
     for formula in [spaces, acting, name] {
         let mut quoted = false;
         let mut depth = 0;
@@ -339,8 +345,8 @@ fn blank_template_counts_only_canonical_names_with_at_least_one_character() {
     assert_eq!(total(&sheet, "Загалом"), 0);
     assert!(!sheet.contains(EXCLUDE_FROM_COUNTS_MARKER));
     assert!(!sheet.contains("$AM"));
-    assert!(sheet.contains("COUNTIFS($X$7:$X$9,&quot;?*&quot;"));
-    assert!(sheet.contains("COUNTIF($X$7:$X$9,&quot;?*&quot;)"));
+    assert!(sheet.contains("COUNTIFS($AB$7:$AB$9,1"));
+    assert!(sheet.contains("SUM($AB$7:$AB$9)"));
     assert!(!sheet.contains("$X$7:$X$9,&quot;&lt;&gt;&quot;"));
     for (column, id) in [('S', 0), ('V', 1), ('W', 2), ('X', 3)] {
         assert!(sheet.contains(&format!(
@@ -502,7 +508,7 @@ fn battalion_preserves_child_identity_and_parent_order_without_multiplying_staff
     assert!(sheet.contains(r#"sqref="A8:Q8 A10:Q10 A12:Q14 A16:Q16""#));
     assert!(sheet.contains(r#"<f t="shared" si="11" ref="X12:X14">TRIM("#));
     assert!(sheet.contains(r#"<c r="X14" s="0" t="str"><f t="shared" si="11"/>"#));
-    assert!(sheet.contains("COUNTIF($X$7:$X$16,&quot;?*&quot;)"));
+    assert!(sheet.contains("SUM($AB$7:$AB$16)"));
     for (row, id, strength) in [
         (8, "management", "1"),
         (10, "staff", "3"),
@@ -841,8 +847,9 @@ fn excluded_people_keep_their_cards_but_not_cached_or_dynamic_personnel_totals()
         assert!(sheet.contains(&format!(
             r#"ref="{key}7:{key}11">IF(TRIM($AM7)=&quot;1&quot;,&quot;&quot;,TRIM("#
         )));
-        assert!(sheet.contains(&format!("COUNTIFS(${key}$7:${key}$11,&quot;?*&quot;")));
-        assert!(sheet.contains(&format!("COUNTIF(${key}$7:${key}$11,&quot;?*&quot;)")));
+        let counted = if ready { "AC" } else { "AB" };
+        assert!(sheet.contains(&format!("COUNTIFS(${counted}$7:${counted}$11,1")));
+        assert!(sheet.contains(&format!("SUM(${counted}$7:${counted}$11)")));
         let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
         let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
         let first = rows.iter().find(|row| row.number == 7).unwrap();
@@ -902,4 +909,72 @@ fn excluded_only_battalion_sections_keep_their_rows_and_staffing() {
     assert!(sheet.contains("IF(TRIM($AM8)=&quot;1&quot;,&quot;&quot;,TRIM("));
     assert!(sheet.contains("IF(TRIM($AM10)=&quot;1&quot;,&quot;&quot;,TRIM("));
     assert!(sheet.contains("ТЕСТ Іван") && sheet.contains("ТЕСТ Петро"));
+}
+
+#[test]
+fn one_excluded_row_does_not_zero_other_people_after_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = std::env::var_os("BCS_HEADCOUNT_FIXTURES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| dir.path().to_owned());
+    for ready in [false, true] {
+        for skip in [None, Some(0), Some(1), Some(4)] {
+            let path = output.join(format!(
+                "counts-{}-{}.xlsx",
+                if ready { "bg" } else { "std" },
+                skip.unwrap_or(9)
+            ));
+            let mut crew = block("c", "crew", "Макет", 2);
+            if ready {
+                crew["readiness"] = json!("БГ");
+            }
+            let mut people = vec![
+                person("c", "ПРИКЛАД Іван", ""),
+                person("c", "ПРИКЛАД Марія", ""),
+                person("m", "МАКЕТ Олег", ""),
+                person("m", "ТЕСТ Олена", ""),
+                person("t", "МАКЕТ Катерина", "ТВО водія"),
+            ];
+            people[3]["location"] = json!("ВІДП");
+            if let Some(index) = skip {
+                people[index]["excludeFromCounts"] = json!(true);
+            }
+            let mut input = request(
+                &path,
+                vec![
+                    crew,
+                    block("m", "companyManagement", "Управління роти", 2),
+                    block("t", "temporary", "Тимчасово прибулі", 1),
+                ],
+                people,
+            );
+            input.authorized_strength = 9;
+            export_filled(input).unwrap();
+            let sheet = xml(&path);
+            assert!(!sheet.contains("_xlfn."));
+            let layout = BcsColumns(ready);
+            let key = column(layout.out(23));
+            for i in 0..5 {
+                let row = 7 + i;
+                assert!(sheet.contains(&formula_cell(
+                    layout.out(COUNTED_COLUMN),
+                    row,
+                    &format!("IF(LEN(${key}{row})>0,1,0)"),
+                    i64::from(skip != Some(i)),
+                    0,
+                )));
+            }
+            let in_crew = i64::from(matches!(skip, Some(0 | 1)));
+            for (label, expected) in [
+                ("По штату", 9),
+                ("По списку", 5 - i64::from(skip.is_some())),
+                ("В наявності", 3 - in_crew),
+                ("Відпустка", 1),
+                ("Екіпажів (ос-загально)", 2 - in_crew),
+                ("Загалом", 5 - i64::from(skip.is_some())),
+            ] {
+                assert_eq!(total(&sheet, label), expected, "{label}, {path:?}");
+            }
+        }
+    }
 }

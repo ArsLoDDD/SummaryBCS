@@ -6,7 +6,7 @@ import { paymentMonthLabel } from "./paymentsModel";
 import { fileLabel, initialSelection, payFileCount, type PayImportItem } from "./summaryPayImport";
 import { paySourceKey } from "./summaryPayStorage";
 import type { PaySourceIndex } from "./summaryPayModel";
-import type { PayFile } from "./summaryPayTypes";
+import type { PayFile, PayRow } from "./summaryPayTypes";
 
 function FileInfo({ file }: { file: PayFile }) {
   return <div className="sp-file-info">
@@ -76,7 +76,35 @@ export function PayBatchDialog({ items, onClose, onApply, onDiscard, onContinue 
   </EditorDialog>;
 }
 
-export function PaySourcesDialog({ files, index, onClose, onRemove, table }: {
+export function PayRemoveRowDialog({ row, unit, month, onClose, onConfirm }: {
+  row: PayRow; unit?: string; month: string; onClose: () => void; onConfirm: (unit: string) => void;
+}) {
+  const groups = [...new Set(row.cells.filter((cell) => cell.active).map((cell) => cell.unit))];
+  if (!groups.length) groups.push(row.unit);
+  const [choice, setChoice] = useState<string>();
+  const target = unit ?? (groups.length === 1 ? groups[0] : choice);
+  const marked = row.cells.filter((cell) => cell.unit === target && cell.active && cell.choice);
+  return <EditorDialog title="Видалити рядок із виплат?" className="sp-dialog sp-compact" destructive
+    closeOnBackdrop={false} onClose={onClose} submitLabel="Видалити рядок"
+    submitDisabled={target === undefined}
+    onSubmit={(event) => { event.preventDefault(); if (target !== undefined) onConfirm(target); }}>
+    <div className="sp-callout"><strong>{row.fullName} · {paymentMonthLabel(month)}</strong>
+      {unit === undefined && groups.length > 1 && <>
+        <p>Виберіть підрозділ, з якого видалити рядок.</p>
+        {groups.map((name) => <label key={name} className="sp-check">
+          <input type="radio" name="remove-unit" checked={choice === name} onChange={() => setChoice(name)} />
+          {name || "Підрозділ не вказано"}
+        </label>)}
+      </>}
+      {target !== undefined && <p>{target || "Підрозділ не вказано"} · Днів із позначками · {marked.length}</p>}
+    </div>
+    <p>Рядок буде видалено з таблиці, рапортів та експорту за цей місяць. Дні в інших підрозділах і вихідні документи залишаться без змін.</p>
+    <p>Повернути рядок можна в «Джерела → Видалені рядки».</p>
+  </EditorDialog>;
+}
+
+export function PaySourcesDialog({ files, index, onClose, onRemove, table, removed }: {
+  removed?: { month: string; rows: Record<string, string[]>; restore: (id: string, unit: string) => void };
   table?: { month: string; count: number; remove: () => void };
   files: PayFile[]; index: PaySourceIndex; onClose: () => void; onRemove: (file: PayFile) => void;
 }) {
@@ -98,6 +126,17 @@ export function PaySourcesDialog({ files, index, onClose, onRemove, table }: {
   </EditorDialog>;
   return <EditorDialog title={"Джерела виплат · " + (files.length + (table ? 1 : 0))} className="sp-dialog" onClose={onClose} showCancel={false}
     submitLabel="Закрити" onSubmit={(e) => { e.preventDefault(); onClose(); }}>
+    {removed && <details className="sp-callout" open>
+      <summary>Видалені рядки · {paymentMonthLabel(removed.month)}</summary>
+      {Object.entries(removed.rows).flatMap(([id, units]) => {
+        const person = index.people.get(id);
+        const name = person?.editor?.fullName ?? (person && person.bcs.get(person.dates.at(-1)!)?.fullName) ?? id.slice(7);
+        return units.map((unit) => <div className="sp-file" key={JSON.stringify([id, unit])}>
+          <div className="sp-file-info">{name}<small>{unit || "Підрозділ не вказано"}</small></div>
+          <button className="bcs-data-button" type="button" onClick={() => removed.restore(id, unit)}>Відновити</button>
+        </div>);
+      })}
+    </details>}
     {!!index.unmatched.length && <details className="sp-callout sp-warn" open>
       <summary>ПІБ із ПБД без збігу в БЧС · {index.unmatched.length}</summary>
       <p>Додайте БЧС із повним ПІБ. Після збігу програма підставить записи автоматично.</p>

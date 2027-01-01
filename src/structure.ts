@@ -152,7 +152,10 @@ export const SINGLETON_BLOCK_KINDS: ReadonlyArray<BlockKind> = [
 export const CREW_STATUSES = ["Працюючий", "Формується", "Не активний"] as const;
 
 export const CREW_STRIPS = bcsSchema.crewStrips;
-export const CREW_STRIP_OPTIONS = CREW_STRIPS.map((value) => ({ value, label: value }));
+export const CREW_STRIP_OPTIONS = [
+  { value: "", label: "Не вказано" },
+  ...CREW_STRIPS.map((value) => ({ value, label: value })),
+];
 
 export function isCrewStrip(value: unknown): value is string {
   return typeof value === "string" && CREW_STRIPS.includes(value);

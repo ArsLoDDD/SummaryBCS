@@ -281,8 +281,8 @@ pub(crate) fn read_sheet_bounded_with_xml<R: Read + Seek>(
     max_rows: usize,
     max_columns: usize,
 ) -> Result<(Vec<SheetRow>, String), String> {
-    let shared = shared_strings(archive)?;
     let path = worksheet_path(archive, expected_name)?;
+    let shared = shared_strings(archive)?;
     let xml = read_text(archive, &path)?
         .replace("<x:", "<")
         .replace("</x:", "</");
@@ -370,13 +370,28 @@ pub fn write_styled_workbook(
     Ok(())
 }
 
-/// Both exporters append the same optional worksheet. Keep all relationship
-/// IDs, existing sheet paths and the contents of the first sheet unchanged.
+#[derive(Default)]
+pub(crate) struct BcsExtras<'a> {
+    pub locations: Option<&'a str>,
+    pub settings: Option<&'a str>,
+}
+
+impl BcsExtras<'_> {
+    pub fn validate(&self) -> Result<(), String> {
+        for sheet in [self.locations, self.settings].into_iter().flatten() {
+            validate_export_sheet_size(sheet)?;
+        }
+        Ok(())
+    }
+}
+
+/// Append settings last, preserving the sheet IDs of БЧС, Аналітика and Локації.
 pub(crate) fn write_bcs_parts<W: Write + Seek>(
     archive: &mut ZipWriter<W>,
     options: SimpleFileOptions,
     files: &[(&str, &str)],
-    locations: Option<(usize, &str)>,
+    start_index: usize,
+    extras: BcsExtras,
 ) -> Result<(), String> {
     let mut write_part = |name: &str, body: &str| -> Result<(), String> {
         archive
@@ -386,36 +401,42 @@ pub(crate) fn write_bcs_parts<W: Write + Seek>(
             .write_all(body.as_bytes())
             .map_err(|_| "Не вдалося записати Excel-файл.".to_string())
     };
-    for &(name, body) in files {
-        if let Some((index, _)) = locations {
-            let (close, extra) = match name {
-                "[Content_Types].xml" => (
-                    "</Types>",
-                    format!(
-                        r#"<Override PartName="/xl/worksheets/sheet{index}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
-                    ),
-                ),
-                "xl/_rels/workbook.xml.rels" => (
-                    "</Relationships>",
-                    format!(
-                        r#"<Relationship Id="rId{index}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{index}.xml"/>"#
-                    ),
-                ),
-                "xl/workbook.xml" => (
-                    "</sheets>",
-                    format!(r#"<sheet name="Локації" sheetId="{index}" r:id="rId{index}"/>"#),
-                ),
-                _ => {
-                    write_part(name, body)?;
-                    continue;
-                }
-            };
-            write_part(name, &body.replacen(close, &(extra + close), 1))?;
-        } else {
-            write_part(name, body)?;
-        }
+    let sheets = [
+        extras.locations.map(|sheet| ("Локації", "", sheet)),
+        extras
+            .settings
+            .map(|sheet| (crate::bcs_settings::SHEET, r#" state="veryHidden""#, sheet)),
+    ];
+    let mut overrides = String::new();
+    let mut relationships = String::new();
+    let mut workbook = String::new();
+    for (offset, (name, state, _)) in sheets.iter().flatten().enumerate() {
+        let index = start_index + offset;
+        let path = format!("worksheets/sheet{index}.xml");
+        overrides.push_str(&format!(
+            r#"<Override PartName="/xl/{path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
+        ));
+        relationships.push_str(&format!(
+            r#"<Relationship Id="rId{index}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="{path}"/>"#
+        ));
+        workbook.push_str(&format!(
+            r#"<sheet name="{name}" sheetId="{index}"{state} r:id="rId{index}"/>"#
+        ));
     }
-    if let Some((index, sheet)) = locations {
+    for &(name, body) in files {
+        let (close, extra) = match name {
+            "[Content_Types].xml" => ("</Types>", &overrides),
+            "xl/_rels/workbook.xml.rels" => ("</Relationships>", &relationships),
+            "xl/workbook.xml" => ("</sheets>", &workbook),
+            _ => {
+                write_part(name, body)?;
+                continue;
+            }
+        };
+        write_part(name, &body.replacen(close, &format!("{extra}{close}"), 1))?;
+    }
+    for (offset, (_, _, sheet)) in sheets.into_iter().flatten().enumerate() {
+        let index = start_index + offset;
         write_part(&format!("xl/worksheets/sheet{index}.xml"), sheet)?;
     }
     Ok(())
@@ -431,19 +452,17 @@ pub fn write_bcs_workbook(
     styles: &str,
     theme: &str,
 ) -> Result<(), String> {
-    write_bcs_with_locations(path, bcs_sheet_xml, styles, theme, None)
+    write_bcs_with_extras(path, bcs_sheet_xml, styles, theme, BcsExtras::default())
 }
 
-pub(crate) fn write_bcs_with_locations(
+pub(crate) fn write_bcs_with_extras(
     path: &Path,
     bcs_sheet_xml: &str,
     styles: &str,
     theme: &str,
-    locations: Option<&str>,
+    extras: BcsExtras,
 ) -> Result<(), String> {
-    if let Some(sheet) = locations {
-        validate_export_sheet_size(sheet)?;
-    }
+    extras.validate()?;
     validate_export_sheet_size(bcs_sheet_xml)?;
     publish_bcs_xlsx(path, |file| {
         let mut archive = ZipWriter::new(file);
@@ -470,12 +489,7 @@ pub(crate) fn write_bcs_with_locations(
         ("xl/worksheets/sheet1.xml", bcs_sheet_xml),
     ];
 
-        write_bcs_parts(
-            &mut archive,
-            options,
-            &files,
-            locations.map(|sheet| (2, sheet)),
-        )?;
+        write_bcs_parts(&mut archive, options, &files, 2, extras)?;
         archive
             .finish()
             .map_err(|_| "Не вдалося завершити Excel-файл.".to_string())?;

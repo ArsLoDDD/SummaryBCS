@@ -2,7 +2,7 @@ import { validCrewDate } from "./crewRegister";
 import { isPaymentDayMarker, paymentDays, PAYMENT_OPTIONS, validPaymentMonth, type PaymentDayChoice } from "./paymentsModel";
 import { rosterNameKey } from "./rosterIdentity";
 import { validatePayProfile } from "./summaryPayPeriods";
-import { reportTextKeys, type PayFile, type PayPbdFact, type PayProfile, type PayReportSetup, type SummaryPayState } from "./summaryPayTypes";
+import { reportTextKeys, type PayFile, type PayPbdFact, type PayProfile, type PaySigner, type PayReportSetup, type SummaryPayState } from "./summaryPayTypes";
 import { validateReportPerson } from "./summaryPayPerson";
 
 function invalid(): never {
@@ -30,10 +30,21 @@ export function validPayChoice(value: unknown): value is PaymentDayChoice {
 }
 export const paySourceKey = (file: Pick<PayFile, "kind" | "date">) => file.kind + ":" + file.date;
 
+function reportSigner(value: unknown): PaySigner {
+  if (!object(value) || (value.kind !== "commander" && value.kind !== "acting")) invalid();
+  if (value.personId !== undefined) checkPersonId(string(value.personId, true));
+  return { id: string(value.id, true), unit: string(value.unit), kind: value.kind,
+    fullName: string(value.fullName, true), rank: string(value.rank, true), position: string(value.position, true),
+    ...(typeof value.personId === "string" && { personId: value.personId }) };
+}
+
 function reportMonth(value: unknown): PayReportSetup {
   if (!object(value) || !Array.isArray(value.independent) || !object(value.headers)) invalid();
   const independent = value.independent.map((name) => string(name, true));
-  if (new Set(independent).size !== independent.length) invalid();
+  if (value.combined !== undefined && !Array.isArray(value.combined)) invalid();
+  const combined = value.combined?.map((name) => string(name, true));
+  const selected = [...independent, ...(combined ?? [])];
+  if (new Set(selected).size !== selected.length) invalid();
   const headers = Object.fromEntries(Object.entries(value.headers).map(([key, item]) => {
     if (!object(item) || (key !== "battalion" && !key.startsWith("unit:"))) invalid();
     return [key, {
@@ -43,13 +54,26 @@ function reportMonth(value: unknown): PayReportSetup {
       signerRank: string(item.signerRank), signerFullName: string(item.signerFullName), basisSecond: string(item.basisSecond),
     }];
   }));
-  if (value.approvals === undefined) return { independent, headers };
+  const setup: PayReportSetup = { independent, ...(combined && { combined }), headers };
+  if (value.command !== undefined) {
+    if (!object(value.command) || !combined) invalid();
+    setup.command = Object.fromEntries(Object.entries(value.command).map(([key, entry]) => {
+      const signer = reportSigner(entry);
+      if (key !== (signer.unit ? "unit:" + signer.unit : "battalion")) invalid();
+      if (!object(entry) || entry.replaces === undefined) return [key, signer];
+      const replaces = reportSigner(entry.replaces);
+      if (!signer.unit || signer.kind !== "acting" || replaces.kind !== "commander"
+        || replaces.unit !== signer.unit || replaces.id === signer.id) invalid();
+      return [key, { ...signer, replaces }];
+    }));
+  }
+  if (value.approvals === undefined) return setup;
   if (!Array.isArray(value.approvals) || value.approvals.length !== 5) invalid();
   const approvals = value.approvals.map((item) => {
     if (!object(item)) invalid();
     return { text: string(item.text), position: string(item.position), rank: string(item.rank), fullName: string(item.fullName) };
   });
-  return { independent, headers, approvals };
+  return { ...setup, approvals };
 }
 
 // A month contains thousands of repetitions of the same names, ranks and
@@ -76,8 +100,8 @@ export function serializeSummaryPay(state: SummaryPayState): string {
   const files = state.files.map(pack);
   const review = state.review?.length ? state.review.map(pack) : undefined;
   return JSON.stringify({ version: 1, month: state.month, defaultStart: state.defaultStart, files, review,
-    dictionary: [...index.keys()], profiles: state.profiles, edits: state.edits,
-    reportPeople: state.reportPeople, reportMonths: state.reportMonths, editorTables: state.editorTables });
+    dictionary: [...index.keys()], profiles: state.profiles, edits: state.edits, removedRows: state.removedRows,
+    reportPeople: state.reportPeople, reportMonths: state.reportMonths, reportSigners: state.reportSigners, editorTables: state.editorTables });
 }
 
 export function restoreSummaryPay(raw: unknown): SummaryPayState {
@@ -143,6 +167,17 @@ export function restoreSummaryPay(raw: unknown): SummaryPayState {
     }
   }
   const state: SummaryPayState = { version: 1, month: raw.month, defaultStart, files, profiles, edits, ...(review?.length ? { review } : {}) };
+  if (raw.removedRows !== undefined) {
+    if (!object(raw.removedRows)) invalid();
+    state.removedRows = Object.fromEntries(Object.entries(raw.removedRows).map(([month, people]) => {
+      if (!validPaymentMonth(month) || !object(people)) invalid();
+      return [month, Object.fromEntries(Object.entries(people).map(([id, names]) => {
+        checkPersonId(id);
+        if (!Array.isArray(names) || !names.length || new Set(names).size !== names.length) invalid();
+        return [id, names.map((name) => string(name))];
+      }))];
+    }));
+  }
   if (raw.editorTables !== undefined) {
     if (!object(raw.editorTables)) invalid();
     state.editorTables = {};
@@ -174,6 +209,18 @@ export function restoreSummaryPay(raw: unknown): SummaryPayState {
         names.add(id);
         names.add(key);
         if (editorId) editorIds.add(editorId);
+        if (row.otherEditors !== undefined && (!editorId || !calendar || !Array.isArray(row.otherEditors))) invalid();
+        const ownIds = new Set([editorId]);
+        const units = new Set([row.unit]);
+        const otherEditors = row.otherEditors?.map((entry) => {
+          if (!object(entry)) invalid();
+          const unit = string(entry.unit, true), link = string(entry.id, true);
+          if (units.has(unit) || (!ownIds.has(link) && editorIds.has(link))) invalid();
+          ownIds.add(link);
+          units.add(unit);
+          editorIds.add(link);
+          return { unit, id: link };
+        });
         if (row.aliases !== undefined && !Array.isArray(row.aliases)) invalid();
         const aliases = (row.aliases ?? []).map((alias) => {
           const value = string(alias, true);
@@ -187,7 +234,8 @@ export function restoreSummaryPay(raw: unknown): SummaryPayState {
           if (!date(day).startsWith(month) || !validPayChoice(value)) invalid();
           days[day] = value;
         }
-        return { id, ...(editorId && { editorId }), ...(calendar && { calendar }), ...(profile && { profile }),
+        return { id, ...(editorId && { editorId }), ...(otherEditors?.length && { otherEditors }),
+          ...(calendar && { calendar }), ...(profile && { profile }),
           ...(blankDates?.length && { blankDates }), fullName, ...(aliases.length ? { aliases } : {}),
           rank: string(row.rank), position: string(row.position), unit: string(row.unit), days };
       });
@@ -199,6 +247,11 @@ export function restoreSummaryPay(raw: unknown): SummaryPayState {
       checkPersonId(id);
       return [id, validateReportPerson(info)];
     }));
+  }
+  if (raw.reportSigners !== undefined) {
+    if (!Array.isArray(raw.reportSigners)) invalid();
+    state.reportSigners = raw.reportSigners.map(reportSigner);
+    if (new Set(state.reportSigners.map((item) => item.id)).size !== state.reportSigners.length) invalid();
   }
   if (raw.reportMonths !== undefined) {
     if (!object(raw.reportMonths)) invalid();

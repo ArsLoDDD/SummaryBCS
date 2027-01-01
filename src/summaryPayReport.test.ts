@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { changePayDays, indexPaySources, newSummaryPay, payMonthRows, savePayCard, setPayProfile } from "./summaryPayModel";
 import { defaultApprovals } from "./summaryPayText";
-import { mainReportSections, makeSummaryReport, payReportPreview, reportHeader, reportPeriodLabels, reportSections, reportSetup,
-  saveReportSetup, summaryReportName, type ReportSection } from "./summaryPayReport";
+import { assignReportUnits, completeReportHeader, mainReportSections, makeSummaryReport, payReportPreview, reportHeader, reportPeriodLabels, reportSections, reportSetup,
+  reportUnits, saveReportSetup, selectedPayReports, summaryReportName, type ReportSection } from "./summaryPayReport";
 import { payPersonId, restoreSummaryPay, serializeSummaryPay } from "./summaryPayStorage";
 import type { PayBcsFile, SummaryPayState } from "./summaryPayTypes";
 
@@ -173,5 +173,65 @@ describe("Рапорт на ДВ у Зведенні", () => {
     const paid = new Set([...first.people, ...second.people].flatMap((line) =>
       Object.keys(line.days).map((date) => line.id + date)));
     expect(paid.size).toBe(365 * 29);
+  });
+});
+
+describe("Спільні й окремі рапорти на ДВ", () => {
+  const third = "Група 3";
+  const excluded = "Група 4";
+  const units = [unit, other, third, excluded];
+  const scope = { combined: [unit, other], independent: [third] };
+  function reports(state: SummaryPayState, selection = scope) {
+    const index = indexPaySources(state.files, month);
+    return selectedPayReports(state, payMonthRows(state, index, day(29)), index, units, selection, reportSections);
+  }
+
+  it("починає з явного вибору, зберігає старі налаштування і не додає нові підрозділи до вибраних", () => {
+    const state = base(bcs(1));
+    expect(reportUnits(units, reportSetup(state, ""))).toEqual({ combined: [], independent: [] });
+    expect(reportUnits(units, reportSetup(state, other))).toEqual({ combined: [], independent: [other] });
+    expect(reportUnits(units, setup)).toEqual({ combined: [other, third, excluded], independent: [unit] });
+    const saved = restore(saveReportSetup(state, { ...scope, headers: {} }));
+    expect(reportUnits([...units, "Додано"], reportSetup(saved, ""))).toEqual(scope);
+    expect(reportUnits(units, reportSetup({ ...saved, month: "2024-03" }, ""))).toEqual(scope);
+    const omitted = restore(saveReportSetup(saved, { ...setup, combined: [] }));
+    expect(reportSetup(omitted, "")).toMatchObject({ combined: [], independent: [unit] });
+    expect(() => restore(saveReportSetup(state, { ...setup, combined: [unit] }))).toThrow();
+    expect(() => restore(saveReportSetup(state, { ...setup, combined: [other, other] }))).toThrow();
+  });
+
+  it("кожний підрозділ входить щонайбільше в один рапорт, включно зі спільним на один підрозділ", () => {
+    const state = base(bcs(1), bcs(2, other), bcs(3, third), bcs(4, excluded));
+    expect(assignReportUnits(units, scope, "combined")).toEqual({ combined: units, independent: [] });
+    expect(assignReportUnits(units, scope, "independent")).toEqual({ combined: [], independent: units });
+    expect(reports(state, assignReportUnits(units, scope, "omit"))).toHaveLength(0);
+    const single = assignReportUnits(units, scope, "independent", other);
+    expect(single).toEqual({ combined: [unit], independent: [other, third] });
+    const selected = reports(state, assignReportUnits(units, single, "omit", third));
+    expect(selected.map((r) => r.preview.units)).toEqual([[unit], [other]]);
+    expect(selected.map((r) => r.preview.people[0].days)).toEqual([{ [day(1)]: "30" }, { [day(2)]: "30" }]);
+  });
+
+  it("ділить дні однієї людини між рапортами, зберігає окремий підпис і враховує стягнення лише раз", () => {
+    const source = base(bcs(1), bcs(2, other), bcs(3, third), bcs(4, excluded), bcs(5), bcs(6, third), bcs(7, other));
+    const state = savePayCard(source, id, {}, { sanctions: { [month]: { unit: third, order: "Зразок", from: day(5), through: day(6) } } });
+    const [common, separate] = reports(state);
+    expect(common.preview.units).toEqual([unit, other]);
+    expect(common.preview.people).toHaveLength(1);
+    expect(common.preview.people[0].days).toEqual({ [day(1)]: "30", [day(2)]: "30", [day(7)]: "30" });
+    expect(common.preview.counts.sanctions.people).toBe(0);
+    expect(separate.preview.units).toEqual([third]);
+    expect(separate.preview.people[0]).toMatchObject({ discipline: "Зразок",
+      days: { [day(3)]: "30", [day(5)]: "ПУСТО", [day(6)]: "ПУСТО" } });
+    expect(separate.preview.counts.sanctions.people).toBe(1);
+    const config = { ...scope, headers: { battalion: header, ["unit:" + third]: { ...header, unitShortName: third, signerFullName: "Підписант" } } };
+    expect(completeReportHeader(reportHeader(config, ""))).toBe(true);
+    expect(completeReportHeader(reportHeader(config, third))).toBe(true);
+    expect(completeReportHeader(reportHeader(config, excluded))).toBe(false);
+    const files = [common, separate].map((item) => makeSummaryReport(month, reportHeader(config, item.unit), reportSections, item.preview));
+    expect(files.map((f) => f.signerFullName)).toEqual(["", "Підписант"]);
+    const dates = files.flatMap((f) => Object.keys(f.people[0].days));
+    expect(dates).toHaveLength(new Set(dates).size);
+    expect(dates).not.toContain(day(4));
   });
 });

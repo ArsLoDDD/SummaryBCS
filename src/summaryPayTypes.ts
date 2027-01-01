@@ -7,9 +7,24 @@ export type PayReportHeader = Pick<PaymentParameters, "unitShortName" | "unitFul
 export const reportTextKeys = ["corpsUnitCode", "areaText", "corpsOrderReference", "unitOrderReference", "basisThird",
   "petition", "tenBasis", "sectionThreeFirst", "sectionThreeSecond", "sectionThreeThird"] as const;
 export interface PayApproval { text: string; position: string; rank: string; fullName: string }
+export interface PaySigner {
+  id: string;
+  unit: string;
+  kind: "commander" | "acting";
+  fullName: string;
+  rank: string;
+  position: string;
+  personId?: string;
+}
 export interface PayReportSetup {
-  /** Units with their own signer. The battalion reports all remaining units. */
+  /** Monthly signatures are snapshots. A unit without a signer reports via the battalion. */
+  command?: Record<string, PaySigner & { replaces?: PaySigner }>;
+  /** The dialog edits the shared directory together with the monthly draft. */
+  signers?: PaySigner[];
+  /** Units with their own signer. */
   independent: string[];
+  /** Legacy setups include all remaining units. An explicit [] omits the joint report. */
+  combined?: string[];
   headers: Record<string, PayReportHeader>;
   approvals?: PayApproval[];
 }
@@ -50,6 +65,8 @@ export interface PayProfile { periods?: PayPeriod[]; units?: PayUnitPeriod[] }
 export interface PayEditorRow {
   id: string;
   editorId?: string;
+  /** The same person can have a different local Editor ID in each company. */
+  otherEditors?: { unit: string; id: string }[];
   /** One unit per day of a shared month. Null means outside the sender's staffing period. */
   calendar?: (string | null)[];
   /** A complete Summary card overrides global periods for this month only. */
@@ -75,12 +92,16 @@ export interface SummaryPayState {
   profiles: Record<string, PayProfile>;
   reportPeople?: Record<string, PayReportPerson>;
   reportMonths?: Record<string, PayReportSetup>;
+  reportSigners?: PaySigner[];
   edits: Record<string, Record<string, PaymentDayChoice>>;
+  /** Month -> stable person ID -> units removed from payments only. */
+  removedRows?: Record<string, Record<string, string[]>>;
 }
 export interface PayCell {
   date: string;
   active: boolean;
   outsideTable?: boolean;
+  removed?: boolean;
   autoUnit?: string;
   unit: string;
   choice?: PaymentDayChoice;

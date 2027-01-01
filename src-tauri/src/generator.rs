@@ -876,12 +876,26 @@ fn export_prepared(request: &PreparedRequest) -> Result<String, String> {
     } else {
         None
     };
-    xlsx::write_bcs_with_locations(
+    let settings = crate::bcs_settings::render(request.blocks.iter().flat_map(|block| {
+        block
+            .people
+            .iter()
+            .enumerate()
+            .filter_map(move |(offset, person)| {
+                person
+                    .exclude_from_counts
+                    .then_some((block.start_row + offset, person.full_name.as_str()))
+            })
+    }))?;
+    xlsx::write_bcs_with_extras(
         &request.output_path,
         &bcs_sheet,
         &styles,
         include_str!("../resources/bcs-reference-theme.xml"),
-        locations.as_deref(),
+        xlsx::BcsExtras {
+            locations: locations.as_deref(),
+            settings: settings.as_deref(),
+        },
     )?;
     Ok(request.output_path.to_string_lossy().into_owned())
 }
@@ -992,7 +1006,9 @@ fn whitespace_formula(source: &str) -> String {
         let character = if code < 32 {
             format!("CHAR({code})")
         } else {
-            format!("_xlfn.UNICHAR({code})")
+            // Excel versions without UNICHAR would invalidate every name on
+            // recalculation. XLSX can store these Unicode spaces directly.
+            format!(r#""{delimiter}""#)
         };
         spaces = format!("SUBSTITUTE({spaces},{character},\" \")");
     }
@@ -1004,10 +1020,12 @@ fn temporary_acting_formulas(row: usize, layout: BcsColumns) -> (String, String)
     let mut punctuation = format!("${}{row}", column(layout.out(22)));
     for delimiter in tvo_delimiters().chars() {
         if !delimiter.is_whitespace() && delimiter != '\u{feff}' {
-            punctuation = format!(
-                "SUBSTITUTE({punctuation},\"{}\",\" \")",
-                formula_text(&delimiter.to_string())
-            );
+            let character = match delimiter {
+                '"' => "CHAR(34)".to_string(),
+                '\\' => "CHAR(92)".to_string(),
+                _ => format!(r#""{delimiter}""#),
+            };
+            punctuation = format!(r#"SUBSTITUTE({punctuation},{character}," ")"#);
         }
     }
     (
@@ -1078,6 +1096,9 @@ fn style_for(block: &PreparedBlock) -> usize {
         BlockKind::Temporary | BlockKind::TemporaryActing => 179,
     }
 }
+
+// The first hidden column after the three battalion fields on personnel rows.
+const COUNTED_COLUMN: usize = 27;
 
 fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String, String> {
     let (anchor, data_end, is_battalion) = request
@@ -1252,11 +1273,10 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             r#"IF(${kind}{start}="temporaryActing",1,IF(${kind}{start}="temporary",{acting_token_formula},0))"#
         );
         let canonical_name_formula = format!(
-            "TRIM({})",
+            "TRIM(IFERROR({},UPPER(${full_name}{start})))",
             whitespace_formula(&format!("${full_name}{start}"))
         );
-        // All personnel COUNTIF(S), SUMIFS and unique-crew formulas depend on
-        // this one helper. Blank it for excluded rows on every recalculation.
+        // Mask the key before both the crew deduplication and headcount checks.
         let canonical_name_formula = if with_exclusions {
             let exclusion = col(EXCLUDE_FROM_COUNTS_COLUMN);
             format!(r#"IF(TRIM(${exclusion}{start})="1","",{canonical_name_formula})"#)
@@ -1417,6 +1437,15 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
                     ));
                     sheet.push_str(&text_cell(layout.out(26), row, &block.name, 0));
                 }
+                // A numeric flag avoids wildcard matching on formula-generated
+                // empty strings and still tracks edits to the visible name.
+                sheet.push_str(&formula_cell(
+                    layout.out(COUNTED_COLUMN),
+                    row,
+                    &format!("IF(LEN(${name_key}{row})>0,1,0)"),
+                    i64::from(!person.counted_name().is_empty()),
+                    0,
+                ));
                 if let Some(origin) = person.attached_from.as_deref() {
                     sheet.push_str(&text_cell(layout.out(ATTACHED_FROM_COLUMN), row, origin, 0));
                 }
@@ -1554,9 +1583,9 @@ fn countifs_formula(
     extra_pairs: &[(usize, &str)],
     exclude_absent: bool,
 ) -> String {
-    let name_key = column(layout.out(23));
+    let counted = column(layout.out(COUNTED_COLUMN));
     let place = column(layout.out(15));
-    let mut formula = format!("COUNTIFS(${name_key}$7:${name_key}${data_end},\"?*\"");
+    let mut formula = format!("COUNTIFS(${counted}$7:${counted}${data_end},1");
     for &(index, criterion) in extra_pairs {
         let column = column(layout.out(index));
         formula.push_str(&format!(
@@ -1645,7 +1674,8 @@ fn write_summary(
     schema: &Schema,
     layout: BcsColumns,
 ) -> Result<(), String> {
-    let [aircraft, crew, acting, name_key] = [10, 19, 21, 23].map(|i| column(layout.out(i)));
+    let [aircraft, crew, acting, counted] =
+        [10, 19, 21, COUNTED_COLUMN].map(|i| column(layout.out(i)));
     let all_people = request
         .blocks
         .iter()
@@ -1711,9 +1741,8 @@ fn write_summary(
         ));
     }
     let own_normal_formula = countifs_formula(layout, data_end, &own_criteria, false);
-    let temp_acting_formula = format!(
-        "SUMIFS(${acting}$7:${acting}${data_end},${name_key}$7:${name_key}${data_end},\"?*\")"
-    );
+    let temp_acting_formula =
+        format!("SUMIFS(${acting}$7:${acting}${data_end},${counted}$7:${counted}${data_end},1)");
     let temporary_formula = format!(
         "{}+{}",
         countifs_formula(layout, data_end, &[(20, "temporary")], false),
@@ -1989,8 +2018,7 @@ fn write_summary(
                 .map(|location| countifs_formula(layout, data_end, &[(15, location)], false))
                 .collect::<Vec<_>>()
                 .join("+");
-            let formula =
-                format!("COUNTIF(${name_key}$7:${name_key}${data_end},\"?*\")-({known_total})");
+            let formula = format!("SUM(${counted}$7:${counted}${data_end})-({known_total})");
             sheet.push_str(&text_cell(layout.out(12), row, "Не вказано / інше", 3));
             sheet.push_str(&formula_cell(layout.out(13), row, &formula, cached, 3));
         } else if index == schema.locations.len() + 1 {
@@ -1998,7 +2026,7 @@ fn write_summary(
             sheet.push_str(&formula_cell(
                 layout.out(13),
                 row,
-                &format!("COUNTIF(${name_key}$7:${name_key}${data_end},\"?*\")"),
+                &format!("SUM(${counted}$7:${counted}${data_end})"),
                 all_people.len() as i64,
                 3,
             ));
@@ -2238,7 +2266,7 @@ mod tests {
         assert!(sheet.contains("SUM($S$7:$S$11)"));
         assert!(sheet.contains("COUNTIFS($U$7:$U7,&quot;crew&quot;,$X$7:$X7"));
         assert!(sheet.contains("Оперативне підпорядкування"));
-        assert!(sheet.contains("SUMIFS($V$7:$V$11,$X$7:$X$11,&quot;?*&quot;)"));
+        assert!(sheet.contains("SUMIFS($V$7:$V$11,$AB$7:$AB$11,1)"));
         assert!(sheet.contains("ЕКІПАЖ АЛЬФА"));
         assert!(sheet.contains("ПОЗИЦІЯ АЛЬФА"));
         assert!(sheet.contains("БРО-1"));
@@ -2956,7 +2984,7 @@ mod tests {
                     assert!(sheet.contains("SUM($T$7:$T$"));
                     assert!(sheet.contains("SUM($U$7:$U$"));
                     assert!(sheet.contains("SUMIFS($W$7:$W$"));
-                    assert!(sheet.contains("COUNTIFS($Y$7:$Y$"));
+                    assert!(sheet.contains("COUNTIFS($AC$7:$AC$"));
                     assert!(sheet.contains("$Q$7:$Q$"));
                     assert!(sheet.contains("$V$7:$V$"));
                     assert!(sheet.contains("COUNTIFS($U$7:$U$"));

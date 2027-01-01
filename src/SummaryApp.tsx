@@ -75,6 +75,11 @@ export function SummaryUnitInfo({ unit }: { unit: UnitPreview }) {
     <span title={unit.path}>
       {unit.battalionUnit ? "БЧС батальйону" : "Окремий БЧС"} · За списком {unit.ranks ? rankTotal(unit.ranks.listed) : unit.personnelCount}{staffing} · {unit.fileName}
     </span>
+    {(unit.excludedCount ?? 0) > 0 && (
+      <small className="bcs-count-note" title="Ці люди залишаються в таблиці БЧС. Зведення враховує позначку з їхніх карток у Редакторі.">
+        Не враховано в чисельності за позначкою Редактора — {unit.excludedCount}
+      </small>
+    )}
   </div>;
 }
 

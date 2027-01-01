@@ -25,6 +25,8 @@ export interface UnitPreview {
   date: string;
   rowCount: number;
   personnelCount: number;
+  /** People shown in the roster but excluded from headcounts by the editor. */
+  excludedCount?: number;
   authorizedStrength: number;
 }
 

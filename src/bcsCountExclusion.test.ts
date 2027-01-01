@@ -31,7 +31,9 @@ describe("visible personnel outside БЧС headcounts", () => {
     expect(edited.functional).toContainEqual(["Екіпажів (загально)", 1]);
     expect(edited.locations).toContainEqual(["Загалом", 1]);
     for (const rank of Object.values(edited.ranks)) expect(rankTotal(rank)).toBe(1);
-    expect(peopleForExport(blocks, people).map((p) => p.fullName)).toEqual(Object.values(people).map((p) => p.fullName));
+    const exported = peopleForExport(blocks, people);
+    expect(exported.map((p) => p.fullName)).toEqual(Object.values(people).map((p) => p.fullName));
+    expect(exported.map((p) => p.excludeFromCounts)).toEqual([true, true, true, undefined, true]);
   });
 
   it("retains even a completely excluded battalion section and keeps the flag on its person after a move", () => {

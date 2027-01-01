@@ -4,6 +4,7 @@ mod archive_io;
 mod bcs;
 mod bcs_locations;
 mod bcs_rules;
+mod bcs_settings;
 mod close_fallback;
 mod crew_bcs;
 mod crew_register;

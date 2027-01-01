@@ -3,6 +3,9 @@
   overflow-wrap: anywhere;
   font-size: 14px;
 }
+.summary-pay-card .bcs-data-modal-actions { flex-wrap: wrap; }
+.summary-pay-card .summary-pay-remove { margin-right: auto; border-color: #e3b4af; }
+.summary-pay-card .summary-pay-remove:hover:not(:disabled) { background: #fff0ed; }
 .summary-pay-card .bcs-data-modal-content,
 .summary-pay-card section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .summary-pay-card .bcs-data-modal-content { gap: 18px; }

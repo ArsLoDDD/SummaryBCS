@@ -73,3 +73,15 @@ it("identifies the parent workbook and displays each split unit's counts indepen
   const ordinary = renderToStaticMarkup(<SummaryUnitInfo unit={{ ...unit, unitName: "1 рота", fileName: "one.xlsx" }} />);
   expect(ordinary).toContain("Окремий БЧС · За списком 2 · За штатом 7 · one.xlsx");
 });
+
+it("explains editor exclusions alongside the unit without subtracting them again", () => {
+  const unit = { id: "1", path: "/1.xlsx", fileName: "1.xlsx", date: "01.01.2027",
+    unitName: "1 рота", personnelCount: 2, rowCount: 8, authorizedStrength: 7 };
+  const label = "Не враховано в чисельності за позначкою Редактора";
+  for (const excludedCount of [undefined, 0]) {
+    expect(renderToStaticMarkup(<SummaryUnitInfo unit={{ ...unit, excludedCount }} />)).not.toContain(label);
+  }
+  const markup = renderToStaticMarkup(<SummaryUnitInfo unit={{ ...unit, excludedCount: 1 }} />);
+  expect(markup).toContain("За списком 2 · За штатом 7");
+  expect(markup).toContain(label + " — 1");
+});

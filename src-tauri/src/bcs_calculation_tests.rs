@@ -1216,3 +1216,136 @@ fn summary_counts_only_unmarked_people_but_keeps_their_entire_block_and_other_me
         assert!(!record("МАКЕТ Юрій").exclude_from_counts);
     }
 }
+
+fn settings_fixture(path: &Path) {
+    let request = json!({
+        "unitName":"Рота А", "reportDate":"08.10.2026", "structureType":"company",
+        "authorizedStrength":5, "outputPath":path, "housingLocations":["Клен"],
+        "blocks":[
+            {"id":"m","kind":"companyManagement","name":"Управління роти","slots":1},
+            {"id":"c","kind":"crew","name":"Тест","status":"Працюючий","readiness":"БГ",
+             "uavType":"ФПВ","slots":2,"crewActual":1}
+        ],
+        "people":[
+            {"blockId":"m","fullName":"ПРИКЛАД Назар","rank":"капітан","location":"ПУ","excludeFromCounts":true},
+            {"blockId":"c","fullName":"МАКЕТ Марія","rank":"солдат","location":"ПУ","housingLocation":"Клен"},
+            {"blockId":"c","fullName":"ЗРАЗОК Павло","rank":"солдат","location":"ПУ","housingLocation":"Клен",
+             "attachedFrom":"Рота В","excludeFromCounts":true}
+        ]
+    });
+    crate::generator::export_filled(serde_json::from_value(request).unwrap()).unwrap();
+}
+
+#[test]
+fn settings_recover_lost_am_in_both_readers_and_reordered_summary_layouts() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [dir.path().join("a.xlsx"), dir.path().join("b.xlsx")];
+    settings_fixture(&paths[0]);
+    department_fixture(&paths[1], "Рота Б", "Відділення");
+    assert!(!part(&paths[1], "xl/workbook.xml").contains("_BCS_SETTINGS"));
+    let remove_am = |path: &Path, sheet: usize| {
+        let workbook = part(path, "xl/workbook.xml");
+        assert!(workbook.contains(&format!(
+            r#"<sheet name="_BCS_SETTINGS" sheetId="{sheet}" state="veryHidden""#
+        )));
+        let xml = part(path, &format!("xl/worksheets/sheet{sheet}.xml"));
+        assert!(xml.contains(r#""version":1,"excludeFromCounts":["#));
+        assert!(!xml.contains("ПРИКЛАД") && !xml.contains("ЗРАЗОК"));
+        rewrite(path, "xl/worksheets/sheet1.xml", |mut xml| {
+            for row in 4..=20 {
+                remove_cell(&mut xml, &format!("AM{row}"));
+            }
+            xml
+        });
+        let editor =
+            crate::editor_import::import_bcs_editor(path.to_string_lossy().into()).unwrap();
+        let editor = serde_json::to_value(editor).unwrap();
+        let cards = editor["peopleBySlot"].as_object().unwrap();
+        let excluded = cards
+            .values()
+            .filter(|p| p["excludeFromCounts"] == true)
+            .map(|p| p["fullName"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(excluded, BTreeSet::from(["ПРИКЛАД Назар", "ЗРАЗОК Павло"]));
+        let parsed = parse_file(path).unwrap();
+        let member = parsed
+            .rows
+            .iter()
+            .find(|r| r.full_name == "ЗРАЗОК Павло")
+            .unwrap();
+        assert!(member.exclude_from_counts);
+        assert_eq!(member.attached_from, "Рота В");
+        assert_eq!(member.readiness, "БГ");
+        let mut archive = ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let (_, locations) = crate::bcs_locations::read_from_archive(&mut archive)
+            .unwrap()
+            .unwrap();
+        assert_eq!(locations.len(), 1);
+        assert_eq!(locations[&assignment_key("МАКЕТ Марія")], "Клен");
+    };
+    remove_am(&paths[0], 3);
+    let preview = preview_files(&paths).unwrap();
+    assert_eq!(preview.total_personnel, 5);
+    assert_eq!(preview.units[0].excluded_count, 2);
+    assert_eq!(preview.units[1].excluded_count, 0);
+    for continuous in [false, true] {
+        let output = dir.path().join("summary.xlsx");
+        export_request(
+            serde_json::from_value(json!({
+                "paths":paths, "unitOrder":[preview.units[1].id,preview.units[0].id],
+                "outputPath":output,"continuous":continuous,"battalionName":"Тест"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let xml = part(&output, "xl/worksheets/sheet1.xml");
+        assert_eq!(total(&xml, "Загалом"), 5);
+        assert_eq!(total(&xml, "Прикомандировані"), 1);
+        remove_am(&output, 4);
+    }
+}
+
+#[test]
+fn settings_reject_misattributed_or_conflicting_flags_and_keep_legacy_workbooks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.xlsx");
+    let sheet = "xl/worksheets/sheet1.xml";
+    settings_fixture(&path);
+    rewrite(&path, "xl/workbook.xml", |s| {
+        s.replace("_BCS_SETTINGS", "Інше")
+    });
+    let excluded = || {
+        parse_file(&path)
+            .unwrap()
+            .rows
+            .iter()
+            .filter(|r| r.exclude_from_counts)
+            .count()
+    };
+    assert_eq!(excluded(), 2);
+    settings_fixture(&path);
+    rewrite(&path, sheet, |mut xml| {
+        assert!(xml.contains(&text_cell(38, 9, "1", 0)));
+        remove_cell(&mut xml, "AM9");
+        xml
+    });
+    assert_eq!(excluded(), 2);
+    rewrite(&path, sheet, |s| s.replace("ПРИКЛАД Назар", "ІНШИЙ Назар"));
+    assert!(parse_file(&path)
+        .unwrap_err()
+        .contains("Погоджені виключення"));
+    settings_fixture(&path);
+    rewrite(&path, sheet, |s| {
+        s.replace(&text_cell(38, 9, "1", 0), &text_cell(38, 9, "0", 0))
+    });
+    assert!(parse_file(&path)
+        .unwrap_err()
+        .contains("Погоджені виключення"));
+    settings_fixture(&path);
+    rewrite(&path, "xl/worksheets/sheet3.xml", |s| {
+        s.replace("<is>", "<f>1</f><is>")
+    });
+    assert!(parse_file(&path)
+        .unwrap_err()
+        .contains("Пошкоджено службові"));
+}

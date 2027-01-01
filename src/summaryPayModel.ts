@@ -1,3 +1,4 @@
+import { visiblePayRow } from "./summaryPayRemoval";
 import { validCrewDate } from "./crewRegister";
 import { validateReportPerson, type PayReportPerson } from "./summaryPayPerson";
 import { currentBcsPaymentDate } from "./paymentSources";
@@ -99,8 +100,8 @@ function extendOrder(current: string[], older: string[]) {
 }
 
 // A person can occupy a different row and block in each reporting unit.
-// Resolve those positions independently for the unit filter, then display a
-// single row under their last active unit in the unfiltered month.
+// Resolve each placement independently. The grid can show several company
+// rows, while reports and transfers use one monthly card per person.
 function rosterOrder(files: PayFile[], month?: string, aliases?: Map<string, string>): RosterOrder {
   const sheets = files.filter((file): file is PayBcsFile => file.kind === "bcs").sort((a, b) => b.date.localeCompare(a.date));
   const first = month ? sheets.findIndex((f) => f.date.slice(0, 7) <= month) : 0;
@@ -210,7 +211,8 @@ export function indexPaySources(files: PayFile[], month?: string, table: PayEdit
     const id = editor.id;
     const history = people.get(id) ?? { id, bcs: new Map(), dates: [], pbd: new Map() };
     people.set(id, { ...history, editor, ambiguousName: ambiguous.has(id) });
-    if (editor.unit && !history.dates.length) units.add(editor.unit);
+    if (editor.unit && !editor.calendar && (!history.dates.length || Object.keys(editor.days).length)) units.add(editor.unit);
+    if (editor.unit && !history.dates.length && editor.calendar && !editor.otherEditors) units.add(editor.unit);
     if (!ambiguous.has(id)) {
       for (const unit of editor.calendar ?? []) if (unit) units.add(unit);
       for (const entry of editor.profile?.units ?? []) units.add(entry.unit);
@@ -286,8 +288,12 @@ function rowFor(history: History, state: SummaryPayState, index: PaySourceIndex,
     const next = bcs.get(dates[cursor]);
     const sharedUnit = ambiguousName ? undefined : editor?.calendar?.[i];
     const localUnit = next && next.unit !== display.unit ? "" : display.unit;
+    // A chosen Excel owner belongs to the accepted mark, even if the BCS
+    // shows the sending unit on that date. Explicit card periods still win.
+    const excelUnit = !ambiguousName && editor?.days[date] && (!editor.calendar || editor.otherEditors)
+      ? sharedUnit || editor.unit : undefined;
     const autoUnit = monthly && sharedUnit != null ? sharedUnit
-      : fact?.unit ?? (edits?.[date] && dates.length ? localUnit : sharedUnit ?? localUnit);
+      : excelUnit || (fact?.unit ?? (dates.length && (edits?.[date] || editor?.otherEditors) ? localUnit : sharedUnit ?? localUnit));
     const unit = payUnitOnDate(profile, date) ?? autoUnit;
     // Legacy tables carry gaps but no card. A complete card with an explicit
     // empty list means the person was outside service for the entire month.
@@ -337,25 +343,29 @@ export function payMonthRows(state: SummaryPayState, index = indexPaySources(sta
   const start = payDefaultStart(state, index);
   const order = index.month === state.month ? index : rosterOrder(state.files, state.month);
   const groups = new Map(order.units.map((unit, i) => [unit, i]));
-  const rows = Array.from(index.people.values(), (history) => {
-    const row = rowFor(history, state, index, days, start, today);
+  const rows: PayRow[] = [];
+  for (const history of index.people.values()) {
+    const row = visiblePayRow(rowFor(history, state, index, days, start, today), state.removedRows?.[state.month]?.[history.id]);
+    if (!row) continue;
     row.placementByUnit = order.placements.get(row.id);
     if (!groups.has(row.unit)) groups.set(row.unit, groups.size);
-    return row;
-  });
+    rows.push(row);
+  }
   const position = (row: PayRow) => row.placementByUnit?.get(row.unit)?.order ?? Number.MAX_SAFE_INTEGER;
   return rows.sort((a, b) => groups.get(a.unit)! - groups.get(b.unit)! || position(a) - position(b));
 }
 
 export function changePayDays(state: SummaryPayState, id: string, from: string, through: string,
-  choice: PaymentDayChoice | undefined, filterUnit = "", index = indexPaySources(state.files, state.month, state.editorTables?.[state.month])): SummaryPayState {
+  choice: PaymentDayChoice | undefined, filterUnit: string | null = "", index = indexPaySources(state.files, state.month, state.editorTables?.[state.month])): SummaryPayState {
   if (!validCrewDate(from) || !validCrewDate(through) || from > through
     || from.slice(0, 7) !== state.month || through.slice(0, 7) !== state.month
     || (choice !== undefined && !validPayChoice(choice))) throw new Error("Вкажіть правильний проміжок у межах вибраного місяця.");
   const history = index.people.get(id);
   if (!history) throw new Error("ПІБ не знайдено в таблиці виплат.");
-  const row = rowFor(history, state, index, paymentDays(state.month), payDefaultStart(state, index), currentBcsPaymentDate());
-  const selected = row.cells.filter((c) => c.date >= from && c.date <= through && c.active && (!filterUnit || c.unit === filterUnit));
+  const original = rowFor(history, state, index, paymentDays(state.month), payDefaultStart(state, index), currentBcsPaymentDate());
+  const row = visiblePayRow(original, state.removedRows?.[state.month]?.[id]);
+  if (!row) throw new Error("Рядок видалено з виплат за цей місяць.");
+  const selected = row.cells.filter((c) => c.date >= from && c.date <= through && c.active && (filterUnit === "" || c.unit === (filterUnit ?? "")));
   if (!selected.length) throw new Error("У цьому проміжку немає доступних днів.");
   const edits = { ...state.edits };
   const values = { ...edits[id] };

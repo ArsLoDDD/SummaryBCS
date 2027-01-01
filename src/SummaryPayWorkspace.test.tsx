@@ -62,22 +62,70 @@ describe("Виплати у Summary", () => {
     expect(html).not.toContain('checked=""');
   });
 
-  it("shows a single row with source counts, inclusive dates and totals restricted to the selected unit", () => {
+  it("shows one row per active unit but counts each person and date only once", () => {
     const html = grid("");
     expect(html).not.toContain("sp-section-toggle");
-    expect(html.match(/aria-label="Картка /gu)).toHaveLength(1);
+    expect(html.match(/aria-label="Картка /gu)).toHaveLength(2);
+    expect(html).toContain("Усі <b>1</b>");
     expect(html.match(/class="sp-headcount">1</gu)).toHaveLength(2);
-    expect(html.match(/<td [^>]*sp-locked/gu)).toHaveLength(27);
+    expect(html.match(/<td [^>]*sp-locked/gu)).toHaveLength(57);
     expect(html).toContain("Зміна підрозділу");
-    expect(html).toContain("з 10.11.2026 до 12.11.2026");
+    expect(html).toContain("з 11.11.2026 до 12.11.2026");
     expect(html).toContain("Зміни складу <b>1</b>");
-    expect(html).toContain(">ВІДП</button>");
-    expect(html).toContain('class="sp-total sp-high">1</td>');
+    expect(html.match(/>ВІДП<\/button>/gu)).toHaveLength(1);
+    expect(html.match(/class="sp-total sp-high">1<\/td>/gu)).toHaveLength(1);
     const first = grid("Перша");
     expect(first.match(/<td [^>]*sp-locked/gu)).toHaveLength(29);
     expect(first).toContain('class="sp-headcount">0</small>');
     expect(first).toContain('class="sp-total sp-high">0</td>');
     expect(grid("Друга")).not.toContain(">ВІДП</button>");
+  });
+
+  it("shows an unresolved day once without assigning it to either neighbouring unit", () => {
+    const missing = [{ ...rows[0], cells: rows[0].cells.map((cell) => cell.date === month + "-11"
+      ? { ...cell, unit: "", bcs: undefined, issue: "Уточніть підрозділ" } : cell) }];
+    const html = grid("", missing);
+    expect(html.match(/aria-label="Картка /gu)).toHaveLength(3);
+    expect(html).toContain("Підрозділ не вказано · 1");
+    expect(html.match(/>100<\/button>/gu)).toHaveLength(1);
+    expect(html.match(/<td [^>]*sp-locked/gu)).toHaveLength(87);
+    for (const company of ["Перша", "Друга"]) {
+      expect(grid(company, missing)).not.toMatch(/Підрозділ не вказано|>100<\/button>|Уточніть підрозділ/u);
+    }
+  });
+
+  it("separates two people's imported periods by company even when one returns to the first company", () => {
+    const imported = [name, "ЗРАЗОК Тест"].map((fullName, i) => ({
+      id: payPersonId(fullName), fullName, rank: "", position: "", unit: "Перша",
+      calendar: ["Перша", "Друга", i ? "Друга" : "Перша", ...Array(27).fill(null)],
+      days: { [month + "-01"]: "БР" as const, [month + "-02"]: "30" as const, [month + "-03"]: "30Б" as const },
+    }));
+    const table = payMonthRows({ ...newSummaryPay(), month, editorTables: { [month]: imported } });
+    expect(table).toHaveLength(2);
+    const html = grid("", table);
+    expect(html).toContain("Усі <b>2</b>");
+    expect(html).toContain("Зміни складу <b>2</b>");
+    expect(html.match(/aria-label="Картка /gu)).toHaveLength(4);
+    const groups = html.split('class="sp-group"').slice(1);
+    const first = groups.find((part) => part.includes("Перша · 2"))!;
+    const second = groups.find((part) => part.includes("Друга · 2"))!;
+    expect(first).toContain("Періодів у підрозділі · 2");
+    expect(first.match(/>100<\/button>/gu)).toHaveLength(2);
+    expect(first).not.toContain(">30</button>");
+    expect(second.match(/>30<\/button>/gu)).toHaveLength(2);
+    expect(second).not.toContain(">100</button>");
+    for (const part of [first, second]) expect(part.match(/>10<\/button>/gu)).toHaveLength(1);
+  });
+
+  it("keeps one inactive card when the person is outside service for the whole month", () => {
+    const inactive = setPayProfile(state, payPersonId(name), { periods: [{ from: "2026-12-01" }] });
+    const table = payMonthRows(inactive, index, month + "-30");
+    const html = grid("", table);
+    expect(html.match(/aria-label="Картка /gu)).toHaveLength(1);
+    expect(html.match(/<td [^>]*sp-locked/gu)).toHaveLength(30);
+    expect(html.match(/class="sp-headcount">1</gu)).toHaveLength(2);
+    expect(html).not.toContain("Підрозділ не вказано");
+    expect(grid("Друга", table)).not.toContain("Картка " + name);
   });
 
   it("clears the cell and review flags when a saved day falls outside service, then restores the edit", () => {
@@ -103,6 +151,35 @@ describe("Виплати у Summary", () => {
     expect(restored).toContain('class="sp-total">1</td>');
   });
 
+  it("marks just the covered active cells, including blank days, and preserves the original choices", () => {
+    const sanction = { from: month + "-11", through: month + "-12", unit: "Друга", order: "Наказ № 7" };
+    const table = payMonthRows({ ...state, reportPeople: { [payPersonId(name)]: { sanctions: { [month]: sanction } } } },
+      index, month + "-30");
+    const html = grid("", table);
+    expect(html.match(/>СТ<\/button>/gu)).toHaveLength(2);
+    expect(html).toContain(">ВІДП</button>");
+    expect(html).not.toContain(">100</button>");
+    expect(html).toContain("Стягнення · без нарахування · Друга · збережена позначка · 100");
+    expect(html).toContain("З пропусками <b>0</b>");
+    expect(html.match(/class="sp-total sp-high">0<\/td>/gu)).toHaveLength(2);
+    expect(grid("Перша", table)).not.toContain("sp-sanction-day");
+    expect(table[0].cells[10].choice).toBe("БР");
+    const dialog = renderToStaticMarkup(<PayCellDialog row={table[0]} cell={table[0].cells[10]}
+      onClose={vi.fn()} onSave={vi.fn()} onPerson={vi.fn()} />);
+    expect(dialog).toContain("Стягнення · 11.11.2026 – 12.11.2026");
+    expect(dialog).toContain("Наказ № 7");
+    expect(dialog).toContain("Днів без нарахування у вибраному періоді · 1");
+    expect(grid("", [{ ...table[0], sanction: undefined }])).toContain(">100</button>");
+  });
+
+  it("shows a full-month sanction once per active day across transfers without touching inactive dates", () => {
+    const table = [{ ...rows[0], sanction: { unit: "Перша", order: "Наказ № 8" } }];
+    expect(grid("", table).match(/>СТ<\/button>/gu)).toHaveLength(3);
+    expect(grid("Перша", table).match(/>СТ<\/button>/gu)).toHaveLength(1);
+    expect(grid("Друга", table).match(/>СТ<\/button>/gu)).toHaveLength(2);
+    expect(grid("", table).match(/<td [^>]*sp-locked/gu)).toHaveLength(57);
+  });
+
   it("shows a review dot only for an active day in the visible unit", () => {
     const flagged = [{ ...rows[0], cells: rows[0].cells.map((cell) => cell.date === month + "-11"
       ? { ...cell, issue: "Звірити джерела" } : cell) }];
@@ -112,7 +189,7 @@ describe("Виплати у Summary", () => {
   });
 
   it("exposes the evidence for an automatic entry and a way to undo an override", () => {
-    const html = renderToStaticMarkup(<PayCellDialog row={rows[0]} cell={rows[0].cells[10]} unit=""
+    const html = renderToStaticMarkup(<PayCellDialog row={rows[0]} cell={rows[0].cells[10]}
       onClose={vi.fn()} onSave={vi.fn()} onPerson={vi.fn()} />);
     expect(html).toContain("Друга · ШТАБ · Посада");
     expect(html).toContain("Підтверджений запис ПБД");
@@ -159,7 +236,7 @@ describe("Черговість у таблиці виплат", () => {
 
   it("shows main headings, child headings and the right staff order for each company after a transfer", () => {
     expect(renderGrid("")).toContain('role="switch" aria-checked="true"');
-    expect(view("")).toEqual(["Штаб · 2", "Ядро · 1", a.fullName, "Група А · 1", c.fullName,
+    expect(view("")).toEqual(["Штаб · 3", "Ядро · 2", a.fullName, b.fullName, "Група А · 1", c.fullName,
       "Перша · 2", "Управління · 1", d.fullName, "Екіпаж · 1", b.fullName]);
     expect(view("Штаб")).toEqual(["Штаб · 3", "Ядро · 2", a.fullName, b.fullName, "Група А · 1", c.fullName]);
   });
@@ -171,7 +248,7 @@ describe("Черговість у таблиці виплат", () => {
       expect(html).toContain('role="switch" aria-checked="false"');
       expect(html).not.toContain('class="sp-section"');
       expect(html).not.toContain("Ядро");
-      expect(view("")).toEqual(["Штаб · 2", a.fullName, c.fullName, "Перша · 2", d.fullName, b.fullName]);
+      expect(view("")).toEqual(["Штаб · 3", a.fullName, b.fullName, c.fullName, "Перша · 2", d.fullName, b.fullName]);
       expect(view("Штаб")).toEqual(["Штаб · 3", a.fullName, b.fullName, c.fullName]);
     } finally {
       vi.unstubAllGlobals();

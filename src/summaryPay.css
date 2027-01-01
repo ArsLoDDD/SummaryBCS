@@ -73,7 +73,7 @@
 .sp-grid .sp-total { position: sticky; right: 0; min-width: 38px; width: 38px; max-width: 38px; background: #f2f6fc; font-weight: 700; z-index: 2; }
 .sp-grid .sp-total.sp-standard { right: 38px; }
 .sp-grid .sp-person .sp-sanction { color: #a33120; font-weight: bold; }
-.sp-grid .sp-excluded td.sp-sanction-day { background-color: #f4f4f5; color: #6b7280; text-decoration: line-through; }
+.sp-grid .sp-excluded td.sp-sanction-day { background-color: #fff0ed; color: #983322; }
 .sp-grid .sp-total.sp-high { right: 76px; color: #08634e; border-left: 1px solid #c0d0e1; background: #edf8f4; }
 .sp-grid thead .sp-total { z-index: 6; }
 .sp-grid .sp-group th { background: #e7effc; color: #254879; text-align: left; }
@@ -176,5 +176,15 @@
   .sp-report .bcs-data-modal-actions { flex-wrap: wrap; }
 }
 .sp-table-changes { max-height: min(38vh, 340px); overflow: auto; }
-.sp-table-changes .sp-file { cursor: pointer; }
+.sp-table-changes label { cursor: pointer; }
 .sp-table-changes .sp-file:hover { background: #f2f6fc; }
+.sp-unit-bulk { flex-wrap: wrap; }
+.sp-unit-choice { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; }
+.sp-unit-choice label { display: flex; align-items: center; gap: 6px; padding: 7px; border: 1px solid #cdd7e4; border-radius: 6px; }
+.sp-unit-choice label:has(:checked) { border-color: #799bdf; background: #eff5ff; color: #214fb2; }
+.sp-unit-choice input { margin: 0; accent-color: #2555c6; }
+.sp-unit-choice small { display: block; color: #617288; font-size: 12px; }
+@media (max-width: 550px) {
+  .sp-unit-choice { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sp-unit-choice .sp-file-info { grid-column: 1 / -1; }
+}

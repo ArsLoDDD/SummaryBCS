@@ -1,12 +1,16 @@
 import { useMemo, useState } from "react";
-import CustomSelect from "./CustomSelect";
+import "./summaryPayReportDialog.css";
 import { displayCrewDate } from "./crewRegister";
 import { EditorDialog } from "./EditorDialog";
+import { commandGroups, upsertSigner } from "./summaryPayCommand";
+import { SummaryPayCommandPanel, type CommandEdit } from "./SummaryPayCommandPanel";
+import { SummaryPaySignerForm } from "./SummaryPaySignerForm";
 import { paymentMonthLabel } from "./paymentsModel";
 import type { PaySourceIndex } from "./summaryPayModel";
 import { defaultApprovals, fillReportText, reportPhrases } from "./summaryPayText";
-import { mainReportSections, payReportPreview, reportHeader, reportKey, reportPeriodLabels, reportSections, reportSetup, sectionLabel,
-  type ReportPreview, type ReportSection } from "./summaryPayReport";
+import { assignReportUnits, completeReportHeader, mainReportSections, reportHeader, reportKey, reportPeriodLabels,
+  reportSections, reportSetup, reportUnits, sectionLabel, selectedPayReports,
+  type ReportMode, type ReportPreview, type ReportSection } from "./summaryPayReport";
 import type { PayApproval, PayReportHeader, PayReportSetup, PayRow, SummaryPayState } from "./summaryPayTypes";
 
 interface Props {
@@ -20,7 +24,8 @@ interface Props {
   onClose: () => void;
   onSave: (setup: PayReportSetup) => void;
   onPerson: (id: string) => void;
-  onExport: (setup: PayReportSetup, header: PayReportHeader, sections: ReportSection[], preview: ReportPreview) => void;
+  onExport: (setup: PayReportSetup, header: PayReportHeader, sections: ReportSection[], preview: ReportPreview,
+    additional?: { header: PayReportHeader; preview: ReportPreview }[]) => void;
 }
 
 function People({ preview, onPerson }: { preview: ReportPreview; onPerson: (id: string) => void }) {
@@ -39,23 +44,99 @@ function People({ preview, onPerson }: { preview: ReportPreview; onPerson: (id: 
 }
 
 export function SummaryPayReportDialog({ state, rows, units, index, filter, native, busy, onClose, onSave, onPerson, onExport }: Props) {
-  const [setup, setSetup] = useState(() => reportSetup(state, filter));
-  const [selected, select] = useState(() => setup.independent.includes(filter) ? filter : "");
+  const [setup, setSetup] = useState(() => {
+    const saved = reportSetup(state, filter);
+    return { ...saved, ...reportUnits(units, saved) };
+  });
+  const [editing, edit] = useState<CommandEdit>();
+  const [otherMode, setOtherMode] = useState<Pick<typeof setup, "combined" | "independent" | "command">>();
+  const [selected, select] = useState(filter);
   const [sections, setSections] = useState<ReportSection[]>([...mainReportSections]);
-  const [reviewed, setReviewed] = useState(false);
-  const { independent, headers, approvals = defaultApprovals } = setup;
-  const separate = units.filter((name) => independent.includes(name));
-  const remaining = units.filter((name) => !independent.includes(name));
-  const unit = separate.includes(selected) ? selected : remaining.length ? "" : separate[0] ?? "";
-  const choices = [...(remaining.length ? [{ value: "", label: "Батальйон · " + remaining.length + " підр." }] : []),
-    ...separate.map((name) => ({ value: name, label: name }))];
-  const preview = useMemo(() => payReportPreview(state, rows, index, units, independent, unit, sections),
-    [state, rows, index, units, independent, unit, sections]);
-  const header = reportHeader(setup, unit);
-  const missing = !header.unitShortName.trim() || !header.unitFullNameGenitive.trim() || !header.militaryUnit.trim();
-  const disabled = busy || !native || missing || !preview.people.length || (!!preview.checks.length && !reviewed);
+  const [reviewed, setReviewed] = useState(new Set<string>());
+  const { combined, independent, command, headers, approvals = defaultApprovals } = setup;
+  const groups = useMemo(() => commandGroups(units, rows, index), [units, rows, index]);
+  const previews = useMemo(() => selectedPayReports(state, rows, index, units, { combined, independent, command }, sections, groups),
+    [state, rows, index, units, combined, independent, command, sections, groups]);
+  const reports = previews.map((item) => {
+    const header = reportHeader(setup, item.unit);
+    const missing = !completeReportHeader(header);
+    const status = !item.preview.people.length ? "Немає записів"
+      : command && !header.signerFullName ? "Оберіть підписанта" : missing ? "Заповніть реквізити"
+      : item.preview.checks.length && !reviewed.has(item.unit) ? "Перевірте зауваження" : "";
+    return { ...item, header, missing, status };
+  });
+  const batch = command ? reports.filter((report) => report.preview.people.length) : reports;
+  const current = reports.find(({ unit }) => unit === selected) ?? batch[0] ?? reports[0];
+  function changeMode() {
+    setOtherMode({ command, combined, independent });
+    const included = [...combined, ...independent];
+    const next = otherMode ?? (command ? { command: undefined, combined: [], independent: [] }
+      : { command: {}, combined: [], independent: included.length ? included : units });
+    setSetup({ ...setup, ...next });
+    select("");
+    setReviewed(new Set());
+  }
+  if (editing) return <EditorDialog key="signer" title={(editing.signer ? "Змінити підписанта" : "Створити підписанта") + " · " + (editing.group.key || "Батальйон")}
+    className="sp-dialog sp-report" showSubmit={false} showCancel={false} closeOnBackdrop={false}
+    onSubmit={(event) => event.preventDefault()} onClose={() => edit(undefined)}>
+    <SummaryPaySignerForm group={editing.group} initial={editing.signer} rows={rows}
+      onCancel={() => edit(undefined)} onSave={(signer) => {
+        setSetup({ ...setup, ...upsertSigner(setup, signer) });
+        setReviewed(new Set());
+        select(signer.unit);
+        edit(undefined);
+      }} />
+  </EditorDialog>;
+  function assign(mode: ReportMode, name?: string) {
+    const next = assignReportUnits(units, setup, mode, name);
+    setSetup({ ...setup, ...next });
+    if (mode === "combined") select("");
+    if (mode === "independent") select(name ?? units[0]);
+    setReviewed(new Set());
+  }
+  const together = new Set(combined), separate = new Set(independent);
+  const assignment = <section className="sp-report-units" aria-label="Підрозділи для рапортів">
+    <div className="sp-report-units-heading">
+      <b>Підрозділи для рапортів</b>
+      <button type="button" className="sp-command-switch" onClick={changeMode}>{command ? "Ручний розподіл" : "За підпорядкуванням"}</button>
+      {!command && <button type="button" onClick={() => assign("combined")}>Усі разом</button>}
+      <button type="button" onClick={() => assign("independent")}>{command ? "Вибрати всі" : "Усі окремо"}</button>
+      <button type="button" onClick={() => assign("omit")}>Очистити вибір</button>
+    </div>
+    {command ? <SummaryPayCommandPanel groups={groups} setup={setup} onEdit={edit}
+      onChange={(next, key) => {
+        setSetup(next);
+        if (key !== undefined) select(key);
+        setReviewed(new Set());
+      }} /> : <div className="sp-report-unit-list">
+      {units.map((name, i) => <div className="sp-report-unit" key={name} role="radiogroup" aria-label={name}>
+        <span>{name}</span>
+        {(["combined", "independent", "omit"] as const).map((mode) => {
+          const active = together.has(name) ? "combined" : separate.has(name) ? "independent" : "omit";
+          return <label key={mode}>
+            <input type="radio" name={"report-unit-" + i} checked={active === mode} onChange={() => assign(mode, name)} />
+            {mode === "combined" ? "Спільний" : mode === "independent" ? "Окремий" : "Не включати"}
+          </label>;
+        })}
+      </div>)}
+    </div>}
+  </section>;
+  const saveParams = <button type="button" className="bcs-data-button" disabled={busy} onClick={() => onSave(setup)}>Зберегти параметри</button>;
+  const title = "Рапорт на ДВ · " + paymentMonthLabel(state.month);
+  if (!current) return <EditorDialog title={title} className="sp-dialog sp-report" showSubmit={false}
+    onSubmit={(e) => e.preventDefault()} onClose={() => { if (!busy) onClose(); }} closeOnBackdrop={false} secondaryActions={saveParams}>
+    <fieldset disabled={busy}>{assignment}
+      <p>{units.length ? "Оберіть підрозділи для одного спільного рапорту або створіть окремий рапорт для кожного вибраного підрозділу."
+        : "У таблиці немає підрозділів. Перевірте назви підрозділів у картках людей."}</p>
+    </fieldset>
+  </EditorDialog>;
+  const { header, preview, unit, missing } = current;
+  const disabled = busy || !native || !!current.status;
+  const batchDisabled = busy || !native || batch.some((report) => report.status);
+  const includedUnits = preview.units.filter((name) => !current.commanders.includes(name));
   function changeField(field: keyof PayReportHeader, value: string) {
-    setSetup({ ...setup, headers: { ...headers, [reportKey(unit)]: { ...header, [field]: value } } });
+    const base = command ? reportHeader({ ...setup, command: undefined }, unit) : header;
+    setSetup({ ...setup, headers: { ...headers, [reportKey(unit)]: { ...base, [field]: value } } });
   }
   function field(key: keyof PayReportHeader, label: string) {
     return <label className="bcs-data-field"><span>{label}</span>
@@ -80,38 +161,38 @@ export function SummaryPayReportDialog({ state, rows, units, index, filter, nati
   const hasHundred = sections.includes("100") && preview.counts["100"].people > 0;
   const hasThirty = sections.includes("30") && preview.counts["30"].people > 0;
   const onlyTen = sections.length === 1 && sections.includes("10");
-  function toggleUnit(name: string) {
-    const add = !independent.includes(name);
-    const next = add ? independent.concat(name) : independent.filter((value) => value !== name);
-    setSetup({ ...setup, independent: next });
-    if (!add && name === unit) select("");
-    else if (add && !unit && remaining.length === 1) select(name);
-    setReviewed(false);
-  }
   function changeSections(next: ReportSection[]) {
     setSections(next);
-    setReviewed(false);
+    setReviewed(new Set());
   }
-  return <EditorDialog title={"Рапорт на ДВ · " + paymentMonthLabel(state.month)} className="sp-dialog sp-report"
+  return <EditorDialog title={title} className="sp-dialog sp-report"
     closeOnBackdrop={false} onClose={() => { if (!busy) onClose(); }} submitDisabled={disabled}
-    submitLabel={busy ? "Збереження…" : "Зберегти Excel"}
-    secondaryActions={<button type="button" className="bcs-data-button" disabled={busy} onClick={() => onSave(setup)}>Зберегти параметри</button>}
+    submitLabel={busy ? "Збереження…" : reports.length > 1 ? "Зберегти поточний" : "Зберегти Excel"}
+    secondaryActions={<>{saveParams}
+      {batch.length > 1 && <button type="button" className="bcs-data-button" disabled={batchDisabled}
+        onClick={() => onExport(setup, batch[0].header, sections, batch[0].preview, batch.slice(1))}>
+        Зберегти всі · {batch.length}
+      </button>}
+    </>}
     onSubmit={(e) => { e.preventDefault(); if (!disabled) onExport(setup, header, sections, preview); }}>
     <fieldset disabled={busy}>
-      <div className="sp-report-target">
-        <div className="bcs-data-field"><span>Хто подає рапорт</span>
-          <CustomSelect portal ariaLabel="Хто подає рапорт" options={choices} value={unit}
-            onChange={(name) => { select(name); setReviewed(false); }} />
-        </div>
-        <div><b>У рапорті</b><p>{preview.units.join(", ")}</p></div>
+      {assignment}
+      <div className="sp-report-targets">
+        {reports.map((report) => <button key={report.unit} type="button" aria-pressed={unit === report.unit}
+          onClick={() => select(report.unit)}>
+          <b>{report.label}</b>
+          <small>{report.status || "Готово"} · осіб {report.preview.people.length}</small>
+        </button>)}
       </div>
-      <details className="sp-report-assignment">
-        <summary>Подають окремо · {separate.length} з {units.length}</summary>
-        <p>Позначте підрозділи, які мають свого підписанта. Решту включить батальйон. Вище виберіть, чий рапорт зберегти.</p>
-        <div>{units.map((name) => <label key={name} className="sp-check">
-          <input type="checkbox" checked={separate.includes(name)} onChange={() => toggleUnit(name)} />{name}
-        </label>)}</div>
-      </details>
+      <div className="sp-report-scope">
+        <b>{unit ? "Окремий рапорт" : command ? "Рапорт батальйону" : "Спільний рапорт"}</b>
+        {!!includedUnits.length && <p>{includedUnits.join(", ")}</p>}
+        {!!current.commanders.length && <p>Лише командири й ТВО · {current.commanders.join(", ")}</p>}
+        {command && (header.signerFullName ? <p>Подає {header.signerPosition} · {header.signerRank} {header.signerFullName}</p>
+          : <p className="sp-warn">Створіть або виберіть підписанта батальйону вище.</p>)}
+      </div>
+      {reports.length > 1 && <p>Відкрийте кожен рапорт вище, щоб перевірити людей і заповнити реквізити.
+        Вибрані розділи діють для всіх рапортів. Коли всі рапорти будуть готові, можна зберегти їх разом.</p>}
       <div className="sp-report-modes">
         <button type="button" className="bcs-data-button" onClick={() => changeSections([...mainReportSections])}>Основний рапорт</button>
         <button type="button" className="bcs-data-button" onClick={() => changeSections(["10"])}>Лише 10 000</button>
@@ -124,24 +205,31 @@ export function SummaryPayReportDialog({ state, rows, units, index, filter, nati
           <small>{preview.counts[code].people} осіб{code !== "sanctions" && " · " + preview.counts[code].days + " дн."}</small>
         </label>)}
       </div>
-      <p>I — 100 000, II — 30 000, III — підпорядковані на 100 000. Вибрані непорожні розділи потраплять в один файл за весь місяць незалежно від пошуку.</p>
+      <p>I — 100 000, II — 30 000, III — підпорядковані на 100 000. Кожен файл міститиме вибрані непорожні розділи за весь місяць незалежно від пошуку.</p>
       {!sections.length ? <p className="sp-warn">Виберіть розділ.</p> : !preview.people.length
         ? <p className="sp-warn">У вибраних розділах немає записів за цей місяць.</p>
-        : <People preview={preview} onPerson={(id) => { setReviewed(false); onPerson(id); }} />}
+        : <People preview={preview} onPerson={(id) => { setReviewed(new Set()); onPerson(id); }} />}
       {!!preview.missingTax.length && <p className="sp-warn">Без ІПН · {preview.missingTax.length}. Щоб додати ІПН, натисніть на ПІБ у переліку вище.</p>}
       {!!preview.checks.length && <div className="sp-report-checks">
         <details className="sp-warn"><summary>Потребують перевірки · {preview.checks.length}</summary>
           <ul>{preview.checks.map((check, i) => <li key={i}>{check.name}{check.date && " · " + displayCrewDate(check.date)} — {check.detail}</li>)}</ul>
         </details>
-        <label className="sp-check"><input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} />Перевірив зауваження до цього рапорту</label>
+        <label className="sp-check"><input type="checkbox" checked={reviewed.has(unit)} onChange={(e) => {
+          const next = new Set(reviewed);
+          if (e.target.checked) next.add(unit);
+          else next.delete(unit);
+          setReviewed(next);
+        }} />Перевірив зауваження до цього рапорту</label>
       </div>}
       <div className="sp-report-fields">
         {field("unitShortName", "Коротка назва підрозділу *")}
         {field("militaryUnit", "Номер військової частини *")}
         {field("unitFullNameGenitive", "Повна назва підрозділу в родовому відмінку *")}
-        {field("signerPosition", "Посада підписанта")}
-        {field("signerRank", "Звання підписанта")}
-        {field("signerFullName", "ПІБ підписанта, прізвище першим")}
+        {!command && <>
+          {field("signerPosition", "Посада підписанта")}
+          {field("signerRank", "Звання підписанта")}
+          {field("signerFullName", "ПІБ підписанта, прізвище першим")}
+        </>}
       </div>
       {sections.some((s) => s !== "sanctions") && <details className="sp-report-text">
         <summary>Райони, підстави й клопотання</summary>

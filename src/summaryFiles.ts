@@ -76,10 +76,11 @@ export async function importSummaryFileBatch(
   incoming: readonly string[],
   load: (paths: string[]) => Promise<ImportPreview>,
 ): Promise<SummaryPreview | null> {
+  if (!incoming.some((path) => path.trim())) return current;
   const existing = current ? summarySelection(current).paths : [];
   const paths = mergeSummaryFilePaths(existing, incoming);
-  if (paths.length === existing.length) return current;
-  // Revalidate all files together so mixed dates or duplicate units are rejected.
+  // An explicit repeat drop can be a revised workbook at the same path.
+  // Read each source once and validate the entire batch together.
   const next = await load(paths);
   if (!current?.defaultUnits) return next;
 

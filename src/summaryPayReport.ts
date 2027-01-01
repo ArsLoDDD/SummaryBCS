@@ -1,7 +1,9 @@
 import { safeFilePart } from "./bcsFileName";
 import { displayCrewDate } from "./crewRegister";
 import { blankPaymentParameters, paymentDays, type PaymentDayChoice, type PaymentStatus } from "./paymentsModel";
+import { commandGroups, commandHeader, commandRoutes, reportKey, type CommandGroup, type CommandScope } from "./summaryPayCommand";
 import type { PaySourceIndex } from "./summaryPayModel";
+import { payPersonId } from "./summaryPayStorage";
 import { defaultApprovals, fillReportText, reportPhrases } from "./summaryPayText";
 import { buildPayPeriods, sanctionCovers } from "./summaryPayPeriods";
 import type { PayApproval, PayReportHeader, PayReportSetup, PayRow, SummaryPayState } from "./summaryPayTypes";
@@ -12,15 +14,18 @@ export type ReportSection = typeof reportSections[number];
 export const sectionLabel: Record<ReportSection, string> = {
   "30": "30 000", "100": "100 000", "10": "10 000", sanctions: "Стягнення",
 };
-export const reportKey = (unit: string) => unit ? "unit:" + unit : "battalion";
+export { reportKey };
 
 export function reportSetup(state: SummaryPayState, filter: string): PayReportSetup {
   const months = state.reportMonths ?? {};
-  if (months[state.month]) return months[state.month];
+  const directory = state.reportSigners ? { signers: state.reportSigners } : {};
+  if (months[state.month]) return { ...months[state.month], ...directory };
   const last = Object.keys(months).filter((month) => month < state.month).sort().at(-1);
-  if (!last) return { independent: filter ? [filter] : [], headers: {} };
-  const { independent, headers, approvals } = months[last];
-  return { independent, ...(approvals ? { approvals } : {}), headers: Object.fromEntries(Object.entries(headers).map(([key, value]) => {
+  if (!last) return { ...directory, combined: [], independent: filter ? [filter] : [], headers: {} };
+  const { combined, independent, headers, approvals, command } = months[last];
+  // Preserve permanent choices, but do not appoint last month's acting officer.
+  const permanent = Object.fromEntries(Object.entries(command ?? {}).filter(([, person]) => person.kind === "commander"));
+  return { ...directory, independent, ...(command && { command: permanent }), ...(combined && { combined }), ...(approvals ? { approvals } : {}), headers: Object.fromEntries(Object.entries(headers).map(([key, value]) => {
     const next = { ...value, basisSecond: reportPhrases.basisSecond };
     for (const field of ["corpsOrderReference", "unitOrderReference", "basisThird", "sectionThreeFirst",
       "sectionThreeSecond", "sectionThreeThird", "petition", "areaText", "tenBasis"] as const) delete next[field];
@@ -28,11 +33,34 @@ export function reportSetup(state: SummaryPayState, filter: string): PayReportSe
   })) };
 }
 
+export type ReportMode = "combined" | "independent" | "omit";
+type ReportUnits = Pick<PayReportSetup, "combined" | "independent">;
+
+// Legacy drafts only listed independent units. Once opened, freeze the actual
+// selection so a later import cannot silently extend the combined report.
+export function reportUnits(units: string[], setup: ReportUnits) {
+  const separate = new Set(setup.independent);
+  const together = setup.combined && new Set(setup.combined);
+  const independent = units.filter((name) => separate.has(name));
+  const combined = units.filter((name) => !separate.has(name) && (!together || together.has(name)));
+  return { independent, combined };
+}
+
+export function assignReportUnits(units: string[], setup: ReportUnits, mode: ReportMode, unit?: string) {
+  const { combined, independent } = reportUnits(units, setup);
+  const update = (current: string[], target: ReportMode) => {
+    if (unit === undefined) return mode === target ? [...units] : [];
+    const kept = new Set(current);
+    return units.filter((name) => name === unit ? mode === target : kept.has(name));
+  };
+  return { combined: update(combined, "combined"), independent: update(independent, "independent") };
+}
+
 export function reportHeader(setup: PayReportSetup, unit: string): PayReportHeader {
-  return setup.headers[reportKey(unit)] ?? {
+  return commandHeader(setup, unit, setup.headers[reportKey(unit)] ?? {
     unitShortName: unit, unitFullNameGenitive: "", militaryUnit: setup.headers.battalion?.militaryUnit ?? "",
     signerPosition: "", signerRank: "", signerFullName: "", basisSecond: reportPhrases.basisSecond,
-  };
+  });
 }
 
 export function saveReportSetup(state: SummaryPayState, setup: PayReportSetup): SummaryPayState {
@@ -41,7 +69,8 @@ export function saveReportSetup(state: SummaryPayState, setup: PayReportSetup): 
       throw new Error("Перевірте довжину та символи в реквізитах рапорту.");
     }
   }
-  return { ...state, reportMonths: { ...state.reportMonths, [state.month]: setup } };
+  const { signers, ...month } = setup;
+  return { ...state, ...(signers && { reportSigners: signers }), reportMonths: { ...state.reportMonths, [state.month]: month } };
 }
 
 function rate(value?: PaymentDayChoice): ReportSection | undefined {
@@ -65,7 +94,8 @@ export interface ReportPreview {
 }
 
 export function payReportPreview(state: SummaryPayState, rows: PayRow[], index: PaySourceIndex,
-  units: string[], independent: string[], unit: string, sections: readonly ReportSection[]): ReportPreview {
+  units: string[], independent: string[], unit: string, sections: readonly ReportSection[],
+  accepts?: (row: PayRow, source: string) => boolean): ReportPreview {
   const owns = new Set(units.filter((name) => unit ? name === unit : !independent.includes(name)));
   const counts = { "30": { people: 0, days: 0 }, "100": { people: 0, days: 0 },
     "10": { people: 0, days: 0 }, sanctions: { people: 0, days: 0 } };
@@ -88,6 +118,7 @@ export function payReportPreview(state: SummaryPayState, rows: PayRow[], index: 
   // The exclusion applies across the ledger without deleting the original choices.
   for (const row of rows) {
     const { id, fullName } = row;
+    const belongs = (name: string) => owns.has(name) && (!accepts || accepts(row, name));
     const sanction = state.reportPeople?.[id]?.sanctions?.[state.month];
     const days: PayReportLine["days"] = {};
     const included = new Set<ReportSection>();
@@ -97,12 +128,12 @@ export function payReportPreview(state: SummaryPayState, rows: PayRow[], index: 
     const active = sanction ? row.cells.filter((cell) => cell.active && calendar.has(cell.date) &&
       sanctionCovers(sanction, cell.date)) : [];
     const eligible = !!sanction && active.some((cell) => cell.unit === sanction.unit);
-    if (sanction && !eligible) warn("Підрозділ стягнення не збігається з обліком за період. Перевірте картку. Запис стягнення пропущено.");
+    if (sanction && !eligible && belongs(sanction.unit)) warn("Підрозділ стягнення не збігається з обліком за період. Перевірте картку. Запис стягнення пропущено.");
     const seenIssues = new Set<string>();
     for (const cell of row.cells) {
       if (!calendar.has(cell.date)) continue;
       if (sanction && cell.active && sanctionCovers(sanction, cell.date)) {
-        if (eligible && owns.has(sanction.unit)) {
+        if (eligible && belongs(sanction.unit)) {
           included.add("sanctions");
           counts.sanctions.days++;
           if (has.has("sanctions")) {
@@ -115,7 +146,7 @@ export function payReportPreview(state: SummaryPayState, rows: PayRow[], index: 
         }
         continue;
       }
-      if (cell.unit && !owns.has(cell.unit)) continue;
+      if (cell.unit && !belongs(cell.unit)) continue;
       const code = rate(cell.choice);
       if (cell.issue && !seenIssues.has(cell.issue)) {
         seenIssues.add(cell.issue);
@@ -154,6 +185,65 @@ export function payReportPreview(state: SummaryPayState, rows: PayRow[], index: 
   return { people, checks, missingTax, counts, units: [...owns] };
 }
 
+// Partition by day, not by the person's last unit of the month. A row may
+// appear in several previews, but only once in a combined report. A sanction
+// is submitted by its designated unit even when the person has since moved.
+export function selectedPayReports(state: SummaryPayState, rows: PayRow[], index: PaySourceIndex,
+  units: string[], setup: CommandScope, sections: readonly ReportSection[], groups?: CommandGroup[]) {
+  const { combined, independent } = reportUnits(units, setup);
+  const routes = setup.command
+    ? commandRoutes(groups ?? commandGroups(units, rows, index), { ...setup, combined, independent })
+    : new Map<string, { target: string; officers?: Set<string> }>([
+      ...combined.map((name) => [name, { target: "" }] as const),
+      ...independent.map((name) => [name, { target: name }] as const),
+    ]);
+  if (!routes.size) return [];
+  const targets = new Map<string, { members: Set<string>; rows: PayRow[] }>();
+  function target(key: string, name: string) {
+    const entry = targets.get(key) ?? { members: new Set<string>(), rows: [] as PayRow[] };
+    entry.members.add(name);
+    targets.set(key, entry);
+    return entry;
+  }
+  for (const [name, route] of routes) target(route.target, name);
+  const rowIds = new Set(rows.map((row) => row.id));
+  const aliases = new Map<string, string>();
+  if (setup.command) for (const row of rows) {
+    const current = payPersonId(row.fullName);
+    if (current !== row.id && !rowIds.has(current)) aliases.set(row.id, current);
+  }
+  function owner(row: PayRow, name: string) {
+    const route = routes.get(name);
+    if (!route) return;
+    const alias = aliases.get(row.id);
+    if (route.officers?.has(row.id) || (alias && route.officers?.has(alias))) return "";
+    return route.target;
+  }
+  for (const row of rows) {
+    const names = new Set(row.cells.map((cell) => cell.unit));
+    const sanction = state.reportPeople?.[row.id]?.sanctions?.[state.month];
+    if (sanction) names.add(sanction.unit);
+    for (const name of names) {
+      const key = owner(row, name);
+      if (key === undefined) continue;
+      const scoped = target(key, name).rows;
+      if (scoped.at(-1) !== row) scoped.push(row);
+    }
+  }
+  const order = [...targets.keys()].sort((a, b) => Number(!!a) - Number(!!b));
+  return order.map((unit) => {
+    const { members, rows: scoped } = targets.get(unit)!;
+    const preview = payReportPreview(state, scoped, index, [...members], [], "", sections,
+      setup.command ? (row, name) => owner(row, name) === unit : undefined);
+    const commanders = [...members].filter((name) => routes.get(name)?.target !== unit);
+    return { unit, label: unit || (setup.command ? "Рапорт батальйону" : "Спільний рапорт"), preview, commanders };
+  });
+}
+
+export function completeReportHeader(header: PayReportHeader) {
+  return !!(header.unitShortName.trim() && header.unitFullNameGenitive.trim() && header.militaryUnit.trim());
+}
+
 export function reportPeriodLabels(line: PayReportLine) {
   const spans = buildPayPeriods(Object.entries(line.days).map(([date, value]) => ({
     date, unit: "", choice: value === "БР30" ? "30" as const : value,
@@ -182,7 +272,7 @@ export function makeSummaryReport(month: string, header: PayReportHeader, sectio
   for (const field of ["sectionThreeFirst", "sectionThreeSecond", "sectionThreeThird"] as const) {
     parameters[field] = hundred ? fill(header[field] ?? reportPhrases[field]) : "";
   }
-  if (!unitShortName.trim() || !parameters.unitFullNameGenitive.trim() || !militaryUnit.trim()) {
+  if (!completeReportHeader(header)) {
     throw new Error("Заповніть назви підрозділу й номер військової частини.");
   }
   if (!sections.length || !preview.people.length) throw new Error("В обраних розділах немає записів.");
