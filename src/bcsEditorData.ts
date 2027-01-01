@@ -116,6 +116,7 @@ function normalizedPerson(person: Partial<PersonInput> | undefined, blockId: str
   const attendanceHistoryFrom = attendanceHistoryBoundary(person?.attendanceHistoryFrom, attendancePeriods ?? []);
   return {
     ...serviceFields(person),
+    ...(person?.excludeFromCounts === true ? { excludeFromCounts: true } : {}),
     ...(person?.housingLocation ? { housingLocation: normalizeLocationName(person.housingLocation) } : {}),
     ...(person?.paymentAliases ? { paymentAliases: person.paymentAliases } : {}),
     ...(typeof person?.callsign === "string" ? { callsign: person.callsign } : {}),
@@ -307,6 +308,15 @@ export function editorPersonnelRows(data: BcsEditorData): EditorPersonnelRow[] {
 export function updateEditorBlock(data: BcsEditorData, id: string, patch: Partial<StructureBlock>): BcsEditorData {
   const block = requireBlock(data, id);
   if (patch.kind === "unassigned" && block.kind !== "unassigned") throw new Error("Виберіть чинний тип підрозділу.");
+  if (patch.kind && patch.kind !== block.kind && (block.kind === "crew" || block.kind === "attached")) {
+    const assigned = Object.values(data.peopleBySlot).filter((person) => person.blockId === id && personHasAnyData(person));
+    if (patch.kind !== "crew" && patch.kind !== "attached" && assigned.some((person) => person.attachedFrom || block.kind === "attached")) {
+      throw new Error("Спочатку переведіть прикомандированих через їхні картки в розділі «Прикомандировані».");
+    }
+    if (block.kind === "attached" && patch.kind === "crew" && assigned.some((person) => !person.attachedFrom)) {
+      throw new Error("Укажіть у картках, звідки прикомандировано кожного члена екіпажу.");
+    }
+  }
   const slots = patch.slots ?? block.slots;
   if (patch.slots !== undefined) requireSlotCapacity(data, id, slots);
   if (slots < block.slots) {
@@ -516,7 +526,7 @@ export function assignEditorPerson(
   if (source) {
     // This is a complete card, so explicitly propagate fields cleared in the dialog.
     const updated = updateEditorPerson(data, source.blockId, source.index, {
-      ...person, staffSince: person.staffSince, territory: person.territory,
+      ...person, staffSince: person.staffSince, territory: person.territory, excludeFromCounts: person.excludeFromCounts,
     });
     return moveEditorPerson(updated, source.blockId, source.index, blockId);
   }

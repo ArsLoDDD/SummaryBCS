@@ -131,6 +131,8 @@ const workbookFields = ["rank", "position", "duties", "location", "note", "attac
 
 function updateCard(blockId: string, person: PersonInput, local?: PersonInput) {
   const card = local ? { ...local, blockId } : { ...emptyPerson(blockId), fullName: person.fullName };
+  // An older file without the marker cannot silently cancel a local approval.
+  if (person.excludeFromCounts) card.excludeFromCounts = true;
   for (const field of workbookFields) {
     const value = person[field]?.trim();
     if (value) card[field] = value;
@@ -225,7 +227,8 @@ export function planBattalionMerge(
     let key: string;
     if (oldKey && old && previous === target) {
       key = oldKey;
-      row.kind = workbookFields.some((field) => old[field] !== card[field]) ? "updated" : "unchanged";
+      row.kind = old.excludeFromCounts !== card.excludeFromCounts || workbookFields.some((field) => old[field] !== card[field])
+        ? "updated" : "unchanged";
     } else {
       row.kind = old ? "moved" : "added";
       let i = nextVacancy.get(target.id) ?? 0;

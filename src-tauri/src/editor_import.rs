@@ -67,6 +67,8 @@ struct ImportedBlock {
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct ImportedPerson {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    exclude_from_counts: bool,
     block_id: String,
     position: String,
     rank: String,
@@ -75,6 +77,8 @@ struct ImportedPerson {
     location: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     housing_location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attached_from: Option<String>,
     note: String,
 }
 
@@ -382,6 +386,7 @@ fn has_person_data(row: &SheetRow) -> bool {
 
 fn person_from_row(row: &SheetRow, block_id: &str) -> ImportedPerson {
     ImportedPerson {
+        exclude_from_counts: false,
         block_id: block_id.to_string(),
         position: value(row, 11),
         rank: value(row, 12),
@@ -389,6 +394,7 @@ fn person_from_row(row: &SheetRow, block_id: &str) -> ImportedPerson {
         duties: value(row, 14),
         location: value(row, 15),
         housing_location: None,
+        attached_from: None,
         note: value(row, 16),
     }
 }
@@ -537,17 +543,10 @@ fn import_sheet(
     mut rows: Vec<SheetRow>,
     mut merges: Vec<MergeRange>,
 ) -> Result<ImportedEditorWorkspace, String> {
-    if crate::bcs_rules::normalize_bcs_columns(&mut rows) {
-        // Legacy workbooks have no «Смуга». Keep merged anchors aligned
-        // with their cells when the roster is expanded from A:P to A:Q.
-        for range in &mut merges {
-            if range.first_column > 0 {
-                range.first_column += 1;
-            }
-            if range.last_column > 0 {
-                range.last_column += 1;
-            }
-        }
+    let layout = crate::bcs_rules::normalize_bcs_columns(&mut rows);
+    for range in &mut merges {
+        range.first_column = layout.canonical(range.first_column);
+        range.last_column = layout.canonical(range.last_column);
     }
     parse_workspace(&rows, &merges)
 }
@@ -576,8 +575,7 @@ fn parse_workspace(
         .collect::<Vec<_>>()
         .join("\n");
     let is_summary = normalized(&title).starts_with("зведений бчс");
-    let has_readiness = !is_summary
-        && !cell(header, CREW_READINESS_COLUMN).has_formula
+    let has_readiness = !cell(header, CREW_READINESS_COLUMN).has_formula
         && normalized(&value(header, CREW_READINESS_COLUMN)) == "бг";
     let first_cell = rows
         .first()
@@ -633,6 +631,25 @@ fn parse_workspace(
     {
         return Err("Номери рядків БЧС повторюються або порушено порядок рядків.".into());
     }
+    // Origin is person-specific, even on merged crew rows. Only the marked
+    // metadata is authoritative. A hand-written note must never change a role.
+    let mut attachment_origins = BTreeMap::new();
+    let mut excluded_rows = std::collections::HashSet::new();
+    for row in &candidate_rows {
+        if crate::bcs_rules::read_exclude_from_counts(header, row)? {
+            excluded_rows.insert(row.number);
+        }
+        let origin = crate::bcs_rules::read_attachment_origin(header, row)?;
+        if !origin.is_empty() {
+            if crate::bcs_rules::assignment_key(&cell(row, 13).value).is_empty() {
+                return Err(format!(
+                    "Рядок {}. Зазначено підрозділ прикомандированого без ПІБ.",
+                    row.number
+                ));
+            }
+            attachment_origins.insert(row.number, origin);
+        }
+    }
     let banner_rows = candidate_rows
         .iter()
         .copied()
@@ -654,6 +671,7 @@ fn parse_workspace(
             first_cell,
             &candidate_rows,
             &banner_rows,
+            &attachment_origins,
             merges,
             &mut warnings,
         )?)
@@ -1046,7 +1064,16 @@ fn parse_workspace(
         }
         for slot in 0..slots {
             let physical_row = anchor.number + slot as usize;
-            let source = group.iter().find(|row| row.number == physical_row);
+            // The workbook displays both records, but the editor and payments
+            // share one card per person. Keep the sender's slot and block intact.
+            let source = group
+                .iter()
+                .find(|row| row.number == physical_row)
+                .filter(|_| {
+                    summary
+                        .as_ref()
+                        .is_none_or(|layout| !layout.outgoing_rows.contains(&physical_row))
+                });
             let mut person = source.map_or_else(
                 || ImportedPerson {
                     block_id: id.clone(),
@@ -1080,6 +1107,20 @@ fn parse_workspace(
                 legacy_acting_notes += 1;
             }
             if let Some(row) = source {
+                person.exclude_from_counts = excluded_rows.contains(&row.number);
+                if let Some(origin) = attachment_origins.remove(&row.number) {
+                    if !matches!(kind.as_str(), "crew" | "attached") {
+                        return Err(format!(
+                            "Рядок {physical_row}. Прикомандирований має бути в екіпажі або в блоці «Прикомандировані»."
+                        ));
+                    }
+                    person.note = crate::bcs_rules::manual_note(&person.note, &origin);
+                    person.attached_from = Some(origin);
+                } else if let Some(layout) = &summary {
+                    if let Some(&sender) = layout.legacy_senders.get(&row.number) {
+                        person.attached_from = Some(layout.units[sender].name.clone());
+                    }
+                }
                 personnel_formula_cells += row
                     .cells
                     .iter()
@@ -1090,6 +1131,11 @@ fn parse_workspace(
             }
             people_by_slot.insert(format!("{id}:{}", offset + slot), person);
         }
+    }
+    if let Some(row) = attachment_origins.keys().next() {
+        return Err(format!(
+            "Рядок {row}. Не вдалося визначити місце прикомандированого у БЧС."
+        ));
     }
     let has_company = blocks.iter().any(|block| block.kind == "companyManagement");
     let has_platoon = blocks.iter().any(|block| block.kind == "platoonManagement");
@@ -1205,6 +1251,32 @@ mod tests {
         merges: &[MergeRange],
     ) -> Result<ImportedEditorWorkspace, String> {
         import_sheet(rows.to_vec(), merges.to_vec())
+    }
+
+    #[test]
+    fn only_marked_literal_metadata_excludes_a_named_person() {
+        use crate::bcs_rules::{
+            read_exclude_from_counts, EXCLUDE_FROM_COUNTS_COLUMN as flag,
+            EXCLUDE_FROM_COUNTS_MARKER,
+        };
+        let mut header = row(4, &[]);
+        let mut person = row(7, &[(13, "ТЕСТ Іван"), (15, "ПУ")]);
+        header.cells.resize(flag + 1, Cell::default());
+        person.cells.resize(flag + 1, Cell::default());
+        person.cells[flag].value = "1".into();
+        assert!(!read_exclude_from_counts(&header, &person).unwrap());
+        header.cells[flag].value = EXCLUDE_FROM_COUNTS_MARKER.into();
+        assert!(read_exclude_from_counts(&header, &person).unwrap());
+        person.cells[flag].has_formula = true;
+        assert!(read_exclude_from_counts(&header, &person).is_err());
+        person.cells[flag].has_formula = false;
+        person.cells[flag].value = "так".into();
+        assert!(read_exclude_from_counts(&header, &person).is_err());
+        person.cells[flag].value = "1".into();
+        person.cells[13].value.clear();
+        assert!(read_exclude_from_counts(&header, &person).is_err());
+        person.cells[flag].value.clear();
+        assert!(!read_exclude_from_counts(&header, &person).unwrap());
     }
 
     fn fixture() -> (Vec<SheetRow>, Vec<MergeRange>) {
@@ -1441,6 +1513,7 @@ mod tests {
         assert_eq!(
             workspace.people_by_slot["imported-row-7:0"],
             ImportedPerson {
+                exclude_from_counts: false,
                 block_id: "imported-row-7".into(),
                 position: "Командир".into(),
                 rank: "сержант".into(),
@@ -1448,6 +1521,7 @@ mod tests {
                 duties: "Обов’язки один".into(),
                 location: "На позиції".into(),
                 housing_location: None,
+                attached_from: None,
                 note: "Примітка один".into(),
             }
         );
@@ -1624,6 +1698,7 @@ mod tests {
         assert_eq!(
             workspace.people_by_slot["imported-row-7:2"],
             ImportedPerson {
+                exclude_from_counts: false,
                 block_id: "imported-row-7".into(),
                 ..ImportedPerson::default()
             }
@@ -1769,6 +1844,54 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(original_people, restored_people);
+    }
+
+    #[test]
+    fn preserves_each_attachment_and_removes_only_generated_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("attachments.xlsx");
+        let request = serde_json::from_value(json!({
+            "unitName":"Тестова рота", "reportDate":"14.12.2026",
+            "structureType":"company", "authorizedStrength":4, "outputPath":path,
+            "blocks":[
+                {"id":"m","kind":"companyManagement","name":"Управління роти","slots":1},
+                {"id":"c","kind":"crew","name":"Тест","slots":2,"status":"Формується","uavType":"ФПВ","crewActual":1},
+                {"id":"a","kind":"attached","name":"Прикомандировані","slots":1}
+            ],
+            "people":[
+                {"blockId":"m"},
+                {"blockId":"c","fullName":"ТЕСТ Перший","rank":"солдат","location":"ПУ","note":"Прикомандирований з групи Б"},
+                {"blockId":"c","fullName":"ТЕСТ Другий","rank":"солдат","location":"ПУ","attachedFrom":"групи Б","note":"Залишити"},
+                {"blockId":"a","fullName":"ТЕСТ Третій","rank":"солдат","location":"ПУ","attachedFrom":"групи В"}
+            ]
+        })).unwrap();
+        crate::generator::export_filled(request).unwrap();
+        let restored = import_bcs_editor(path.to_string_lossy().into_owned()).unwrap();
+        let people = serde_json::to_value(restored.people_by_slot).unwrap();
+        let card = |kind: &str, slot: usize| {
+            let block = restored.blocks.iter().find(|b| b.kind == kind).unwrap();
+            &people[format!("{}:{slot}", block.id)]
+        };
+        assert!(card("crew", 0).get("attachedFrom").is_none());
+        assert_eq!(card("crew", 0)["note"], "Прикомандирований з групи Б");
+        assert_eq!(card("crew", 1)["attachedFrom"], "групи Б");
+        assert_eq!(card("crew", 1)["note"], "Залишити");
+        assert_eq!(card("attached", 0)["attachedFrom"], "групи В");
+        assert_eq!(card("attached", 0)["note"], "");
+
+        let mut archive = ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let mut rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
+        let merges = read_merges(&mut archive).unwrap();
+        let column = crate::bcs_rules::ATTACHED_FROM_COLUMN;
+        let receiver = rows
+            .iter()
+            .position(|r| value(r, 13) == "ТЕСТ Другий")
+            .unwrap();
+        rows[receiver].cells[column].has_formula = true;
+        assert!(import_sheet(rows.clone(), merges.clone()).is_err());
+        rows[receiver].cells[column].has_formula = false;
+        rows[receiver].cells[13].value.clear();
+        assert!(import_sheet(rows, merges).unwrap_err().contains("без ПІБ"));
     }
 
     #[test]

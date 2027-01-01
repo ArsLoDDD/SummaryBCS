@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planWorkbookImport, readWorkbook, suggestParent, summaryGroups, type WorkbookPreview } from "./bcsWorkbookImport";
+import { newCountExclusions, planWorkbookImport, readWorkbook, suggestParent, summaryGroups, type WorkbookPreview } from "./bcsWorkbookImport";
 import { restoreWorkspaceDraft, type RestoredWorkspace } from "./bcsWorkspaceDraft";
 import { paymentBcsFingerprint } from "./paymentBcsLive";
 import { snapshotBcsPayments } from "./paymentSources";
@@ -335,4 +335,37 @@ describe("Зведений БЧС у редакторі", () => {
     expect(result.warnings.join(" ")).toMatch(/84.+81/);
     expect(rosterIndex(result.restored.data).byName.size).toBe(5);
   });
+});
+
+it("imports an approved count exclusion once and retains it on legacy updates without disturbing local housing", () => {
+  const before = initial();
+  const key = rosterIndex(before.data).byName.get(rosterNameKey(names[0]))!;
+  before.data.housingLocations = ["Клен"];
+  before.data.peopleBySlot[key].housingLocation = "Клен";
+  const source = flat(day, [names[0], "ПУ"]);
+  source.data.peopleBySlot["row-7:0"].excludeFromCounts = true;
+  source.hasHousingSheet = true;
+  const changed = planWorkbookImport(before, source, company);
+  const flagged = reopen(changed);
+  expect(newCountExclusions(before.data, flagged.data)).toEqual([names[0]]);
+  expect(newCountExclusions(flagged.data, flagged.data)).toEqual([]);
+  expect(changed.rows.find((r) => r.name === names[0])?.kind).toBe("updated");
+  expect(flagged.data.peopleBySlot[key]).toMatchObject({ excludeFromCounts: true, housingLocation: "Клен" });
+  const legacy = flat(next, [names[0], "ПУ"]);
+  const nextDay = reopen(planWorkbookImport(flagged, legacy, company));
+  expect(nextDay.data.peopleBySlot[key].excludeFromCounts).toBe(true);
+  expect(before.data.peopleBySlot[key].excludeFromCounts).toBeUndefined();
+  const onlyHistory = reopen(planWorkbookImport(before, source, { ...company, historyOnly: true }));
+  expect(onlyHistory.data.peopleBySlot[key].excludeFromCounts).toBeUndefined();
+});
+
+it("matches local count approvals by name during replacement, keeping assigned housing off the exported count sheet", () => {
+  const source = flat(day, [names[0], "ПУ"], [names[1], "ПУ"]);
+  source.data.housingLocations = ["Клен"];
+  Object.assign(source.data.peopleBySlot["row-7:0"], { excludeFromCounts: true, housingLocation: "Клен" });
+  const incoming = flat(next, [names[1], "ПУ"], [names[0], "ПУ"]);
+  const restored = readWorkbook({ ...incoming.draft, housingLocations: [] }, [], source.data);
+  expect(restored.data.peopleBySlot["row-7:0"].excludeFromCounts).toBeUndefined();
+  expect(restored.data.peopleBySlot["row-7:1"]).toMatchObject({ excludeFromCounts: true, housingLocation: "Клен" });
+  expect(restored.draft.housingLocations).toEqual(["Клен"]);
 });

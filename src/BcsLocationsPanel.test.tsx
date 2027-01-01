@@ -70,3 +70,12 @@ describe("Дані → Локації", () => {
     expect(panel(cleared)).toContain("Загалом <b>4</b> · На місці <b>0</b>");
   });
 });
+
+it("keeps approved display-only cards locally while leaving them out of housing and meal counts", () => {
+  const data = fixture();
+  data.peopleBySlot["staff:0"].excludeFromCounts = true;
+  const markup = panel(data);
+  expect(markup).toContain("Загалом <b>4</b> · На місці <b>0</b>");
+  expect(markup).not.toContain("ПЕРШИЙ");
+  expect(data.peopleBySlot["staff:0"].housingLocation).toBe("Береза");
+});

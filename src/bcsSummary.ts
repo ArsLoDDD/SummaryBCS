@@ -2,6 +2,7 @@ import {
   BLOCK_TYPES,
   LOCATIONS,
   emptyPerson,
+  isAttachedPerson,
   normalizedSlots,
   personKey,
   type BlockKind,
@@ -71,20 +72,20 @@ export function buildBcsSheetSummary(
       block,
       person: peopleBySlot[personKey(block.id, index)] ?? emptyPerson(block.id),
     })),
-  ).filter(({ person }) => canonicalPersonnelKey(person.fullName));
-  const isOwn = (block: StructureBlock) => !isExternalBlockKind(block.kind);
+  ).filter(({ person }) => !person.excludeFromCounts && canonicalPersonnelKey(person.fullName));
+  const isOwn = (block: StructureBlock, person?: PersonInput) => !isExternalBlockKind(block.kind) && (!person || !isAttachedPerson(block, person));
   const isActing = (block: StructureBlock, person: PersonInput) =>
     block.kind === "temporaryActing"
     || (block.kind === "temporary" && isTemporaryActingPosition(person.position));
   const countOwnLocation = (location: string) => populated.filter(({ block, person }) =>
-    isOwn(block) && person.location === location,
+    isOwn(block, person) && person.location === location,
   ).length;
   const ranks = emptyRanks();
   for (const { block, person } of populated) {
     const group = rankGroup(person.rank);
     ranks.all[group]++;
-    if (isOwn(block) || isActing(block, person)) ranks.listed[group]++;
-    if (isOwn(block) && !ABSENT_LOCATIONS.has(person.location)) ranks.present[group]++;
+    if (isOwn(block, person) || isActing(block, person)) ranks.listed[group]++;
+    if (isOwn(block, person) && !ABSENT_LOCATIONS.has(person.location)) ranks.present[group]++;
   }
   const main: Array<[string, number]> = [
     ["По штату", authorizedStrength],
@@ -94,7 +95,7 @@ export function buildBcsSheetSummary(
     ["Шпиталь", countOwnLocation("ЛІК") + countOwnLocation("ВЛК")],
     ["Відрядження", countOwnLocation("НАВЧ") + countOwnLocation("ВІДР")],
     ["Відкомандировані", countOwnLocation("Відкомандировані")],
-    ["Прикомандировані", populated.filter(({ block }) => block.kind === "attached").length],
+    ["Прикомандировані", populated.filter(({ block, person }) => isAttachedPerson(block, person)).length],
     ["Оперативне підпорядкування", populated.filter(({ block }) => block.kind === "operationalSubordination").length],
     ["ПТЗ Новостав", countOwnLocation("ПТЗ Новостав")],
     ["СЗЧ", countOwnLocation("СЗЧ")],
@@ -114,7 +115,7 @@ export function buildBcsSheetSummary(
     if (seenSections.has(section)) return;
     seenSections.add(section);
     functional.push([section, populated.filter(({ block: candidate, person }) =>
-      candidate.kind !== "crew" && isOwn(candidate)
+      candidate.kind !== "crew" && isOwn(candidate, person)
       && sectionForBlock(candidate) === section && !ABSENT_LOCATIONS.has(person.location),
     ).length]);
   });

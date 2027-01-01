@@ -1,3 +1,4 @@
+import { personnelCategory } from "./structure";
 import { combinedAliases, correctPaymentNames, validPaymentAliases, type PaymentAlias } from "./paymentAliases";
 import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
 import { currentBcsPaymentDate, restoreBcsPaymentSnapshots, validServiceLocation, type BcsPaymentSnapshot } from "./paymentSources";
@@ -126,7 +127,7 @@ function personnel(data: BcsEditorData): Omit<PaymentPerson, "id" | "days" | "di
   return editorPersonnelRows(data).filter(({ person }) => person.fullName.trim()).map(({ key, block, person }) => ({
     ...(person.paymentAliases ? { paymentAliases: person.paymentAliases } : {}),
     sourceKey: key, sourceName: canonical(person.fullName), fullName: person.fullName.trim(), rank: person.rank,
-    position: person.position, unitName: block.name, category: block.kind === "attached" ? "attached" : block.kind === "operationalSubordination" ? "operational" : block.kind === "temporary" || block.kind === "temporaryActing" ? "temporary" : "regular",
+    position: person.position, unitName: block.name, category: personnelCategory(block, person),
   }));
 }
 /** Repair lexical legacy identities and only provably empty duplicate rows.

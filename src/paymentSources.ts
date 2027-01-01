@@ -2,7 +2,7 @@ import { editorPersonnelRows, type BcsEditorData } from "./bcsEditorData";
 import { validCrewDate } from "./crewRegister";
 import type { PaymentCategory } from "./paymentsModel";
 import { restoreAttendancePeriods, type AttendancePeriod } from "./attendancePeriods";
-import { LOCATIONS, type PersonInput } from "./structure";
+import { LOCATIONS, personnelCategory, type PersonInput } from "./structure";
 
 export interface BcsPaymentPerson {
   sourceKey: string; fullName: string; rank: string; position: string; unitName: string;
@@ -89,7 +89,7 @@ export function bcsPaymentPeople(data: BcsEditorData): PaymentRosterPerson[] {
     const service = paymentService(person);
     return {
       sourceKey: key, fullName: person.fullName.trim(), rank: person.rank, position: person.position,
-      unitName: block.name, category: block.kind === "attached" ? "attached" : block.kind === "operationalSubordination" ? "operational" : block.kind === "temporary" || block.kind === "temporaryActing" ? "temporary" : "regular",
+      unitName: block.name, category: personnelCategory(block, person),
       location: person.location, note: service ? "" : person.note,
       ...(person.paymentAliases ? { paymentAliases: person.paymentAliases } : {}),
       ...(service ? { service } : {}),

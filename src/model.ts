@@ -1,6 +1,20 @@
 import type { RankBreakdown } from "./bcsRanks";
 
+export interface HousingMember {
+  id: string;
+  fullName: string;
+  /** Daily code from БЧС, independent of the housing assignment. */
+  status: string;
+  housingLocation: string;
+}
+
+export interface HousingExport {
+  locations: string[];
+  changes: { unitId: string; personId: string; housingLocation: string }[];
+}
+
 export interface UnitPreview {
+  housing?: { locations: string[]; people: HousingMember[] };
   ranks?: RankBreakdown;
   id: string;
   /** Present only when a single battalion file supplied this row. */
@@ -25,6 +39,7 @@ export interface ImportPreview {
 }
 
 export interface ExportRequest {
+  housing?: HousingExport;
   paths: string[];
   unitOrder: string[];
   outputPath: string;

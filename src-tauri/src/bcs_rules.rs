@@ -78,6 +78,145 @@ pub(crate) fn is_tvo_position(value: &str) -> bool {
         .any(|part| part.to_uppercase() == "ТВО")
 }
 
+// AL follows both layouts, including files where readiness moves from AK to J.
+pub(crate) const ATTACHED_FROM_COLUMN: usize = 37;
+pub(crate) const ATTACHED_FROM_MARKER: &str = "__BCS_ATTACHED_FROM_V1";
+
+// AM is outside the visible layout and the БГ/attachment helpers. Never
+// infer an exclusion from a person's name, status, note or an unmarked cell.
+pub(crate) const EXCLUDE_FROM_COUNTS_COLUMN: usize = 38;
+pub(crate) const EXCLUDE_FROM_COUNTS_MARKER: &str = "__BCS_EXCLUDE_FROM_COUNTS_V1";
+
+pub(crate) fn read_exclude_from_counts(
+    header: &crate::xlsx::SheetRow,
+    row: &crate::xlsx::SheetRow,
+) -> Result<bool, String> {
+    let Some(marker) = header
+        .cells
+        .get(EXCLUDE_FROM_COUNTS_COLUMN)
+        .filter(|cell| cell.value.trim() == EXCLUDE_FROM_COUNTS_MARKER)
+    else {
+        return Ok(false);
+    };
+    if marker.has_formula {
+        return Err("Пошкоджено заголовок ознаки обліку чисельності БЧС.".into());
+    }
+    let Some(cell) = row.cells.get(EXCLUDE_FROM_COUNTS_COLUMN) else {
+        return Ok(false);
+    };
+    match (cell.has_formula, cell.value.trim()) {
+        (false, "" | "0") => Ok(false),
+        (false, "1")
+            if row
+                .cells
+                .get(13)
+                .is_some_and(|c| !assignment_key(&c.value).is_empty()) =>
+        {
+            Ok(true)
+        }
+        _ => Err(format!(
+            "Рядок {}. Перевірте ПІБ та ознаку обліку чисельності БЧС.",
+            row.number
+        )),
+    }
+}
+
+pub(crate) fn is_valid_attached_from(value: &str) -> bool {
+    value.encode_utf16().count() <= 250
+        && !value.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}')
+        })
+}
+
+pub(crate) fn read_attachment_origin(
+    header: &crate::xlsx::SheetRow,
+    row: &crate::xlsx::SheetRow,
+) -> Result<String, String> {
+    let Some(marker) = header
+        .cells
+        .get(ATTACHED_FROM_COLUMN)
+        .filter(|cell| cell.value.trim() == ATTACHED_FROM_MARKER)
+    else {
+        return Ok(String::new());
+    };
+    if marker.has_formula {
+        return Err("Пошкоджено заголовок штатного підрозділу прикомандированих.".into());
+    }
+    let Some(cell) = row.cells.get(ATTACHED_FROM_COLUMN) else {
+        return Ok(String::new());
+    };
+    if cell.has_formula || !is_valid_attached_from(&cell.value) {
+        return Err(format!("Рядок {}. Штатний підрозділ прикомандированого має бути звичайним текстом в один рядок до 250 символів.",row.number));
+    }
+    Ok(cell.value.trim().to_owned())
+}
+
+// Only structured metadata determines a person's category. Never parse
+// a free-text comment as an instruction to change personnel accounting.
+pub(crate) fn personnel_kind<'a>(kind: &'a str, origin: &str) -> &'a str {
+    if kind == "crew" && !origin.trim().is_empty() {
+        "attached"
+    } else {
+        kind
+    }
+}
+
+pub(crate) fn manual_note(note: &str, origin: &str) -> String {
+    if origin.trim().is_empty() {
+        return note.to_owned();
+    }
+    let label = format!("Прикомандирований з {}", origin.trim());
+    if note == label {
+        return String::new();
+    }
+    note.strip_suffix(&label)
+        .and_then(|before| {
+            before
+                .strip_suffix("\r\n")
+                .or_else(|| before.strip_suffix('\n'))
+        })
+        .unwrap_or(note)
+        .to_owned()
+}
+
+pub(crate) fn attachment_note(note: &str, origin: &str) -> String {
+    if origin.trim().is_empty() {
+        return note.to_owned();
+    }
+    let label = format!("Прикомандирований з {}", origin.trim());
+    let manual = manual_note(note, origin);
+    if manual.trim().is_empty() {
+        label
+    } else {
+        format!("{manual}\n{label}")
+    }
+}
+
+/// For a valid cross-unit pair return whether the first record is the sender.
+pub(crate) fn attachment_pair(
+    first_kind: &str,
+    first_location: &str,
+    second_kind: &str,
+    second_location: &str,
+) -> Option<bool> {
+    let sending = |kind: &str, location: &str| {
+        validated_kind(kind).is_some()
+            && !matches!(
+                kind,
+                "attached" | "operationalSubordination" | "temporary" | "temporaryActing"
+            )
+            && matches!(
+                location.trim().to_uppercase().as_str(),
+                "ВІДР" | "ВІДРЯДЖЕННЯ" | "ВІДКОМАНДИРОВАНІ"
+            )
+    };
+    match (first_kind, second_kind) {
+        (k, "attached") if sending(k, first_location) => Some(true),
+        ("attached", k) if sending(k, second_location) => Some(false),
+        _ => None,
+    }
+}
+
 pub(crate) fn validated_kind(value: &str) -> Option<&'static str> {
     match value {
         "crew" => Some("crew"),
@@ -200,9 +339,48 @@ pub(crate) fn canonical_crew_strip(value: &str) -> Option<&'static str> {
         .map(String::as_str)
 }
 
-/// Insert a blank B only in legacy personnel tables. Leave the original
-/// title and strength inputs intact, moving just the reserved title metadata.
-pub(crate) fn normalize_bcs_columns(rows: &mut [crate::xlsx::SheetRow]) -> bool {
+// Internally keep the legacy AK slot so both generations of XLSX use one reader.
+// New workbooks place readiness in J directly after the crew status in I.
+pub(crate) const CREW_READINESS_COLUMN: usize = 36;
+const READY_AFTER_STATUS: usize = 9;
+
+#[derive(Clone, Copy)]
+pub(crate) struct BcsColumns(pub bool);
+
+impl BcsColumns {
+    pub(crate) fn out(self, logical: usize) -> usize {
+        match logical {
+            CREW_READINESS_COLUMN if self.0 => READY_AFTER_STATUS,
+            READY_AFTER_STATUS..CREW_READINESS_COLUMN if self.0 => logical + 1,
+            _ => logical,
+        }
+    }
+}
+
+pub(crate) enum ImportedColumns {
+    Standard,
+    WithoutStrip,
+    ReadinessAfterStatus,
+}
+
+impl ImportedColumns {
+    pub(crate) fn canonical(&self, column: usize) -> usize {
+        match self {
+            Self::WithoutStrip if column > 0 => column + 1,
+            Self::ReadinessAfterStatus if column == READY_AFTER_STATUS => CREW_READINESS_COLUMN,
+            Self::ReadinessAfterStatus
+                if (READY_AFTER_STATUS + 1..=CREW_READINESS_COLUMN).contains(&column) =>
+            {
+                column - 1
+            }
+            _ => column,
+        }
+    }
+}
+
+/// Normalize spreadsheet cells before the editor and the consolidation reader
+/// interpret them. Use the same mapping for the editor's merged ranges.
+pub(crate) fn normalize_bcs_columns(rows: &mut [crate::xlsx::SheetRow]) -> ImportedColumns {
     let header_key = |text: &str| {
         text.chars()
             .filter(|c| c.is_alphanumeric())
@@ -213,13 +391,40 @@ pub(crate) fn normalize_bcs_columns(rows: &mut [crate::xlsx::SheetRow]) -> bool 
         row.cells
             .first()
             .is_some_and(|cell| header_key(&cell.value) == "підрозділипотипу")
-            && row
-                .cells
-                .get(1)
-                .is_some_and(|cell| header_key(&cell.value) == "назвапозиції")
     }) else {
-        return false;
+        return ImportedColumns::Standard;
     };
+    let header = &rows[start].cells;
+    let matches = |index: usize, expected: &str| {
+        header
+            .get(index)
+            .is_some_and(|cell| header_key(&cell.value) == expected)
+    };
+    if matches(1, "смуга") && matches(8, "статусекіпажу") && matches(READY_AFTER_STATUS, "бг")
+    {
+        // The heading and hidden helpers also move one place to the right.
+        for row in rows {
+            if row.cells.len() > READY_AFTER_STATUS {
+                let readiness = row.cells.remove(READY_AFTER_STATUS);
+                if !readiness.value.is_empty()
+                    || readiness.has_formula
+                    || row.cells.len() >= CREW_READINESS_COLUMN
+                {
+                    if row.cells.len() < CREW_READINESS_COLUMN {
+                        row.cells
+                            .resize(CREW_READINESS_COLUMN, crate::xlsx::Cell::default());
+                    }
+                    row.cells.insert(CREW_READINESS_COLUMN, readiness);
+                }
+            }
+        }
+        return ImportedColumns::ReadinessAfterStatus;
+    }
+    if !matches(1, "назвапозиції") {
+        return ImportedColumns::Standard;
+    }
+    // Insert a blank B only in legacy personnel tables. Keep the original
+    // title and strength inputs intact, moving just the reserved title metadata.
     for row in &mut rows[..start] {
         if row.number == 1
             && row
@@ -236,12 +441,9 @@ pub(crate) fn normalize_bcs_columns(rows: &mut [crate::xlsx::SheetRow]) -> bool 
         }
     }
     rows[start].cells[1].value = "Смуга".into();
-    true
+    ImportedColumns::WithoutStrip
 }
 
-// R:AJ hold hidden editor metadata, formulas and the rank lookup.
-// AK is the next visible column after A:Q.
-pub(crate) const CREW_READINESS_COLUMN: usize = 36;
 pub(crate) const CREW_READINESS: [&str; 2] = ["БГ", "Не БГ"];
 
 /// Only column AA of a body row denotes a parent heading. R1 is reserved for

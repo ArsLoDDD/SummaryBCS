@@ -46,6 +46,8 @@ export function isValidAttachedFrom(value: unknown): value is string {
 }
 
 export interface PersonInput {
+  /** Keep this card and its visible БЧС row, excluding it only from headcounts. */
+  excludeFromCounts?: boolean;
   /** Local evidence of edits to the same card. Never part of the workbook. */
   paymentAliases?: import("./paymentAliases").PaymentAlias[];
   /** Local battalion record. Never included in the BCS spreadsheet. */
@@ -70,6 +72,17 @@ export interface PersonInput {
   duties: string;
   location: string;
   note: string;
+}
+
+export function isAttachedPerson(block: StructureBlock, person: PersonInput): boolean {
+  return block.kind === "attached" || !!person.attachedFrom?.trim();
+}
+
+export function personnelCategory(block: StructureBlock, person: PersonInput) {
+  if (isAttachedPerson(block, person)) return "attached";
+  if (block.kind === "operationalSubordination") return "operational";
+  if (block.kind === "temporary" || block.kind === "temporaryActing") return "temporary";
+  return "regular";
 }
 
 export interface WorkspaceRequest {
@@ -427,7 +440,7 @@ function hasMeaningfulText(value: string): boolean {
 }
 
 export function personHasAnyData(person: PersonInput): boolean {
-  return Boolean(person.staffSince || person.territory || person.serviceHistory?.length
+  return Boolean(person.excludeFromCounts || person.staffSince || person.territory || person.serviceHistory?.length
     || person.trainingLocation || person.attendanceHistoryFrom || person.attendancePeriods?.length) || [
     person.housingLocation ?? "",
     person.callsign ?? "",

@@ -246,3 +246,20 @@
 .bcs-roster-choice:is(:focus-visible, :hover) { background: #e9f1ff; }
 .bcs-roster .bcs-data-button { padding: 6px 9px; font-size: 13px; }
 .bcs-roster-conflict { margin: 8px 0; padding: 10px 14px; border-radius: 6px; border: 1px solid #efb899; background: #fff3ea; color: #953817; overflow-wrap: anywhere; font-size: 14px; }
+
+.bcs-attachment-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.bcs-attachment-table { min-width: 860px; }
+.bcs-attachment-table th:first-child { width: 24%; }
+.bcs-attachment-table th:last-child { width: 96px; }
+.bcs-attachment-table td:first-child { text-align: left; }
+.bcs-attachment-name { padding: 0; border: 0; background: transparent; color: #1749ba; font: inherit; font-weight: 600; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.bcs-attachment-name:hover { text-decoration: underline; }
+.bcs-attachment-empty { padding: 44px 18px; border-top: 1px solid #d5dce5; text-align: center; color: #53627a; }
+.bcs-attachment-empty strong { color: #182230; font-size: 16px; }
+.bcs-attachment-empty p { max-width: 520px; margin: 8px auto 0; line-height: 1.5; }
+.bcs-attachment-toggle, .bcs-count-toggle { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; }
+.bcs-attachment-toggle input, .bcs-count-toggle input { flex-shrink: 0; width: 17px; height: 17px; accent-color: #2458d3; }
+.bcs-data-table small.bcs-count-note, .bcs-count-note { display: block; color: #69409b; font: 600 12px/1.35 Arial, sans-serif; }
+.bcs-editor-table .bcs-count-note { padding: 0 4px 5px; }
+.bcs-attachment-note { display: block; padding: 2px 6px 6px; color: #174277; font-size: 14px; line-height: 1.25; overflow-wrap: anywhere; }
+.bcs-editor-table td:has(> .bcs-attachment-note) > input { min-height: 28px; }

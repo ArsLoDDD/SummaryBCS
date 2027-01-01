@@ -115,6 +115,23 @@ describe("large data tables", () => {
       onChange={() => undefined} onError={() => undefined} onAddBlock={() => undefined} />);
   }
 
+  it("keeps display-only cards editable and occupied without increasing the personnel or attached totals", () => {
+    const block = { ...createBlock("attached"), id: "a", slots: 1 };
+    const person = { ...emptyPerson("a"), rank: "солдат", fullName: "ПРИКЛАД Іван", location: LOCATIONS[0], attachedFrom: "Рота А" };
+    const directory = (excludeFromCounts: boolean) => normalizeEditorData([block], { "a:0": { ...person, excludeFromCounts } });
+    const marked = panel(directory(true), "people");
+    expect(marked).toContain('aria-label="Редагувати ПРИКЛАД Іван"');
+    expect(marked).toContain("Не враховано в чисельності");
+    expect(marked).not.toContain("Вільно:");
+    expect(marked).toContain("Враховано: <strong>0</strong> з 1");
+    expect(panel(directory(true), "blocks")).toContain("Враховано: 0");
+    for (const label of ["Особовий склад", "Прикомандировані"]) {
+      const badge = label + '</span><span class="bcs-data-tab-count">';
+      expect(marked).toContain(badge + "0");
+      expect(panel(directory(false), "people")).toContain(badge + "1");
+    }
+  });
+
   it("shows crew readiness and work status separately in the directory", () => {
     const a = createBlock("crew"), b = createBlock("crew");
     const data = normalizeEditorData([{ ...a, crewStrip: "4 прикз", readiness: "БГ" }, { ...b, readiness: "Не БГ" }, createBlock("crew")], {});

@@ -32,6 +32,15 @@ export interface WorkbookPreview {
   removed: number;
 }
 
+// Imported cards with a new exclusion need an explicit approval in the
+// import dialog too. A previously approved flag follows its person, not a slot.
+export function newCountExclusions(previous: BcsEditorData, next: BcsEditorData): string[] {
+  const approved = new Set(Object.values(previous.peopleBySlot).filter((p) => p.excludeFromCounts)
+    .map((p) => rosterNameKey(p.fullName)));
+  return Object.values(next.peopleBySlot).filter((p) =>
+    p.excludeFromCounts && p.fullName.trim() && !approved.has(rosterNameKey(p.fullName))).map((p) => p.fullName);
+}
+
 export function summaryGroups(raw: Record<string, unknown>): SummaryUnit[] {
   if (raw.summaryUnits === undefined) return [];
   const groups = raw.summaryUnits;
@@ -97,16 +106,26 @@ export function readWorkbook(raw: Record<string, unknown>, parents: string[] = [
   const hasHousingSheet = raw.housingLocations !== undefined;
   // A direct company import replaces the roster. Legacy workbooks have no
   // information about housing, so keep local links by full name, never by slot.
-  if (!hasHousingSheet && current?.housingLocations?.length) {
+  if (current && (current.housingLocations?.length || Object.values(current.peopleBySlot).some((p) => p.excludeFromCounts))) {
     const index = rosterIndex(current);
     for (const person of Object.values(imported.data.peopleBySlot)) {
       const key = index.byName.get(rosterNameKey(person.fullName));
       if (!key || index.duplicates.has(key)) continue;
-      const location = current.peopleBySlot[key].housingLocation;
-      if (location) person.housingLocation = location;
+      const prior = current.peopleBySlot[key];
+      if (prior.excludeFromCounts) person.excludeFromCounts = true;
+      // The locations sheet only contains counted people. An omission there
+      // must not erase an excluded person's existing local assignment.
+      if ((!hasHousingSheet || person.excludeFromCounts) && prior.housingLocation && !person.housingLocation) {
+        person.housingLocation = prior.housingLocation;
+      }
     }
-    imported.data.housingLocations = [...current.housingLocations];
-    imported.draft.housingLocations = imported.data.housingLocations;
+    const retained = Object.values(imported.data.peopleBySlot).flatMap((p) => p.housingLocation ? [p.housingLocation] : []);
+    const locations = normalizeLocations([...(hasHousingSheet ? imported.data.housingLocations ?? [] : current.housingLocations ?? []), ...retained]);
+    if (locations.length > MAX_LOCATIONS) throw new Error("Після відновлення карток перевищено ліміт локацій.");
+    if (locations.length) {
+      imported.data.housingLocations = locations;
+      imported.draft.housingLocations = locations;
+    }
   }
   const sourceNames = new Map<string, string>();
   for (const group of summaryGroups(raw)) for (const id of group.blockIds) sourceNames.set(id, group.name);
@@ -224,7 +243,7 @@ export function planWorkbookImport(current: RestoredWorkspace, incoming: Workboo
       }
     }
     const change = preview.get(name);
-    if (applyHousing) {
+    if (applyHousing && !(person.excludeFromCounts && !housingLocation && previous?.housingLocation)) {
       // An explicit sheet can also remove a previous assignment. Only apply
       // this to approved cards, leaving missing or conflicting people alone.
       const assignment = housingLocation ? housing.get(locationKey(housingLocation)) : undefined;

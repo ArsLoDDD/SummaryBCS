@@ -41,6 +41,7 @@ fn safe_variant(variant: &str) -> Result<&str, String> {
         | "launch-acts"
         | "payments-summary"
         | "summary-settings"
+        | "summary-locations"
         | "history-bcs"
         | "history-crew-register" => Ok(variant),
         _ => Err("Невідомий тип чернетки.".into()),
@@ -553,6 +554,7 @@ mod tests {
             "launch-acts",
             "payments-summary",
             "summary-settings",
+            "summary-locations",
             "history-bcs",
             "history-crew-register",
         ];

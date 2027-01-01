@@ -1,3 +1,5 @@
+import SummaryHousing from "./SummaryHousingWorkspace";
+import { useSummaryHousing } from "./useSummaryHousing";
 import BcsRankPanel from "./BcsRankPanel";
 import AnonymizerLauncher from "./AnonymizerLauncher";
 import { combineRanks, rankTotal } from "./bcsRanks";
@@ -49,7 +51,7 @@ import {
   type SummaryPreview,
 } from "./summaryFiles";
 
-type AppTab = "summary" | "crews" | "comparison";
+type AppTab = "summary" | "housing" | "crews" | "comparison";
 type BaselineInfo = { date: string; label: string };
 
 function messageFrom(error: unknown): string {
@@ -76,7 +78,8 @@ export function SummaryUnitInfo({ unit }: { unit: UnitPreview }) {
   </div>;
 }
 
-function SummaryWorkflow({ active, settings, setSettings }: {
+function SummaryWorkflow({ active, showHousing, settings, setSettings }: {
+  showHousing: boolean;
   active: boolean; settings: SummaryBcsSettings; setSettings: Dispatch<SetStateAction<SummaryBcsSettings>>;
 }) {
   const [preview, setPreview] = useState<SummaryPreview | null>(null);
@@ -86,6 +89,7 @@ function SummaryWorkflow({ active, settings, setSettings }: {
   const [continuous, setContinuous] = useState(false);
   const [strengthInput, setStrengthInput] = useState<string | null>(null);
   const native = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const housing = useSummaryHousing(preview, native);
   const [settingsReady, setSettingsReady] = useState(!native);
   const [settingsBlocked, setSettingsBlocked] = useState(false);
   const settingsRead = useRef<Promise<SummaryBcsSettings> | null>(null);
@@ -187,7 +191,7 @@ function SummaryWorkflow({ active, settings, setSettings }: {
   }
 
   async function exportFile() {
-    if (!preview || !selection || busyRef.current || settingsDisabled || staffing.invalid) return;
+    if (!preview || !selection || busyRef.current || settingsDisabled || staffing.invalid || !housing.ready) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -203,6 +207,7 @@ function SummaryWorkflow({ active, settings, setSettings }: {
         const saved = await invoke<string>("export_summary", {
           request: {
             ...selection,
+            housing: housing.board?.request,
             outputPath,
             continuous,
             authorizedStrength: staffing.authorizedStrength,
@@ -220,12 +225,19 @@ function SummaryWorkflow({ active, settings, setSettings }: {
     }
   }
 
+  const exportButton = <button className="primary-button" onClick={exportFile}
+    disabled={!housing.ready || settingsDisabled || staffing.invalid || (continuous && !shortName)}>
+    {busy && <LoaderCircle className="spin" size={18} />}
+    Сформувати XLSX
+  </button>;
   return (
     <>
       {error && <Notification kind="error">{error}</Notification>}
       {donePath && <Notification kind="success">Файл збережено: {donePath}</Notification>}
 
-      <div className="summary-bcs-options">
+      {housing.error && <p className="comparison-warning" role="alert">{housing.error} {housing.ready &&
+        <button type="button" onClick={() => housing.update(housing.draft)}>Зберегти ще раз</button>}</p>}
+      {!showHousing && <div className="summary-bcs-options">
         <label className="report-option"><input type="checkbox" checked={!continuous} disabled={busy}
           onChange={(event) => setContinuous(!event.target.checked)} />По підрозділах</label>
         <label className="summary-strength">
@@ -243,19 +255,27 @@ function SummaryWorkflow({ active, settings, setSettings }: {
           <button type="button" disabled={settingsDisabled} onClick={() => { editStrength(""); setStrengthInput(null); }}>
             Брати з файлів
           </button>}
-      </div>
+      </div>}
 
       {!preview ? (
         <section className={`empty-panel${isDraggingFiles ? " dragging" : ""}`}>
           <FileSpreadsheet size={40} aria-hidden="true" />
           <h2>{isDraggingFiles ? "Відпустіть файли тут" : "Оберіть файли підрозділів"}</h2>
           <p>Додайте БЧС батальйону або щонайменше два окремі БЧС за одну дату.</p>
-          <p>Підрозділи з батальйонного XLSX з’являться окремими рядками. Можна додати й файли рот.</p>
+          <p>{showHousing ? "На схемі з’являться локації з файлів, а також люди без локації."
+            : "Підрозділи з батальйонного XLSX з’являться окремими рядками. Можна додати й файли рот."}</p>
           <button className="primary-button" onClick={chooseFiles} disabled={busy}>
             {busy && <LoaderCircle className="spin" size={18} />}
             Обрати файли
           </button>
         </section>
+      ) : showHousing ? (
+        housing.board ? <SummaryHousing key={selection?.unitOrder.join("|")} preview={preview} board={housing.board} draft={housing.draft}
+          onUpdate={(next) => { housing.update(next); setDonePath(""); }}
+          busy={busy} saving={housing.saving} saveFailed={!!housing.error} draggingFiles={isDraggingFiles}
+          onAddFiles={chooseFiles} exportButton={exportButton}
+          needsSettings={staffing.invalid || (continuous && !shortName)} />
+          : !housing.error && <p role="status">Завантаження локацій…</p>
       ) : (
         <section className={`content-panel${isDraggingFiles ? " dragging" : ""}`}>
           <div className="panel-header">
@@ -287,6 +307,8 @@ function SummaryWorkflow({ active, settings, setSettings }: {
             <span>Файлів: <b>{selection?.paths.length}</b></span>
             <span>Підрозділів: <b>{preview.units.length}</b></span>
             <span>Особового складу: <b>{preview.totalPersonnel}</b></span>
+            {housing.board && <span>Без локації <b>{housing.board.unassigned.people.length}</b></span>}
+            {housing.board?.request && <span>Враховано правки локацій</span>}
           </div>
 
           <BcsRankPanel total={combineRanks(preview.units)} units={preview.units} />
@@ -322,10 +344,7 @@ function SummaryWorkflow({ active, settings, setSettings }: {
                 placeholder={preview.battalionName || "Назва для зведеного БЧС"} />
             </label>
             <label className="summary-battalion-name"><span>Старший підрозділ у заголовку БЧС</span><input aria-label="Старший підрозділ у заголовку зведеного БЧС" maxLength={500} value={battalionHeading} disabled={settingsDisabled} onChange={(event) => setSettings((current) => ({ ...current, battalionHeading: event.target.value }))} /></label>
-            <button className="primary-button" onClick={exportFile} disabled={settingsDisabled || staffing.invalid || (continuous && !shortName)}>
-              {busy && <LoaderCircle className="spin" size={18} />}
-              Сформувати XLSX
-            </button>
+            {exportButton}
           </footer>
         </section>
       )}
@@ -661,6 +680,8 @@ export default function SummaryApp() {
   const [tab, setTab] = useState<AppTab>("summary");
   const [documentType, setDocumentType] = useState<"bcs" | "flight-plan" | "pbd" | "launch" | "payments">("bcs");
   const currentPbd = useRef<PbdSummaryState | null>(null);
+  const bcsBody = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (bcsBody.current) bcsBody.current.scrollTop = 0; }, [tab]);
   const [planView, setPlanView] = useState<"full" | "previous">("full");
   return (
     <main className="summary-shell">
@@ -681,11 +702,12 @@ export default function SummaryApp() {
       <div className="summary-panel" hidden={documentType !== "bcs"}>
         <nav className="summary-tabs" role="tablist" aria-label="Режим роботи">
           <button role="tab" aria-selected={tab === "summary"} onClick={() => setTab("summary")}>Зведення</button>
+          <button role="tab" aria-selected={tab === "housing"} onClick={() => setTab("housing")}>Локації</button>
           <button role="tab" aria-selected={tab === "crews"} onClick={() => setTab("crews")}>Зведення БЧС екіпажів</button>
           <button role="tab" aria-selected={tab === "comparison"} onClick={() => setTab("comparison")}>Порівняння</button>
         </nav>
-        <div className="summary-bcs-body" role="tabpanel" hidden={tab !== "summary"}>
-          <SummaryWorkflow active={documentType === "bcs" && tab === "summary"} settings={settings} setSettings={setSettings} />
+        <div ref={bcsBody} className="summary-bcs-body" role="tabpanel" hidden={tab !== "summary" && tab !== "housing"}>
+          <SummaryWorkflow active={documentType === "bcs" && (tab === "summary" || tab === "housing")} showHousing={tab === "housing"} settings={settings} setSettings={setSettings} />
         </div>
         <div className="summary-bcs-body" role="tabpanel" hidden={tab !== "crews"}>
           <CrewBcsSummary active={documentType === "bcs" && tab === "crews"} savedName={settings.battalionName}

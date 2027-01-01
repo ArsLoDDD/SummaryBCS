@@ -643,3 +643,31 @@ fn comparison_display_formats_old_uppercase_names_without_changing_identity() {
             .any(|item| item.kind == kind && item.person_name == expected));
     }
 }
+
+#[test]
+fn changing_the_count_flag_is_not_an_arrival_or_departure() {
+    let regular = crew(1, "Тест", "Працюючий", "ПУ");
+    let excluded = BcsRow {
+        exclude_from_counts: true,
+        ..regular.clone()
+    };
+    let unchanged = person(2, "attached", "Прикомандировані", "ПУ");
+    for (old, new, before, after) in [(&regular, &excluded, 1, 0), (&excluded, &regular, 0, 1)] {
+        let result = compare(
+            vec![old.clone(), unchanged.clone()],
+            vec![new.clone(), unchanged.clone()],
+        );
+        assert_eq!(result.personnel_changes.len(), 1);
+        assert_eq!(result.personnel_changes[0].kind, "changed");
+        assert!(result.personnel_changes[0].details.contains("чисельності"));
+        assert!(result.structure_changes.is_empty());
+        assert_eq!(
+            (result.headline[1].before, result.headline[1].after),
+            (before, after)
+        );
+        assert_eq!(
+            (result.headline[3].before, result.headline[3].after),
+            (before + 1, after + 1)
+        );
+    }
+}

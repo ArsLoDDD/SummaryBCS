@@ -1,8 +1,10 @@
 use crate::{
     bcs_rules::{
-        assignment_key, battalion_unit, crew_strips, format_full_name, is_tvo_position, person_key,
-        tvo_delimiters, BATTALION_HEADERS, BATTALION_HEADING_MARKER, CREW_READINESS,
-        CREW_READINESS_COLUMN,
+        assignment_key, attachment_note, battalion_unit, crew_strips, format_full_name,
+        is_tvo_position, is_valid_attached_from, person_key, tvo_delimiters, BcsColumns,
+        ATTACHED_FROM_COLUMN, ATTACHED_FROM_MARKER, BATTALION_HEADERS, BATTALION_HEADING_MARKER,
+        CREW_READINESS, CREW_READINESS_COLUMN, EXCLUDE_FROM_COUNTS_COLUMN,
+        EXCLUDE_FROM_COUNTS_MARKER,
     },
     xlsx,
 };
@@ -184,14 +186,29 @@ pub struct PersonInput {
     housing_location: String,
     #[serde(default)]
     note: String,
+    attached_from: Option<String>,
+    #[serde(default)]
+    exclude_from_counts: bool,
     // Editor-only fields still distinguish a partial record from an empty slot.
     callsign: Option<String>,
     phone: Option<String>,
-    attached_from: Option<String>,
 }
 
 impl PersonInput {
+    // The visible roster and duplicate checks use the actual full name.
+    // Only the counting helpers treat a display-only row as blank.
+    fn counted_name(&self) -> &str {
+        if self.exclude_from_counts {
+            ""
+        } else {
+            &self.full_name
+        }
+    }
+
     fn is_vacant(&self) -> bool {
+        if self.exclude_from_counts {
+            return false;
+        }
         [
             self.position.as_str(),
             &self.rank,
@@ -724,6 +741,25 @@ fn prepare(
                 ));
             }
         }
+        // Retain the original block kind: a crew member can also be attached.
+        // Only the attachment and crew blocks export this card field.
+        if let Some(origin) = person.attached_from.take().filter(|_| {
+            matches!(
+                normalized_blocks[block_index].kind,
+                BlockKind::Attached | BlockKind::Crew
+            )
+        }) {
+            if !is_valid_attached_from(&origin) {
+                return Err(row_error(
+                    "Поле «Звідки прикомандировано» має містити один рядок до 250 символів.".into(),
+                ));
+            }
+            let origin = origin.trim_matches(is_space);
+            if !origin.is_empty() {
+                person.note = attachment_note(&person.note, origin);
+                person.attached_from = Some(origin.to_owned());
+            }
+        }
         normalized_blocks[block_index].people.push(person);
     }
 
@@ -813,7 +849,11 @@ fn export_prepared(request: &PreparedRequest) -> Result<String, String> {
     let schema = schema()?;
     let bcs_sheet = build_bcs_sheet(request, &schema)?;
     let mut styles = bcs_styles();
-    let people = request.blocks.iter().flat_map(|block| &block.people);
+    let people = request
+        .blocks
+        .iter()
+        .flat_map(|block| &block.people)
+        .filter(|p| !p.exclude_from_counts);
     // A missing directory denotes a legacy request or a blank template.
     // An explicit empty directory still gets a sheet, preserving a cleared roster.
     let locations = if request.housing_locations.is_some()
@@ -959,9 +999,9 @@ fn whitespace_formula(source: &str) -> String {
     spaces
 }
 
-fn temporary_acting_formulas(row: usize) -> (String, String) {
-    let spaces = whitespace_formula(&format!("$L{row}"));
-    let mut punctuation = format!("$W{row}");
+fn temporary_acting_formulas(row: usize, layout: BcsColumns) -> (String, String) {
+    let spaces = whitespace_formula(&format!("${}{row}", column(layout.out(11))));
+    let mut punctuation = format!("${}{row}", column(layout.out(22)));
     for delimiter in tvo_delimiters().chars() {
         if !delimiter.is_whitespace() && delimiter != '\u{feff}' {
             punctuation = format!(
@@ -1046,32 +1086,59 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
         .zip(request.blocks.last())
         .map(|(first, last)| (first.start_row, last.end_row, first.parent.is_some()))
         .ok_or_else(|| "Структура порожня.".to_string())?;
-    let readiness_col = column(CREW_READINESS_COLUMN);
     let with_readiness = request
         .blocks
         .iter()
         .any(|block| !block.readiness.is_empty());
-    let mut merges = vec!["A1:P2".to_string(), "A6:Q6".to_string()];
+    let with_origins = request
+        .blocks
+        .iter()
+        .flat_map(|block| &block.people)
+        .any(|person| person.attached_from.is_some());
+    let with_exclusions = request
+        .blocks
+        .iter()
+        .flat_map(|block| &block.people)
+        .any(|person| person.exclude_from_counts);
+    // Reserve space for uppercase Cyrillic names in the wrapped note.
+    let note_width = (schema.widths[16] as usize / 2).max(1);
+    let layout = BcsColumns(with_readiness);
+    let col = |i| column(layout.out(i));
+    let readiness = layout.out(CREW_READINESS_COLUMN);
+    let readiness_col = column(readiness);
+    let [last_visible, kind, full_name, name_key] = [16, 20, 13, 23].map(col);
+    let mut merges = vec![format!("A1:{}2", col(15)), format!("A6:{last_visible}6")];
     let mut sheet = String::from(
         "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"6\" topLeftCell=\"A7\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols>",
     );
-    for (index, width) in schema.widths.iter().enumerate() {
+    let mut widths = schema.widths.clone();
+    let mut headers = schema
+        .headers
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    if with_readiness {
+        widths.insert(readiness, 12.0);
+        headers.insert(readiness, "БГ");
+    }
+    for (index, width) in widths.iter().enumerate() {
         sheet.push_str(&format!(
             "<col min=\"{}\" max=\"{}\" width=\"{width}\" customWidth=\"1\"/>",
             index + 1,
             index + 1
         ));
     }
-    let hidden_end = (17 + RANKS.len()).max(24 + BATTALION_HEADERS.len());
+    let hidden_start = layout.out(17) + 1;
+    let hidden_end = if with_exclusions {
+        layout.out(EXCLUDE_FROM_COUNTS_COLUMN) + 1
+    } else if with_origins {
+        layout.out(ATTACHED_FROM_COLUMN) + 1
+    } else {
+        layout.out((17 + RANKS.len()).max(24 + BATTALION_HEADERS.len()) - 1) + 1
+    };
     sheet.push_str(&format!(
-        r#"<col min="18" max="{hidden_end}" width="0" hidden="1" customWidth="1"/>"#
+        r#"<col min="{hidden_start}" max="{hidden_end}" width="0" hidden="1" customWidth="1"/>"#
     ));
-    if with_readiness {
-        let number = CREW_READINESS_COLUMN + 1;
-        sheet.push_str(&format!(
-            r#"<col min="{number}" max="{number}" width="12" customWidth="1"/>"#
-        ));
-    }
     sheet.push_str(r#"</cols><sheetData><row r="1" ht="18" customHeight="1">"#);
     sheet.push_str(&text_cell(
         0,
@@ -1088,43 +1155,54 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
         ),
         2,
     ));
-    sheet.push_str(&text_cell(17, 1, "__BCS_BATTALION_HEADING_V1", 0));
-    sheet.push_str(&text_cell(18, 1, &request.battalion_heading, 0));
+    sheet.push_str(&text_cell(
+        layout.out(17),
+        1,
+        "__BCS_BATTALION_HEADING_V1",
+        0,
+    ));
+    sheet.push_str(&text_cell(layout.out(18), 1, &request.battalion_heading, 0));
     sheet.push_str("</row><row r=\"2\" ht=\"44.25\" customHeight=\"1\"/><row r=\"3\">");
     // The full rank list exceeds Excel's 255-character inline limit. Keep it
-    // on the existing sheet, entirely outside the visible/printed A:Q area.
+    // on the existing sheet, entirely outside the visible/printed area.
     for (index, rank) in RANKS.iter().enumerate() {
-        sheet.push_str(&text_cell(17 + index, 3, rank, 0));
+        sheet.push_str(&text_cell(layout.out(17 + index), 3, rank, 0));
     }
     sheet.push_str("</row><row r=\"4\" ht=\"30\" customHeight=\"1\">");
-    for (index, header) in schema.headers.iter().enumerate() {
+    for (index, &header) in headers.iter().enumerate() {
         sheet.push_str(&text_cell(index, 4, header, 3));
         merges.push(format!("{}4:{}5", column(index), column(index)));
     }
-    sheet.push_str(&text_cell(20, 4, "__BCS_KIND_V1", 0));
+    sheet.push_str(&text_cell(layout.out(20), 4, "__BCS_KIND_V1", 0));
     if is_battalion {
         for (offset, marker) in BATTALION_HEADERS.iter().enumerate() {
-            sheet.push_str(&text_cell(24 + offset, 4, marker, 0));
+            sheet.push_str(&text_cell(layout.out(24 + offset), 4, marker, 0));
         }
     }
-    if with_readiness {
-        sheet.push_str(&text_cell(CREW_READINESS_COLUMN, 4, "БГ", 3));
-        merges.push(format!("{readiness_col}4:{readiness_col}5"));
+    if with_origins {
+        sheet.push_str(&text_cell(
+            layout.out(ATTACHED_FROM_COLUMN),
+            4,
+            ATTACHED_FROM_MARKER,
+            0,
+        ));
+    }
+    if with_exclusions {
+        sheet.push_str(&text_cell(
+            layout.out(EXCLUDE_FROM_COUNTS_COLUMN),
+            4,
+            EXCLUDE_FROM_COUNTS_MARKER,
+            0,
+        ));
     }
     sheet.push_str("</row><row r=\"5\" ht=\"30\" customHeight=\"1\">");
-    for index in 0..schema.headers.len() {
+    for index in 0..headers.len() {
         sheet.push_str(&text_cell(index, 5, "", 3));
-    }
-    if with_readiness {
-        sheet.push_str(&text_cell(CREW_READINESS_COLUMN, 5, "", 3));
     }
     sheet.push_str("</row><row r=\"6\" ht=\"20\" customHeight=\"1\">");
     sheet.push_str(&text_cell(0, 6, &request.unit_name, 6));
     // Preserve the merged band's right edge in viewers that do not infer it.
-    sheet.push_str(&text_cell(16, 6, "", 6));
-    if with_readiness {
-        sheet.push_str(&text_cell(CREW_READINESS_COLUMN, 6, "", 6));
-    }
+    sheet.push_str(&text_cell(layout.out(16), 6, "", 6));
     sheet.push_str("</row>");
 
     let mut crew_validation_cells = Vec::new();
@@ -1148,39 +1226,47 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
         personnel_ranges.push(range);
         if let Some(parent) = &first.parent {
             let row = start - 1;
-            // Use the existing blue, centred unit style. R:X stay blank so
+            // Use the existing blue, centred unit style. Helpers stay blank so
             // every summary formula ignores this row, including after edits.
-            merges.push(format!("A{row}:Q{row}"));
+            merges.push(format!("A{row}:{last_visible}{row}"));
             sheet.push_str(&format!("<row r=\"{row}\" ht=\"20\" customHeight=\"1\">"));
             sheet.push_str(&text_cell(0, row, parent.name, 6));
-            sheet.push_str(&text_cell(16, row, "", 6));
-            sheet.push_str(&text_cell(24, row, &parent.id, 0));
-            sheet.push_str(&number_cell(25, row, i64::from(parent.strength), 0));
-            sheet.push_str(&text_cell(26, row, BATTALION_HEADING_MARKER, 0));
-            if with_readiness {
-                sheet.push_str(&text_cell(CREW_READINESS_COLUMN, row, "", 6));
-            }
+            sheet.push_str(&text_cell(layout.out(16), row, "", 6));
+            sheet.push_str(&text_cell(layout.out(24), row, &parent.id, 0));
+            sheet.push_str(&number_cell(
+                layout.out(25),
+                row,
+                i64::from(parent.strength),
+                0,
+            ));
+            sheet.push_str(&text_cell(layout.out(26), row, BATTALION_HEADING_MARKER, 0));
             sheet.push_str("</row>");
         }
         let formula_id = index * 4;
         let unique_formula = format!(
-            r#"IF(AND($U{start}="crew",$X{start}<>""),IF(COUNTIFS($U$7:$U{start},"crew",$X$7:$X{start},"="&SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($X{start},"~","~~"),"*","~*"),"?","~?"))=1,1,0),0)"#
+            r#"IF(AND(${kind}{start}="crew",${name_key}{start}<>""),IF(COUNTIFS(${kind}$7:${kind}{start},"crew",${name_key}$7:${name_key}{start},"="&SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(${name_key}{start},"~","~~"),"*","~*"),"?","~?"))=1,1,0),0)"#
         );
-        let (normalized_position_formula, acting_token_formula) = temporary_acting_formulas(start);
+        let (normalized_position_formula, acting_token_formula) =
+            temporary_acting_formulas(start, layout);
         let acting_formula = format!(
-            r#"IF($U{start}="temporaryActing",1,IF($U{start}="temporary",{acting_token_formula},0))"#
+            r#"IF(${kind}{start}="temporaryActing",1,IF(${kind}{start}="temporary",{acting_token_formula},0))"#
         );
-        let canonical_name_formula = format!("TRIM({})", whitespace_formula(&format!("$N{start}")));
+        let canonical_name_formula = format!(
+            "TRIM({})",
+            whitespace_formula(&format!("${full_name}{start}"))
+        );
+        // All personnel COUNTIF(S), SUMIFS and unique-crew formulas depend on
+        // this one helper. Blank it for excluded rows on every recalculation.
+        let canonical_name_formula = if with_exclusions {
+            let exclusion = col(EXCLUDE_FROM_COUNTS_COLUMN);
+            format!(r#"IF(TRIM(${exclusion}{start})="1","",{canonical_name_formula})"#)
+        } else {
+            canonical_name_formula
+        };
         for block in group {
             let style = style_for(block);
             if block.slots > 1 {
-                if with_readiness {
-                    merges.push(format!(
-                        "{readiness_col}{}:{readiness_col}{}",
-                        block.start_row, block.end_row
-                    ));
-                }
-                for index in 0..11 {
+                for index in 0..=layout.out(10) {
                     merges.push(format!(
                         "{}{}:{}{}",
                         column(index),
@@ -1201,6 +1287,16 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             };
             for (offset, person) in block.people.iter().enumerate() {
                 let row = block.start_row + offset;
+                let row_height = if person.attached_from.is_some() {
+                    let lines = person
+                        .note
+                        .lines()
+                        .map(|line| line.chars().count().div_ceil(note_width).max(1))
+                        .sum::<usize>();
+                    (lines * 18 + 6).clamp(row_height, 409)
+                } else {
+                    row_height
+                };
                 sheet.push_str(&format!(
                     "<row r=\"{row}\" ht=\"{row_height}\" customHeight=\"1\">"
                 ));
@@ -1233,58 +1329,60 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
                     }
                     sheet.push_str(&number_cell(7, row, block.slots as i64, style));
                     sheet.push_str(&text_cell(8, row, &block.status, style));
-                    sheet.push_str(&text_cell(9, row, &block.uav_name, style));
-                    sheet.push_str(&text_cell(10, row, &block.uav_type, style));
+                    if with_readiness {
+                        sheet.push_str(&text_cell(readiness, row, &block.readiness, style));
+                    }
+                    sheet.push_str(&text_cell(layout.out(9), row, &block.uav_name, style));
+                    sheet.push_str(&text_cell(layout.out(10), row, &block.uav_type, style));
                 } else {
                     // Keep a styled cell in every merged row. Excel, Numbers and
                     // LibreOffice then render the vertical and bottom borders of
-                    // A:K consistently instead of relying on merged-cell inference.
-                    for column_index in 0..11 {
+                    // consistently instead of relying on merged-cell inference.
+                    for column_index in 0..=layout.out(10) {
                         sheet.push_str(&text_cell(column_index, row, "", style));
                     }
                 }
-                sheet.push_str(&text_cell(11, row, &person.position, style));
-                sheet.push_str(&text_cell(12, row, &person.rank, style));
+                sheet.push_str(&text_cell(layout.out(11), row, &person.position, style));
+                sheet.push_str(&text_cell(layout.out(12), row, &person.rank, style));
                 sheet.push_str(&text_cell(
-                    13,
+                    layout.out(13),
                     row,
                     &format_full_name(&person.full_name),
                     style,
                 ));
-                sheet.push_str(&text_cell(14, row, &person.duties, style));
-                sheet.push_str(&text_cell(15, row, &person.location, style));
-                sheet.push_str(&text_cell(16, row, &person.note, style));
-                // R is hidden and repeats the section on every personnel row so formulas
-                // stay correct while A:K visually match the merged reference layout.
-                sheet.push_str(&text_cell(17, row, &block.section, 0));
-                // S marks the first occurrence of every person in a crew. This
+                sheet.push_str(&text_cell(layout.out(14), row, &person.duties, style));
+                sheet.push_str(&text_cell(layout.out(15), row, &person.location, style));
+                sheet.push_str(&text_cell(layout.out(16), row, &person.note, style));
+                // Repeat the section on every personnel row for the summary formulas.
+                sheet.push_str(&text_cell(layout.out(17), row, &block.section, 0));
+                // Mark the first occurrence of every person in a crew. This
                 // keeps the visible summary formula simple and compatible with
                 // desktop Excel while still preventing duplicate P.I.B. counts.
                 let unique_crew_person = block.kind == BlockKind::Crew
-                    && !person.full_name.is_empty()
-                    && seen_crew_people.insert(person_key(&person.full_name));
+                    && !person.counted_name().is_empty()
+                    && seen_crew_people.insert(person_key(person.counted_name()));
                 sheet.push_str(&shared_formula_cell(
-                    18,
+                    layout.out(18),
                     row,
                     &unique_formula,
                     range,
                     formula_id,
                     FormulaCache::Number(i64::from(unique_crew_person)),
                 ));
-                // T is a stable crew-header marker. It is 1 exactly once per crew,
+                // A stable header marker is 1 exactly once per crew,
                 // so exported crew totals never depend on merged visible cells.
                 sheet.push_str(&number_cell(
-                    19,
+                    layout.out(19),
                     row,
                     i64::from(block.kind == BlockKind::Crew && offset == 0),
                     0,
                 ));
                 // Semantic category is independent of its editable display name.
-                sheet.push_str(&text_cell(20, row, kind_code(block.kind), 0));
+                sheet.push_str(&text_cell(layout.out(20), row, kind_code(block.kind), 0));
                 let acting = block.kind == BlockKind::TemporaryActing
                     || (block.kind == BlockKind::Temporary && is_tvo_position(&person.position));
                 sheet.push_str(&shared_formula_cell(
-                    21,
+                    layout.out(21),
                     row,
                     &acting_formula,
                     range,
@@ -1294,7 +1392,7 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
                 // Shared formulas keep large workbooks small; splitting text
                 // normalization keeps each formula below Excel's nesting limit.
                 sheet.push_str(&shared_formula_cell(
-                    22,
+                    layout.out(22),
                     row,
                     &normalized_position_formula,
                     range,
@@ -1302,24 +1400,32 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
                     FormulaCache::Text(&normalize_tvo_spaces(&person.position)),
                 ));
                 sheet.push_str(&shared_formula_cell(
-                    23,
+                    layout.out(23),
                     row,
                     &canonical_name_formula,
                     range,
                     formula_id + 3,
-                    FormulaCache::Text(&person_key(&person.full_name)),
+                    FormulaCache::Text(&person_key(person.counted_name())),
                 ));
                 if let Some(parent) = &block.parent {
-                    sheet.push_str(&text_cell(24, row, &parent.id, 0));
-                    sheet.push_str(&number_cell(25, row, i64::from(parent.strength), 0));
-                    sheet.push_str(&text_cell(26, row, &block.name, 0));
-                }
-                if with_readiness {
-                    sheet.push_str(&text_cell(
-                        CREW_READINESS_COLUMN,
+                    sheet.push_str(&text_cell(layout.out(24), row, &parent.id, 0));
+                    sheet.push_str(&number_cell(
+                        layout.out(25),
                         row,
-                        if offset == 0 { &block.readiness } else { "" },
-                        style,
+                        i64::from(parent.strength),
+                        0,
+                    ));
+                    sheet.push_str(&text_cell(layout.out(26), row, &block.name, 0));
+                }
+                if let Some(origin) = person.attached_from.as_deref() {
+                    sheet.push_str(&text_cell(layout.out(ATTACHED_FROM_COLUMN), row, origin, 0));
+                }
+                if person.exclude_from_counts {
+                    sheet.push_str(&text_cell(
+                        layout.out(EXCLUDE_FROM_COUNTS_COLUMN),
+                        row,
+                        "1",
+                        0,
                     ));
                 }
                 sheet.push_str("</row>");
@@ -1331,7 +1437,7 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
     }
 
     let summary_row = data_end + 3;
-    write_summary(&mut sheet, summary_row, data_end, request, schema)?;
+    write_summary(&mut sheet, summary_row, data_end, request, schema, layout)?;
     sheet.push_str("</sheetData>");
     sheet.push_str(&format!(
         "<mergeCells count=\"{}\">{}</mergeCells>",
@@ -1349,14 +1455,10 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let mut format_range = rows_for("A", "Q");
-    if with_readiness {
-        format_range.push(' ');
-        format_range.push_str(&rows_for(&readiness_col, &readiness_col));
-    }
+    let format_range = rows_for("A", &last_visible);
     let lookup = format!("IFERROR(LOOKUP(2,1/($I${anchor}:$I{anchor}&lt;&gt;&quot;&quot;),$I${anchor}:$I{anchor}),&quot;&quot;)");
     sheet.push_str(&format!(
-        "<conditionalFormatting sqref=\"{format_range}\"><cfRule type=\"expression\" dxfId=\"8\" priority=\"1\"><formula>AND($U{anchor}=&quot;crew&quot;,{lookup}=&quot;Працюючий&quot;)</formula></cfRule><cfRule type=\"expression\" dxfId=\"4\" priority=\"2\"><formula>AND($U{anchor}=&quot;crew&quot;,{lookup}=&quot;Формується&quot;)</formula></cfRule><cfRule type=\"expression\" dxfId=\"9\" priority=\"3\"><formula>AND($U{anchor}=&quot;crew&quot;,{lookup}=&quot;Не активний&quot;)</formula></cfRule></conditionalFormatting>"
+        "<conditionalFormatting sqref=\"{format_range}\"><cfRule type=\"expression\" dxfId=\"8\" priority=\"1\"><formula>AND(${kind}{anchor}=&quot;crew&quot;,{lookup}=&quot;Працюючий&quot;)</formula></cfRule><cfRule type=\"expression\" dxfId=\"4\" priority=\"2\"><formula>AND(${kind}{anchor}=&quot;crew&quot;,{lookup}=&quot;Формується&quot;)</formula></cfRule><cfRule type=\"expression\" dxfId=\"9\" priority=\"3\"><formula>AND(${kind}{anchor}=&quot;crew&quot;,{lookup}=&quot;Не активний&quot;)</formula></cfRule></conditionalFormatting>"
     ));
 
     let mut validations = Vec::new();
@@ -1386,18 +1488,18 @@ fn build_bcs_sheet(request: &PreparedRequest, schema: &Schema) -> Result<String,
             )?);
         }
         validations.push(inline_data_validation(
-            &crew_cells("K"),
+            &crew_cells(&col(10)),
             UAV_TYPES.iter().copied(),
             "Оберіть тип БпАК зі списку.",
         )?);
     }
     validations.push(data_validation(
-        &rows_for("M", "M"),
-        &format!("$R$3:${}$3", column(17 + RANKS.len() - 1)),
+        &rows_for(&col(12), &col(12)),
+        &format!("${}$3:${}$3", col(17), col(17 + RANKS.len() - 1)),
         "Оберіть військове звання зі списку.",
     ));
     validations.push(inline_data_validation(
-        &rows_for("P", "P"),
+        &rows_for(&col(15), &col(15)),
         schema.locations.iter().map(String::as_str),
         "Оберіть місце зі списку.",
     )?);
@@ -1446,26 +1548,32 @@ fn data_validation(cells: &str, formula: &str, error: &str) -> String {
     )
 }
 
-fn countifs_formula(data_end: usize, extra_pairs: &[(&str, &str)], exclude_absent: bool) -> String {
-    let mut formula = format!("COUNTIFS($X$7:$X${data_end},\"?*\"");
-    for (column, criterion) in extra_pairs {
+fn countifs_formula(
+    layout: BcsColumns,
+    data_end: usize,
+    extra_pairs: &[(usize, &str)],
+    exclude_absent: bool,
+) -> String {
+    let name_key = column(layout.out(23));
+    let place = column(layout.out(15));
+    let mut formula = format!("COUNTIFS(${name_key}$7:${name_key}${data_end},\"?*\"");
+    for &(index, criterion) in extra_pairs {
+        let column = column(layout.out(index));
         formula.push_str(&format!(
-            ",$${column}$$7:$${column}$${data_end},\"{}\"",
+            ",${column}$7:${column}${data_end},\"{}\"",
             formula_text(criterion)
         ));
     }
     if exclude_absent {
         for location in ABSENT_LOCATIONS {
             formula.push_str(&format!(
-                ",$P$7:$P${data_end},\"{}\"",
+                ",${place}$7:${place}${data_end},\"{}\"",
                 formula_text(&format!("<>{location}"))
             ));
         }
     }
     formula.push(')');
-    // The doubled dollar signs above make the format string readable. OOXML
-    // formulas themselves need a single dollar sign.
-    formula.replace("$$", "$")
+    formula
 }
 
 fn formula_text(value: &str) -> String {
@@ -1507,22 +1615,26 @@ fn crew_status_group(status: &str) -> &'static str {
     }
 }
 
-fn crew_status_formulas(data_end: usize) -> (String, String, String) {
-    let crew_count = crew_count_formula(data_end);
-    let forming = format!("COUNTIFS($T$7:$T${data_end},1,$I$7:$I${data_end},\"Формується\")");
+fn crew_status_formulas(layout: BcsColumns, data_end: usize) -> (String, String, String) {
+    let crew = column(layout.out(19));
+    let crew_count = crew_count_formula(layout, data_end);
+    let forming =
+        format!("COUNTIFS(${crew}$7:${crew}${data_end},1,$I$7:$I${data_end},\"Формується\")");
     let working = format!(
-        "COUNTIFS($T$7:$T${data_end},1,$I$7:$I${data_end},\"Працюючий\")+COUNTIFS($T$7:$T${data_end},1,$I$7:$I${data_end},\"Активний\")"
+        "COUNTIFS(${crew}$7:${crew}${data_end},1,$I$7:$I${data_end},\"Працюючий\")+COUNTIFS(${crew}$7:${crew}${data_end},1,$I$7:$I${data_end},\"Активний\")"
     );
     let inactive = format!("({crew_count})-({forming})-({working})");
     (forming, working, inactive)
 }
 
-fn crew_count_formula(data_end: usize) -> String {
-    format!("SUM($T$7:$T${data_end})")
+fn crew_count_formula(layout: BcsColumns, data_end: usize) -> String {
+    let crew = column(layout.out(19));
+    format!("SUM(${crew}$7:${crew}${data_end})")
 }
 
-fn crew_personnel_formula(data_end: usize) -> String {
-    format!("SUM($S$7:$S${data_end})")
+fn crew_personnel_formula(layout: BcsColumns, data_end: usize) -> String {
+    let first_person = column(layout.out(18));
+    format!("SUM(${first_person}$7:${first_person}${data_end})")
 }
 
 fn write_summary(
@@ -1531,12 +1643,14 @@ fn write_summary(
     data_end: usize,
     request: &PreparedRequest,
     schema: &Schema,
+    layout: BcsColumns,
 ) -> Result<(), String> {
+    let [aircraft, crew, acting, name_key] = [10, 19, 21, 23].map(|i| column(layout.out(i)));
     let all_people = request
         .blocks
         .iter()
         .flat_map(|block| block.people.iter().map(move |person| (block, person)))
-        .filter(|(_, person)| !person.full_name.is_empty())
+        .filter(|(_, person)| !person.counted_name().is_empty())
         .collect::<Vec<_>>();
     let temp_acting = |block: &&PreparedBlock, person: &&PersonInput| {
         block.kind == BlockKind::TemporaryActing
@@ -1548,21 +1662,23 @@ fn write_summary(
             BlockKind::Temporary | BlockKind::TemporaryActing
         )
     };
-    let is_own = |block: &&PreparedBlock| !is_external_kind(block.kind);
+    let is_own = |block: &&PreparedBlock, person: &&PersonInput| {
+        !is_external_kind(block.kind) && person.attached_from.is_none()
+    };
     let by_list = all_people
         .iter()
-        .filter(|(block, person)| is_own(block) || temp_acting(block, person))
+        .filter(|(block, person)| is_own(block, person) || temp_acting(block, person))
         .count() as i64;
     let present = all_people
         .iter()
         .filter(|(block, person)| {
-            is_own(block) && !ABSENT_LOCATIONS.contains(&person.location.as_str())
+            is_own(block, person) && !ABSENT_LOCATIONS.contains(&person.location.as_str())
         })
         .count() as i64;
     let count_own_location = |location: &str| {
         all_people
             .iter()
-            .filter(|(block, person)| is_own(block) && person.location == location)
+            .filter(|(block, person)| is_own(block, person) && person.location == location)
             .count() as i64
     };
     let count_all_location = |location: &str| {
@@ -1572,44 +1688,42 @@ fn write_summary(
             .count() as i64
     };
 
-    let own_normal_formula = countifs_formula(
-        data_end,
-        &[
-            ("U", "<>attached"),
-            ("U", "<>operationalSubordination"),
-            ("U", "<>temporary"),
-            ("U", "<>temporaryActing"),
-        ],
-        false,
+    // Match the cached totals without changing the hidden crew category.
+    // Keep legacy sheets free of references to an unused origin column.
+    let mut own_criteria = vec![
+        (20, "<>attached"),
+        (20, "<>operationalSubordination"),
+        (20, "<>temporary"),
+        (20, "<>temporaryActing"),
+    ];
+    let mut attached_formula = countifs_formula(layout, data_end, &[(20, "attached")], false);
+    if all_people
+        .iter()
+        .any(|(block, person)| block.kind == BlockKind::Crew && person.attached_from.is_some())
+    {
+        own_criteria.push((ATTACHED_FROM_COLUMN, ""));
+        attached_formula.push('+');
+        attached_formula.push_str(&countifs_formula(
+            layout,
+            data_end,
+            &[(20, "crew"), (ATTACHED_FROM_COLUMN, "?*")],
+            false,
+        ));
+    }
+    let own_normal_formula = countifs_formula(layout, data_end, &own_criteria, false);
+    let temp_acting_formula = format!(
+        "SUMIFS(${acting}$7:${acting}${data_end},${name_key}$7:${name_key}${data_end},\"?*\")"
     );
-    let temp_acting_formula = format!("SUMIFS($V$7:$V${data_end},$X$7:$X${data_end},\"?*\")");
     let temporary_formula = format!(
         "{}+{}",
-        countifs_formula(data_end, &[("U", "temporary")], false),
-        countifs_formula(data_end, &[("U", "temporaryActing")], false),
+        countifs_formula(layout, data_end, &[(20, "temporary")], false),
+        countifs_formula(layout, data_end, &[(20, "temporaryActing")], false),
     );
-    let present_normal_formula = countifs_formula(
-        data_end,
-        &[
-            ("U", "<>attached"),
-            ("U", "<>operationalSubordination"),
-            ("U", "<>temporary"),
-            ("U", "<>temporaryActing"),
-        ],
-        true,
-    );
+    let present_normal_formula = countifs_formula(layout, data_end, &own_criteria, true);
     let own_location_formula = |location: &str| {
-        countifs_formula(
-            data_end,
-            &[
-                ("P", location),
-                ("U", "<>attached"),
-                ("U", "<>operationalSubordination"),
-                ("U", "<>temporary"),
-                ("U", "<>temporaryActing"),
-            ],
-            false,
-        )
+        let mut criteria = own_criteria.clone();
+        criteria.insert(0, (15, location));
+        countifs_formula(layout, data_end, &criteria, false)
     };
     let main = vec![
         (
@@ -1657,17 +1771,20 @@ fn write_summary(
         ),
         (
             "Прикомандировані".to_string(),
-            Some(countifs_formula(data_end, &[("U", "attached")], false)),
+            Some(attached_formula),
             all_people
                 .iter()
-                .filter(|(block, _)| block.kind == BlockKind::Attached)
+                .filter(|(block, person)| {
+                    block.kind == BlockKind::Attached || person.attached_from.is_some()
+                })
                 .count() as i64,
         ),
         (
             "Оперативне підпорядкування".to_string(),
             Some(countifs_formula(
+                layout,
                 data_end,
-                &[("U", "operationalSubordination")],
+                &[(20, "operationalSubordination")],
                 false,
             )),
             all_people
@@ -1709,8 +1826,8 @@ fn write_summary(
         .map(|(_, person)| person_key(&person.full_name))
         .collect::<HashSet<_>>()
         .len() as i64;
-    let crew_personnel_formula = crew_personnel_formula(data_end);
-    let crew_count_formula = crew_count_formula(data_end);
+    let crew_personnel_formula = crew_personnel_formula(layout, data_end);
+    let crew_count_formula = crew_count_formula(layout, data_end);
     let total_crews = request
         .blocks
         .iter()
@@ -1756,13 +1873,14 @@ fn write_summary(
         functional.push((
             format!("Екіпажів — {uav_type}"),
             format!(
-                "COUNTIFS($T$7:$T${data_end},1,$K$7:$K${data_end},\"{}\")",
+                "COUNTIFS(${crew}$7:${crew}${data_end},1,${aircraft}$7:${aircraft}${data_end},\"{}\")",
                 formula_text(uav_type)
             ),
             crew_count,
         ));
     }
-    let (forming_formula, working_formula, inactive_formula) = crew_status_formulas(data_end);
+    let (forming_formula, working_formula, inactive_formula) =
+        crew_status_formulas(layout, data_end);
     functional.push((
         "Екіпажів — Формуються".to_string(),
         forming_formula.clone(),
@@ -1801,14 +1919,15 @@ fn write_summary(
         functional.push((
             block.section.clone(),
             countifs_formula(
+                layout,
                 data_end,
                 &[
-                    ("R", &literal_criterion(&block.section)),
-                    ("U", "<>crew"),
-                    ("U", "<>attached"),
-                    ("U", "<>operationalSubordination"),
-                    ("U", "<>temporary"),
-                    ("U", "<>temporaryActing"),
+                    (17, &literal_criterion(&block.section)),
+                    (20, "<>crew"),
+                    (20, "<>attached"),
+                    (20, "<>operationalSubordination"),
+                    (20, "<>temporary"),
+                    (20, "<>temporaryActing"),
                 ],
                 true,
             ),
@@ -1822,13 +1941,16 @@ fn write_summary(
     sheet.push_str(&format!(
         "<row r=\"{summary}\" ht=\"25\" customHeight=\"1\">{}{}</row>",
         text_cell(5, summary, &format!("БЧС {}:", request.unit_name), 5),
-        text_cell(9, summary, "БЧС по функціоналу:", 5)
+        text_cell(layout.out(9), summary, "БЧС по функціоналу:", 5)
     ));
     // The third title is appended separately to keep the format string readable.
     let insert_at = sheet
         .rfind("</row>")
         .ok_or_else(|| "Не вдалося сформувати підсумок.".to_string())?;
-    sheet.insert_str(insert_at, &text_cell(12, summary, "Де знаходиться", 5));
+    sheet.insert_str(
+        insert_at,
+        &text_cell(layout.out(12), summary, "Де знаходиться", 5),
+    );
 
     let row_count = main
         .len()
@@ -1846,14 +1968,14 @@ fn write_summary(
             }
         }
         if let Some((label, formula, cached)) = functional.get(index) {
-            sheet.push_str(&text_cell(9, row, label, 3));
-            sheet.push_str(&formula_cell(10, row, formula, *cached, 3));
+            sheet.push_str(&text_cell(layout.out(9), row, label, 3));
+            sheet.push_str(&formula_cell(layout.out(10), row, formula, *cached, 3));
         }
         if let Some(location) = schema.locations.get(index) {
             let cached = count_all_location(location);
-            let formula = countifs_formula(data_end, &[("P", location)], false);
-            sheet.push_str(&text_cell(12, row, location, 3));
-            sheet.push_str(&formula_cell(13, row, &formula, cached, 3));
+            let formula = countifs_formula(layout, data_end, &[(15, location)], false);
+            sheet.push_str(&text_cell(layout.out(12), row, location, 3));
+            sheet.push_str(&formula_cell(layout.out(13), row, &formula, cached, 3));
         } else if index == schema.locations.len() {
             let cached = all_people
                 .iter()
@@ -1864,18 +1986,19 @@ fn write_summary(
             let known_total = schema
                 .locations
                 .iter()
-                .map(|location| countifs_formula(data_end, &[("P", location)], false))
+                .map(|location| countifs_formula(layout, data_end, &[(15, location)], false))
                 .collect::<Vec<_>>()
                 .join("+");
-            let formula = format!("COUNTIF($X$7:$X${data_end},\"?*\")-({known_total})");
-            sheet.push_str(&text_cell(12, row, "Не вказано / інше", 3));
-            sheet.push_str(&formula_cell(13, row, &formula, cached, 3));
+            let formula =
+                format!("COUNTIF(${name_key}$7:${name_key}${data_end},\"?*\")-({known_total})");
+            sheet.push_str(&text_cell(layout.out(12), row, "Не вказано / інше", 3));
+            sheet.push_str(&formula_cell(layout.out(13), row, &formula, cached, 3));
         } else if index == schema.locations.len() + 1 {
-            sheet.push_str(&text_cell(12, row, "Загалом", 3));
+            sheet.push_str(&text_cell(layout.out(12), row, "Загалом", 3));
             sheet.push_str(&formula_cell(
-                13,
+                layout.out(13),
                 row,
-                &format!("COUNTIF($X$7:$X${data_end},\"?*\")"),
+                &format!("COUNTIF(${name_key}$7:${name_key}${data_end},\"?*\")"),
                 all_people.len() as i64,
                 3,
             ));
@@ -2714,17 +2837,23 @@ mod tests {
     fn crew_formulas_handle_blank_rows_and_active_status_without_false_inactive_count() {
         assert_eq!(crew_status_group("Активний"), "working");
 
-        assert_eq!(crew_personnel_formula(11), "SUM($S$7:$S$11)");
-        assert_eq!(crew_count_formula(11), "SUM($T$7:$T$11)");
+        assert_eq!(
+            crew_personnel_formula(BcsColumns(false), 11),
+            "SUM($S$7:$S$11)"
+        );
+        assert_eq!(crew_count_formula(BcsColumns(false), 11), "SUM($T$7:$T$11)");
 
-        let (forming, working, inactive) = crew_status_formulas(11);
+        let (forming, working, inactive) = crew_status_formulas(BcsColumns(false), 11);
         assert_eq!(
             working,
             "COUNTIFS($T$7:$T$11,1,$I$7:$I$11,\"Працюючий\")+COUNTIFS($T$7:$T$11,1,$I$7:$I$11,\"Активний\")"
         );
         assert_eq!(
             inactive,
-            format!("({})-({forming})-({working})", crew_count_formula(11))
+            format!(
+                "({})-({forming})-({working})",
+                crew_count_formula(BcsColumns(false), 11)
+            )
         );
         assert!(inactive.ends_with(&format!("-({working})")));
     }
@@ -2782,11 +2911,10 @@ mod tests {
     }
 
     #[test]
-    fn readiness_round_trip_keeps_hidden_helpers_original_formulas_and_summary_counts() {
+    fn readiness_after_status_preserves_formulas_and_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         for kind in [StructureType::Company, StructureType::Battalion] {
             let mut paths = Vec::new();
-            let mut old_formulas = Vec::new();
             for ready in [None, Some("БГ"), Some("Не БГ")] {
                 let mut structure = blocks();
                 if kind == StructureType::Battalion {
@@ -2813,35 +2941,38 @@ mod tests {
                 )
                 .unwrap();
                 let sheet = read_entry(&path, "xl/worksheets/sheet1.xml");
-                assert!(sheet
-                    .contains(r#"<col min="18" max="36" width="0" hidden="1" customWidth="1"/>"#));
-                assert!(sheet.contains("<formula1>$R$3:$AJ$3</formula1>"));
-                let formulas: Vec<_> = sheet
-                    .split("<f>")
-                    .skip(1)
-                    .map(|s| s.split_once("</f>").unwrap().0.to_owned())
-                    .collect();
-                assert!(!formulas.is_empty());
                 if ready.is_some() {
-                    assert_eq!(old_formulas, formulas);
                     assert!(
-                        sheet.contains(r#"<col min="37" max="37" width="12" customWidth="1"/>"#)
+                        sheet.contains(r#"<col min="10" max="10" width="12" customWidth="1"/>"#)
                     );
-                    assert!(sheet.contains(r#"mergeCell ref="AK4:AK5""#));
+                    assert!(sheet.contains(r#"<col min="19" max="37" width="0" hidden="1""#));
+                    assert!(sheet.contains(r#"mergeCell ref="J4:J5""#));
+                    assert!(sheet.contains(r#"mergeCell ref="A6:R6""#));
+                    assert!(sheet.contains(&text_cell(9, 4, "БГ", 3)));
+                    assert!(sheet.contains(&text_cell(10, 4, "Назва БпАК", 3)));
+                    assert!(sheet.contains(&text_cell(14, 4, "П.І.Б.", 3)));
                     assert!(sheet.contains("БГ,Не БГ"));
+                    assert!(sheet.contains("<formula1>$S$3:$AK$3</formula1>"));
+                    assert!(sheet.contains("SUM($T$7:$T$"));
+                    assert!(sheet.contains("SUM($U$7:$U$"));
+                    assert!(sheet.contains("SUMIFS($W$7:$W$"));
+                    assert!(sheet.contains("COUNTIFS($Y$7:$Y$"));
+                    assert!(sheet.contains("$Q$7:$Q$"));
+                    assert!(sheet.contains("$V$7:$V$"));
+                    assert!(sheet.contains("COUNTIFS($U$7:$U$"));
+                    assert!(sheet.contains(",$L$7:$L$"));
                     // A battalion keeps the two management places before this crew.
                     let first = if kind == StructureType::Company {
                         7
                     } else {
                         10
                     };
-                    assert!(
-                        sheet.contains(&format!(r#"mergeCell ref="AK{first}:AK{}""#, first + 2))
-                    );
+                    assert!(sheet.contains(&format!(r#"mergeCell ref="J{first}:J{}""#, first + 2)));
                 } else {
                     assert!(!sheet.contains(r#"<col min="37""#));
                     assert!(!sheet.contains(r#"r="AK"#));
-                    old_formulas = formulas;
+                    assert!(sheet.contains(r#"<col min="18" max="36" width="0" hidden="1""#));
+                    assert!(sheet.contains("<formula1>$R$3:$AJ$3</formula1>"));
                 }
                 let imported =
                     crate::editor_import::import_bcs_editor(path.to_string_lossy().into_owned())

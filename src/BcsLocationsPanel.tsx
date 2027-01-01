@@ -61,7 +61,7 @@ function groupedRows(personnel: EditorPersonnelRow[]) {
   const groups = new Map<string, EditorPersonnelRow[]>();
   const roster = [];
   for (const row of personnel) {
-    if (!row.person.fullName.trim() || row.block.battalionDisabled || row.block.kind === "unassigned") continue;
+    if (row.person.excludeFromCounts || !row.person.fullName.trim() || row.block.battalionDisabled || row.block.kind === "unassigned") continue;
     roster.push(row);
     const name = row.person.housingLocation ?? "";
     const group = groups.get(name);

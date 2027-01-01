@@ -1,3 +1,4 @@
+import { personnelCategory } from "./structure";
 import { recoverPbdImportNotes } from "./pbdImportNotes";
 import { journalDate } from "./documentDate";
 import { restoreReportFragments, type ReportFragment } from "./reportFragments";
@@ -313,7 +314,7 @@ export function pbdParticipants(data: BcsEditorData): PbdParticipant[] {
     id: row.key + "|" + row.person.fullName.trim(),
     fullName: row.person.fullName, rank: row.person.rank, position: row.person.position,
     callsign: row.person.callsign ?? "", unitName: row.block.name,
-    category: row.block.kind === "attached" ? "attached" : row.block.kind === "operationalSubordination" ? "operational" : row.block.kind === "temporary" || row.block.kind === "temporaryActing" ? "temporary" : "regular",
+    category: personnelCategory(row.block, row.person),
   }));
 }
 

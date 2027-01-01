@@ -203,9 +203,14 @@ fn a_record_with_one_optional_field_is_not_a_vacancy() {
         "callsign",
         "phone",
         "attachedFrom",
+        "excludeFromCounts",
     ] {
         let mut input = json!({"blockId": "m"});
-        input[field] = json!("123");
+        input[field] = if field == "excludeFromCounts" {
+            json!(true)
+        } else {
+            json!("123")
+        };
         let error = export_filled(request(
             &path,
             vec![block("m", "companyManagement", "Управління роти", 2)],
@@ -299,7 +304,7 @@ fn unicode_blank_minimum_fields_cannot_bypass_filled_export_validation() {
 
 #[test]
 fn dynamic_helper_formulas_stay_within_excels_nesting_limit() {
-    let (spaces, acting) = temporary_acting_formulas(7);
+    let (spaces, acting) = temporary_acting_formulas(7, BcsColumns(false));
     let name = format!("TRIM({})", whitespace_formula("$N7"));
     for formula in [spaces, acting, name] {
         let mut quoted = false;
@@ -332,6 +337,8 @@ fn blank_template_counts_only_canonical_names_with_at_least_one_character() {
     let sheet = xml(&path);
     assert_eq!(total(&sheet, "По списку"), 0);
     assert_eq!(total(&sheet, "Загалом"), 0);
+    assert!(!sheet.contains(EXCLUDE_FROM_COUNTS_MARKER));
+    assert!(!sheet.contains("$AM"));
     assert!(sheet.contains("COUNTIFS($X$7:$X$9,&quot;?*&quot;"));
     assert!(sheet.contains("COUNTIF($X$7:$X$9,&quot;?*&quot;)"));
     assert!(!sheet.contains("$X$7:$X$9,&quot;&lt;&gt;&quot;"));
@@ -678,4 +685,221 @@ fn full_battalion_export_keeps_every_child_and_person_in_editor_order_across_all
     assert_eq!(total(&sheet, "Загалом"), 1200);
     assert_eq!(total(&sheet, "Група Б"), 600);
     assert_eq!(sheet.matches(BATTALION_HEADING_MARKER).count(), 13); // R1 and 12 bands
+}
+
+#[test]
+fn attached_crew_members_keep_crew_slots_and_separate_personnel_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("attachments.xlsx");
+    for ready in [false, true] {
+        let mut crew = block("c", "crew", "Екіпаж", 3);
+        if ready {
+            crew["readiness"] = json!("БГ");
+        }
+        let mut member = person("c", "ТЕСТ-А Іван", "");
+        member["attachedFrom"] = json!("  Рота А  ");
+        member["note"] = json!("Перша примітка");
+        let mut absent = person("c", "ТЕСТ-Б Петро", "");
+        absent["attachedFrom"] = json!("Рота Б");
+        absent["location"] = json!("ЛІК");
+        let mut attached = person("a", "ТЕСТ-В Юрій", "");
+        attached["attachedFrom"] = json!("Рота В");
+        export_filled(request(
+            &path,
+            vec![
+                block("m", "companyManagement", "Управління роти", 1),
+                crew,
+                block("a", "attached", "Прикомандировані", 1),
+            ],
+            vec![
+                person("m", "ТЕСТ-М Іван", ""),
+                person("c", "ТЕСТ-С Іван", ""),
+                member,
+                absent,
+                attached,
+            ],
+        ))
+        .unwrap();
+        let sheet = xml(&path);
+        assert_eq!(total(&sheet, "По списку"), 2);
+        assert_eq!(total(&sheet, "В наявності"), 2);
+        assert_eq!(total(&sheet, "Шпиталь"), 0);
+        assert_eq!(total(&sheet, "Прикомандировані"), 3);
+        assert_eq!(total(&sheet, "Екіпажів (ос-загально)"), 3);
+        assert_eq!(total(&sheet, "Загалом"), 5);
+        assert_eq!(total(&sheet, "ЛІК"), 1);
+        assert!(sheet.contains(r#"max="38" width="0" hidden="1""#));
+        assert!(sheet.contains("$AL$7:$AL$11,&quot;?*&quot;"));
+        assert!(sheet.contains("$AL$7:$AL$11,&quot;&quot;"));
+        assert!(sheet.contains(&text_cell(37, 4, "__BCS_ATTACHED_FROM_V1", 0)));
+        assert!(sheet.contains(&text_cell(37, 8, "Рота А", 0)));
+        assert!(sheet.contains(&text_cell(37, 11, "Рота В", 0)));
+        assert!(sheet.contains(&text_cell(20 + usize::from(ready), 8, "crew", 0)));
+        assert!(sheet.contains(&text_cell(
+            16 + usize::from(ready),
+            8,
+            "Перша примітка\nПрикомандирований з Рота А",
+            171,
+        )));
+        assert_eq!(sheet.matches("Прикомандирований з Рота А").count(), 1);
+        assert_eq!(sheet.matches("ТЕСТ-А Іван").count(), 1);
+    }
+}
+
+#[test]
+fn attachment_notes_allow_a_full_manual_comment_and_reject_invalid_origins() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("origins.xlsx");
+    let blocks = vec![
+        block("m", "companyManagement", "Управління роти", 1),
+        block("c", "crew", "Екіпаж", 1),
+    ];
+    let mut member = person("c", "ТЕСТ-А Іван", "");
+    let note = "Т".repeat(250);
+    let origin = "В".repeat(250);
+    member["note"] = json!(note);
+    member["attachedFrom"] = json!(origin);
+    export_filled(request(
+        &path,
+        blocks.clone(),
+        vec![json!({"blockId":"m"}), member.clone()],
+    ))
+    .unwrap();
+    let sheet = xml(&path);
+    assert!(sheet.contains(&format!("{note}\nПрикомандирований з {origin}")));
+    assert!(sheet.contains(r#"<row r="7" ht="348" customHeight="1">"#));
+    for invalid in ["А\nБ".to_string(), "А".repeat(251)] {
+        member["attachedFrom"] = json!(invalid);
+        let err = export_filled(request(
+            &path,
+            blocks.clone(),
+            vec![json!({"blockId":"m"}), member.clone()],
+        ))
+        .unwrap_err();
+        assert!(err.contains("Звідки прикомандировано"), "{err}");
+        assert_eq!(xml(&path), sheet);
+    }
+}
+
+#[test]
+fn excluded_people_keep_their_cards_but_not_cached_or_dynamic_personnel_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    for ready in [false, true] {
+        let path = dir.path().join(format!("counts-{ready}.xlsx"));
+        let mut crew = block("c", "crew", "Склад", 2);
+        if ready {
+            crew["readiness"] = json!("БГ");
+        }
+        let mut people = vec![
+            person("c", "ПРИКЛАД Іван", ""),
+            person("c", "ПРИКЛАД Ольга", ""),
+            person("m", "ТЕСТ Петро", ""),
+            person("m", "ТЕСТ Марія", ""),
+            person("t", "МАКЕТ Іван", "ТВО водія"),
+        ];
+        for (i, card) in people.iter_mut().enumerate() {
+            card["excludeFromCounts"] = json!(i != 1);
+            card["housingLocation"] = json!("Дім");
+        }
+        people[0]["attachedFrom"] = json!("Рота А");
+        people[2]["location"] = json!("ВІДП");
+        let mut input = request(
+            &path,
+            vec![
+                crew,
+                block("m", "companyManagement", "Управління роти", 2),
+                block("t", "temporary", "Тимчасово прибулі", 1),
+            ],
+            people,
+        );
+        input.authorized_strength = 9;
+        export_filled(input).unwrap();
+        let sheet = xml(&path);
+        for (label, expected) in [
+            ("По штату", 9),
+            ("По списку", 1),
+            ("В наявності", 1),
+            ("Відпустка", 0),
+            ("Прикомандировані", 0),
+            ("Тимчасово прибулі", 0),
+            ("Тимчасово прибулі з ТВО", 0),
+            ("Екіпажів (ос-загально)", 1),
+            ("Екіпажів (загально)", 1),
+            ("Управління роти", 0),
+            ("ВІДП", 0),
+            ("ПУ", 1),
+            ("Загалом", 1),
+        ] {
+            assert_eq!(total(&sheet, label), expected, "{label}");
+        }
+        assert!(sheet.contains(r#"max="39" width="0" hidden="1""#));
+        assert!(sheet.contains(&text_cell(38, 4, EXCLUDE_FROM_COUNTS_MARKER, 0)));
+        assert!(sheet.contains(&text_cell(38, 7, "1", 0)));
+        assert!(!sheet.contains(r#"r="AM8""#));
+        assert!(sheet.contains(&text_cell(37, 7, "Рота А", 0)));
+        let key = if ready { "Y" } else { "X" };
+        assert!(sheet.contains(&format!(
+            r#"ref="{key}7:{key}11">IF(TRIM($AM7)=&quot;1&quot;,&quot;&quot;,TRIM("#
+        )));
+        assert!(sheet.contains(&format!("COUNTIFS(${key}$7:${key}$11,&quot;?*&quot;")));
+        assert!(sheet.contains(&format!("COUNTIF(${key}$7:${key}$11,&quot;?*&quot;)")));
+        let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
+        let first = rows.iter().find(|row| row.number == 7).unwrap();
+        let layout = BcsColumns(ready);
+        assert_eq!(first.cells[layout.out(13)].value, "ПРИКЛАД Іван");
+        assert_eq!(first.cells[layout.out(18)].value, "0");
+        assert_eq!(first.cells[layout.out(23)].value, "");
+        let (_, residents) = crate::bcs_locations::read_from_archive(&mut archive)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            residents,
+            HashMap::from([(assignment_key("ПРИКЛАД Ольга"), "Дім".into())])
+        );
+        let restored =
+            serde_json::to_value(crate::editor_import::read_bcs_archive(archive).unwrap()).unwrap();
+        let cards = restored["peopleBySlot"].as_object().unwrap();
+        assert_eq!(cards.len(), 5);
+        for card in cards.values() {
+            assert_eq!(
+                card["excludeFromCounts"].as_bool().unwrap_or(false),
+                card["fullName"] != "ПРИКЛАД Ольга"
+            );
+        }
+    }
+}
+
+#[test]
+fn excluded_only_battalion_sections_keep_their_rows_and_staffing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("no-headcount.xlsx");
+    let mut first = person("m", "ТЕСТ Іван", "");
+    first["excludeFromCounts"] = json!(true);
+    let mut second = person("s", "ТЕСТ Петро", "");
+    second["excludeFromCounts"] = json!(true);
+    export_filled(battalion_request(
+        &path,
+        vec![
+            battalion_block(
+                "m",
+                "independent",
+                "Управління батальйону",
+                "management",
+                5,
+                1,
+            ),
+            battalion_block("s", "independent", "Штаб", "staff", 4, 1),
+        ],
+        vec![first, second],
+        9,
+    ))
+    .unwrap();
+    let sheet = xml(&path);
+    assert_eq!(total(&sheet, "По штату"), 9);
+    assert_eq!(total(&sheet, "По списку"), 0);
+    assert_eq!(total(&sheet, "Загалом"), 0);
+    assert!(sheet.contains("IF(TRIM($AM8)=&quot;1&quot;,&quot;&quot;,TRIM("));
+    assert!(sheet.contains("IF(TRIM($AM10)=&quot;1&quot;,&quot;&quot;,TRIM("));
+    assert!(sheet.contains("ТЕСТ Іван") && sheet.contains("ТЕСТ Петро"));
 }

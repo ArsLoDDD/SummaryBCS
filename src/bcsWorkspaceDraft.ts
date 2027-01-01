@@ -127,6 +127,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     const person = record(value);
     if (!person) return null;
     if (["callsign", "phone", "positionIndex"].some((field) => person[field] !== undefined && typeof person[field] !== "string")) return null;
+    if (person.excludeFromCounts !== undefined && typeof person.excludeFromCounts !== "boolean") return null;
     if (person.paymentAliases !== undefined && !validPaymentAliases(person.paymentAliases)) return null;
     if (person.attachedFrom !== undefined && !isValidAttachedFrom(person.attachedFrom)) return null;
     if (person.housingLocation !== undefined && !validLocationName(person.housingLocation)) return null;
@@ -141,6 +142,7 @@ export function restoreWorkspaceDraft(value: unknown): RestoredWorkspace | null 
     try { service = serviceFields(person); } catch { return null; }
     peopleBySlot[key] = {
       ...service,
+      ...(person.excludeFromCounts ? { excludeFromCounts: true } : {}),
       ...(person.housingLocation ? { housingLocation: person.housingLocation } : {}),
       ...(person.paymentAliases ? { paymentAliases: structuredClone(person.paymentAliases) } : {}),
       ...(typeof person.callsign === "string" ? { callsign: person.callsign } : {}),

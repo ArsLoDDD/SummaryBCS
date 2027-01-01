@@ -1019,3 +1019,200 @@ fn housing_merges_companies_and_reads_current_attendance_without_changing_other_
     }
     assert!(!part(&legacy, "xl/workbook.xml").contains("Локації"));
 }
+
+#[test]
+fn summary_housing_moves_clears_and_assigns_people_without_changing_status_or_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [dir.path().join("a.xlsx"), dir.path().join("b.xlsx")];
+    for (i, path) in paths.iter().enumerate() {
+        let mut request = json!({
+            "unitName":format!("Рота {i}"), "reportDate":"01.01.2027",
+            "structureType":"company", "authorizedStrength":3, "outputPath":path,
+            "blocks":[{"id":"m","kind":"companyManagement","name":"Управління роти","slots":3}],
+            "people":[
+                {"blockId":"m","rank":"солдат","fullName":format!("ПЕРШИЙ-{i} Тестовий"),"location":"ПУ"},
+                {"blockId":"m","rank":"солдат","fullName":format!("ДРУГИЙ-{i} Тестовий"),"location":"ВІДП"},
+                {"blockId":"m","rank":"солдат","fullName":format!("ТРЕТІЙ-{i} Тестовий"),"location":"ПУ"}
+            ]
+        });
+        if i == 0 {
+            request["housingLocations"] = json!(["Береза", "Клен"]);
+            for person in request["people"].as_array_mut().unwrap() {
+                person["housingLocation"] = json!("Береза");
+            }
+        }
+        crate::generator::export_filled(serde_json::from_value(request).unwrap()).unwrap();
+    }
+    let source = paths.each_ref().map(|p| fs::read(p).unwrap());
+    let preview = serde_json::to_value(preview_files(&paths).unwrap()).unwrap();
+    let units = &preview["units"];
+    let a = &units[0]["housing"];
+    let b = &units[1]["housing"];
+    assert_eq!(a["locations"], json!(["Береза", "Клен"]));
+    assert_eq!(a["people"][0]["housingLocation"], "Береза");
+    assert_eq!(b["locations"], json!([]));
+    assert_eq!(b["people"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        b["people"][1],
+        json!({
+            "id":"ДРУГИЙ-1 ТЕСТОВИЙ", "fullName":"ДРУГИЙ-1 Тестовий",
+            "status":"ВІДП", "housingLocation":""
+        })
+    );
+
+    let change = |u: usize, i: usize, target: &str| {
+        json!({
+            "unitId":units[u]["id"], "personId":units[u]["housing"]["people"][i]["id"],
+            "housingLocation":target
+        })
+    };
+    let export = |path: &Path, changes: serde_json::Value| {
+        export_request(
+            serde_json::from_value(json!({
+                "paths":paths, "unitOrder":[units[1]["id"], units[0]["id"]],
+                "outputPath":path, "housing":{"locations":["Сосна"], "changes":changes}
+            }))
+            .unwrap(),
+        )
+    };
+    let output = dir.path().join("summary.xlsx");
+    for invalid in [
+        json!([change(0, 0, "Ясен")]),
+        json!([change(0, 0, "Клен"), change(0, 0, "")]),
+        json!([{"unitId":units[0]["id"],"personId":b["people"][0]["id"],"housingLocation":""}]),
+        json!([change(1, 0, "\n")]),
+    ] {
+        assert!(export(&output, invalid).is_err());
+        assert!(!output.exists());
+    }
+    let unedited = dir.path().join("original.xlsx");
+    export(&unedited, json!([])).unwrap();
+    export(
+        &output,
+        json!([
+            change(0, 0, "Клен"),
+            change(0, 1, ""),
+            change(1, 0, "БЕРЕЗА"),
+            change(1, 1, "Сосна")
+        ]),
+    )
+    .unwrap();
+    assert_eq!(source, paths.each_ref().map(|p| fs::read(p).unwrap()));
+    for target in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
+        assert_eq!(part(&output, target), part(&unedited, target));
+    }
+    let mut archive = ZipArchive::new(File::open(&output).unwrap()).unwrap();
+    let (names, links) = crate::bcs_locations::read_from_archive(&mut archive)
+        .unwrap()
+        .unwrap();
+    assert_eq!(names, ["Береза", "Клен", "Сосна"]);
+    assert_eq!(links.len(), 4);
+    assert_eq!(links["ПЕРШИЙ-0 ТЕСТОВИЙ"], "Клен");
+    assert_eq!(links["ТРЕТІЙ-0 ТЕСТОВИЙ"], "Береза");
+    assert_eq!(links["ПЕРШИЙ-1 ТЕСТОВИЙ"], "Береза");
+    assert_eq!(links["ДРУГИЙ-1 ТЕСТОВИЙ"], "Сосна");
+    let rows = xlsx::read_sheet(&mut archive, "Локації").unwrap();
+    assert_eq!(cell(&rows[0], 6).value, "4");
+    assert_eq!(cell(&rows[0], 8).value, "3");
+    assert!(part(&output, "xl/worksheets/sheet3.xml").contains("Відпустка"));
+}
+
+#[test]
+fn summary_housing_can_add_a_first_location_to_legacy_workbooks() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [dir.path().join("a.xlsx"), dir.path().join("b.xlsx")];
+    department_fixture(&paths[0], "А", "Відділення А");
+    department_fixture(&paths[1], "Б", "Відділення Б");
+    let units = parse_collection(&paths).unwrap();
+    assert!(units.iter().all(|unit| unit.housing.is_none()));
+    let id = assignment_key(&units[1].rows[0].full_name);
+    let output = dir.path().join("summary.xlsx");
+    export_request(
+        serde_json::from_value(json!({
+            "paths":paths, "unitOrder":[units[0].id,units[1].id], "outputPath":output,
+            "continuous":true, "battalionName":"Тест",
+            "housing":{"locations":["Клен"],"changes":[
+                {"unitId":units[1].id,"personId":id,"housingLocation":"Клен"}
+            ]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut archive = ZipArchive::new(File::open(&output).unwrap()).unwrap();
+    let (names, links) = crate::bcs_locations::read_from_archive(&mut archive)
+        .unwrap()
+        .unwrap();
+    assert_eq!(names, ["Клен"]);
+    assert_eq!(links, HashMap::from([(id, "Клен".into())]));
+}
+
+#[test]
+fn summary_counts_only_unmarked_people_but_keeps_their_entire_block_and_other_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    let output = dir.path().join("summary.xlsx");
+    let request = json!({
+        "unitName":"Рота А", "reportDate":"01.01.2027", "structureType":"company",
+        "authorizedStrength":6, "outputPath":source,
+        "blocks":[
+            {"id":"m","kind":"companyManagement","name":"Управління роти","slots":1},
+            {"id":"c","kind":"crew","name":"Тест","status":"Працюючий","readiness":"Не БГ",
+                "uavType":"ФПВ","slots":2,"crewActual":1}
+        ],
+        "people":[
+            {"blockId":"m","fullName":"ПРИКЛАД Іван","rank":"капітан","location":"ВІДП","excludeFromCounts":true},
+            {"blockId":"c","fullName":"ТЕСТ Петро","rank":"солдат","location":"ПУ",
+                "attachedFrom":"Рота Б","note":"Підміна","excludeFromCounts":true},
+            {"blockId":"c","fullName":"МАКЕТ Юрій","rank":"солдат","location":"ПУ"}
+        ]
+    });
+    crate::generator::export_filled(serde_json::from_value(request).unwrap()).unwrap();
+    let unit = parse_file(&source).unwrap();
+    let ranks = RankBreakdown::from_rows(&unit.rows);
+    assert_eq!(
+        (
+            ranks.all.total(),
+            ranks.listed.total(),
+            ranks.present.total()
+        ),
+        (1, 1, 1)
+    );
+    for continuous in [false, true] {
+        export_workbook_with_heading(
+            &output,
+            std::slice::from_ref(&unit),
+            continuous,
+            Some("ТЕСТ"),
+        )
+        .unwrap();
+        let xml = part(&output, "xl/worksheets/sheet1.xml");
+        assert!(xml.contains(r#"max="39" width="0" hidden="1""#));
+        assert!(xml.contains(&text_cell(38, 4, EXCLUDE_FROM_COUNTS_MARKER, 0)));
+        for (label, expected) in [
+            ("По штату", 6),
+            ("По списку", 1),
+            ("В наявності", 1),
+            ("Загалом", 1),
+            ("Екіпажів (ос-загально)", 1),
+            ("Екіпажів (загально)", 1),
+            ("Прикомандировані", 0),
+            ("Відпустка", 0),
+        ] {
+            assert_eq!(total(&xml, label), expected, "{label}");
+        }
+        let parsed = parse_file(&output).unwrap();
+        let records: Vec<_> = parsed
+            .rows
+            .iter()
+            .filter(|r| !r.full_name.is_empty())
+            .collect();
+        assert_eq!(records.len(), 3);
+        let record = |name: &str| *records.iter().find(|r| r.full_name == name).unwrap();
+        let crew_member = record("ТЕСТ Петро");
+        assert_eq!(crew_member.readiness, "Не БГ");
+        assert_eq!(crew_member.attached_from, "Рота Б");
+        assert!(crew_member.notes.contains("Підміна"));
+        assert!(crew_member.exclude_from_counts && record("ПРИКЛАД Іван").exclude_from_counts);
+        assert!(!record("МАКЕТ Юрій").exclude_from_counts);
+    }
+}

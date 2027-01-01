@@ -35,7 +35,7 @@ export default function BattalionControls({ value, overview, data, onReorder, se
       onChange={(event) => change(group.id, { enabled: event.target.checked })} />Включити до БЧС</label>
     <div className="battalion-stats" aria-live="polite">
       <strong>У БЧС · {overview.includedCount} з {overview.groups.length} · {overview.personnel} ос.</strong>
-      <span>{!group.enabled ? "Вимкнено. Картки збережені в Даних." : !group.count ? "Порожні підрозділи пропускаються." : "Штат вказується для всього батальйону."}</span>
+      <span>{!group.enabled ? "Вимкнено. Картки збережені в Даних." : !group.included ? "Порожні підрозділи пропускаються." : "Штат вказується для всього батальйону."}</span>
     </div>
     <div className="battalion-actions">
       <button className="bcs-data-button" type="button" onClick={() => setReordering(true)}>

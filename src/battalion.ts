@@ -13,7 +13,7 @@ export function battalionOverview(data: BcsEditorData) {
   const counts = new Map<string, number>();
   for (const person of Object.values(data.peopleBySlot)) {
     if (personHasAnyData(person)) occupied.add(person.blockId);
-    if (person.fullName.trim()) counts.set(person.blockId, (counts.get(person.blockId) ?? 0) + 1);
+    if (!person.excludeFromCounts && person.fullName.trim()) counts.set(person.blockId, (counts.get(person.blockId) ?? 0) + 1);
   }
   const groups = units.map(({ id, name }) => {
     const children = data.blocks.filter((block) => block.battalionUnit === id);

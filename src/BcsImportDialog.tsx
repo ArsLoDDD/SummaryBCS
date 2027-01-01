@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { BATTALION_UNITS, battalionNames } from "./battalion";
-import { readWorkbook, planWorkbookImport, suggestParent, type SummaryUnit, type WorkbookChange, type WorkbookPreview } from "./bcsWorkbookImport";
+import { newCountExclusions, readWorkbook, planWorkbookImport, suggestParent, type SummaryUnit, type WorkbookChange, type WorkbookPreview } from "./bcsWorkbookImport";
 import type { RestoredWorkspace } from "./bcsWorkspaceDraft";
 import { displayCrewDate } from "./crewRegister";
 import { EditorDialog } from "./EditorDialog";
@@ -52,6 +52,13 @@ function Names({ title, names }: { title: string; names: string[] }) {
     <p>{names.join(", ")}</p></details> : null;
 }
 
+export function ImportCountExclusions({ names }: { names: string[] }) {
+  return names.length ? <div className="bcs-import-warning">
+    <p>Після погодження ці люди залишаться в БЧС без урахування в чисельності.</p>
+    <Names title="Переглянути перелік" names={names} />
+  </div> : null;
+}
+
 export function BcsImportDialog({ pending, onClose, onApply }: {
   pending: PendingBattalionImport; onClose: () => void; onApply: (preview: WorkbookPreview) => void;
 }) {
@@ -77,9 +84,11 @@ export function BcsImportDialog({ pending, onClose, onApply }: {
     catch (e) { return { error: e instanceof Error ? e.message : "Перевірте дані імпорту." }; }
   }, [parsed, current, parents, target, approved, historyOnly, enableUnits]);
   const plan = result.preview;
+  const exclusions = useMemo(() => plan && !historyOnly ? newCountExclusions(current.data, plan.restored.data) : [],
+    [plan, current, historyOnly]);
   const canApply = plan && (!historyOnly || plan.confirmed > 0) && (!plan.removed || replace) && (!plan.rows.length || plan.rows.some((r) => !["conflict", "missing"].includes(r.kind)));
   return <EditorDialog title={existing || unitFile ? "Оновлення батальйону" : "Імпорт батальйонного БЧС"} className="bcs-import-dialog"
-    submitLabel={historyOnly ? "Доповнити історію" : plan?.updated ? "Оновити БЧС" : "Імпортувати БЧС"}
+    submitLabel={exclusions.length ? "Погодити й імпортувати" : historyOnly ? "Доповнити історію" : plan?.updated ? "Оновити БЧС" : "Імпортувати БЧС"}
     submitDisabled={!canApply} onClose={onClose} onSubmit={(e) => { e.preventDefault(); if (canApply && plan) onApply(plan); }}>
     <div className="bcs-import-source"><strong>{String(raw.unitName)}</strong><span>БЧС за {displayCrewDate(String(raw.reportDate))}</span></div>
     {unitFile && <div className="bcs-data-field"><span>Основний підрозділ батальйону</span>
@@ -98,7 +107,8 @@ export function BcsImportDialog({ pending, onClose, onApply }: {
     {older && !historyOnly && <p className="bcs-import-warning">Файл давніший за поточний БЧС. Оновляться також картки та розподіл людей. Для внесення минулих статусів залиште «Лише історія».</p>}
     {result.error && <p role="alert" className="bcs-import-warning">{result.error}</p>}
     {plan && <>
-      <div className="bcs-import-totals" aria-live="polite"><span>У файлі <strong>{plan.people}</strong></span>
+      <ImportCountExclusions names={exclusions} />
+      <div className="bcs-import-totals" aria-live="polite"><span>Карток у файлі <strong>{plan.people}</strong></span>
         <span>Статусів за дату файлу <strong>{plan.confirmed}</strong></span>
         <span>Штат батальйону <strong>{plan.restored.draft.authorizedStrength || "не вказано"}</strong></span></div>
       {!historyOnly && plan.updated && <p>Збіг за повним ПІБ. Порожні поля й відсутні люди не видаляють попередні дані.</p>}

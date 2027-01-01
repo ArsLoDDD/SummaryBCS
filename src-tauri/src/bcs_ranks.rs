@@ -100,7 +100,7 @@ impl Counts {
 impl RankBreakdown {
     pub(super) fn from_rows(rows: &[BcsRow]) -> Self {
         let mut ranks = Self::default();
-        for row in rows.iter().filter(|row| !row.full_name.trim().is_empty()) {
+        for row in rows.iter().filter(|row| super::counted(row)) {
             let rank = group(&row.rank);
             ranks.all.record(rank);
             if row_is_own(row) || is_temporary_acting(row) {

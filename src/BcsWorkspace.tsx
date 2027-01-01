@@ -1,4 +1,5 @@
 import { commitInlinePaymentNames } from "./paymentAliases";
+import { arrangeLegacyAttachments, attachmentLabel, tidyAttachmentBlocks, transferRosterCard } from "./bcsAttachments";
 import BcsRankPanel from "./BcsRankPanel";
 import CrewBcsSheet from "./CrewBcsSheet";
 import { crewBcsModel, crewBcsName } from "./crewBcs";
@@ -25,12 +26,11 @@ import { archiveDocument, enqueueArchive } from "./editorArchive";
 import { readArchiveSettings, writeArchiveSettings, type EditorArchiveSettings } from "./editorArchiveSettings";
 import { journalDate } from "./documentDate";
 import { validCrewDate } from "./crewRegister";
-import { BcsImportDialog, type PendingBattalionImport } from "./BcsImportDialog";
-import { readWorkbook, summaryGroups } from "./bcsWorkbookImport";
+import { BcsImportDialog, ImportCountExclusions, type PendingBattalionImport } from "./BcsImportDialog";
+import { newCountExclusions, readWorkbook, summaryGroups } from "./bcsWorkbookImport";
 import { recordServiceDay } from "./serviceHistory";
 import { EditorDialog } from "./EditorDialog";
 import {
-  assignEditorPerson,
   clearEditorSlot,
   normalizeEditorData,
   type EditorPersonnelRow,
@@ -378,7 +378,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   const [notice, setNotice] = useState("");
   const [importWarnings, setImportWarnings] = useState<string[]>([]);
   const [battalionImport, setBattalionImport] = useState<PendingBattalionImport | null>(null);
-  const [pendingImport, setPendingImport] = useState<RestoredWorkspace | null>(null);
+  const [pendingImport, setPendingImport] = useState<{ restored: RestoredWorkspace; exclusions: string[] } | null>(null);
   const [draftLoadBlocked, setDraftLoadBlocked] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [retryDraftOpen, setRetryDraftOpen] = useState(false);
@@ -414,7 +414,12 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     exportBlocks,
   );
   const identities = useMemo(() => rosterIndex(editorData), [editorData]);
-  const rosterError = isEditor ? rosterConflict(editorData, identities) : "";
+  const attachmentError = useMemo(() => {
+    const validBlocks = new Set(blocks.filter((block) => block.kind === "crew" || block.kind === "attached").map((block) => block.id));
+    return people.some((person) => person.attachedFrom && !validBlocks.has(person.blockId))
+      ? "У «Даних» відкрийте «Прикомандировані» й уточніть розміщення людей поза блоком або екіпажем." : "";
+  }, [blocks, people]);
+  const rosterError = isEditor ? rosterConflict(editorData, identities) || attachmentError : "";
   const personValidation = useMemo(() => {
     const missing = new Set<string>();
     let incompleteCount = 0;
@@ -554,7 +559,19 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     // confirmed day across further restarts. Legacy bindings stay unchanged.
     const attendanceDay = follows && draft.followToday && draft.paymentDataDate && draft.paymentDataDate < draft.reportDate
       ? draft.paymentDataDate : draft.reportDate;
-    const restored = adoptRestoredBcsAttendance(data, draft.paymentDataDate, attendanceDay, draft.paymentDataFingerprint, draft.paymentAccounting ?? emptyPaymentBcsAccounting());
+    let roster = data;
+    let fingerprint = draft.paymentDataFingerprint;
+    if (isEditor && Object.values(data.peopleBySlot).some((person) => person.attachedFrom)) {
+      try {
+        roster = arrangeLegacyAttachments(data);
+        // Old payment snapshots derived categories from the block only. Migrate
+        // a matching snapshot, but never confirm a partially typed card.
+        if (fingerprint && (fingerprint === paymentBcsFingerprint(data) || fingerprint === paymentBcsFingerprint({
+          ...data, peopleBySlot: Object.fromEntries(Object.entries(data.peopleBySlot).map(([key, person]) => [key, { ...person, attachedFrom: undefined }])),
+        }))) fingerprint = paymentBcsFingerprint(roster);
+      } catch (cause) { notifyTransient("warning", messageFrom(cause)); }
+    }
+    const restored = adoptRestoredBcsAttendance(roster, draft.paymentDataDate, attendanceDay, fingerprint, draft.paymentAccounting ?? emptyPaymentBcsAccounting());
     setCore({ data: restored.data, commanderByBlock: reconcileCrewCommanders(data, restored.data, draft.commanderByBlock ?? {}), ...restored.binding, ...(!restored.binding.paymentMetadataPending ? { paymentRosterData: restored.data } : {}) });
     setImportWarnings(draft.importWarnings ?? []);
     setFlightPlanByBlock(draft.flightPlanByBlock ?? {});
@@ -859,7 +876,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
   function updatePerson(
     blockId: string,
     index: number,
-    field: keyof Omit<PersonInput, "blockId">,
+    field: keyof Omit<PersonInput, "blockId" | "excludeFromCounts">,
     value: string,
   ) {
     if (blocks.find((block) => block.id === blockId)?.kind === "unassigned") {
@@ -888,16 +905,16 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
     }), field === "location" || field === "rank", field === "location");
   }
 
-  function applyRosterAction(destination?: string) {
+  function applyRosterAction(destination?: string | null) {
     if (!rosterAction) return;
     const { row, kind } = rosterAction;
     try {
       if (editorData.peopleBySlot[row.key] !== row.person) throw new Error("Дані змінилися. Повторно оберіть людину.");
       const source = { blockId: row.block.id, index: row.index };
-      if (kind === "move" && !destination) throw new Error("Виберіть підрозділ для переведення.");
-      const next = destination ? assignEditorPerson(editorData, source, destination, row.person)
+      if (kind === "move" && destination === undefined) throw new Error("Виберіть підрозділ для переведення.");
+      const next = destination !== undefined ? transferRosterCard(editorData, row, destination)
         : clearEditorSlot(editorData, source.blockId, source.index);
-      setEditorData(next);
+      setEditorData(tidyAttachmentBlocks(next));
       setRosterAction(null);
     } catch (error) { setError(messageFrom(error)); }
   }
@@ -936,7 +953,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       setEditorTab("data");
       if (before) onDataTabChange?.("people");
       const summary = before
-        ? `БЧС за ${formatDateForSheet(sourceDate)} опрацьовано. У батальйоні ${rosterIndex(restored.data).byName.size} осіб.`
+        ? `БЧС за ${formatDateForSheet(sourceDate)} опрацьовано. У батальйоні ${Array.from(rosterIndex(restored.data).byName.values()).filter((key) => !restored.data.peopleBySlot[key].excludeFromCounts).length} осіб.`
         : `Імпортовано: ${totalSlots(restored.data.blocks)} місць, ${restored.data.blocks.length} підрозділів, ${restored.data.positions.length} позицій.`;
       setNotice(summary + (backupPath ? " Попередню чернетку збережено в резервній копії." : ""));
     } catch (cause) {
@@ -966,7 +983,8 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
       }
       const restored = readWorkbook(imported, [], editorData);
       const hasCurrentData = unitName.trim() || battalion || Object.values(peopleBySlot).some(personHasAnyData) || positions.length > 0 || !!housingLocations?.length || draftLoadBlocked;
-      if (hasCurrentData) setPendingImport(restored);
+      const exclusions = newCountExclusions(editorData, restored.data);
+      if (hasCurrentData || exclusions.length) setPendingImport({ restored, exclusions });
       else await applyWorkbookImport(restored);
     } catch (cause) {
       setError(messageFrom(cause));
@@ -1113,9 +1131,11 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
         </EditorDialog>}
         {battalionImport && <BcsImportDialog pending={battalionImport} onClose={() => setBattalionImport(null)}
           onApply={({ restored }) => void applyWorkbookImport(restored, battalionImport.before, String(battalionImport.raw.reportDate))} />}
-        {pendingImport && <EditorDialog title="Імпортувати БЧС?" className="editor-confirm-dialog" submitLabel="Імпортувати"
-          onClose={() => setPendingImport(null)} onSubmit={(event) => { event.preventDefault(); void applyWorkbookImport(pendingImport); }}>
-          <p>Файл містить {pendingImport.data.blocks.length} підрозділів і {totalSlots(pendingImport.data.blocks)} місць для людей. Поточні дані будуть замінені. Перед заміною програма збереже їхню зашифровану резервну копію.</p>
+        {pendingImport && <EditorDialog title="Імпортувати БЧС?" className="editor-confirm-dialog"
+          submitLabel={pendingImport.exclusions.length ? "Погодити й імпортувати" : "Імпортувати"}
+          onClose={() => setPendingImport(null)} onSubmit={(event) => { event.preventDefault(); void applyWorkbookImport(pendingImport.restored); }}>
+          <ImportCountExclusions names={pendingImport.exclusions} />
+          <p>Файл містить {pendingImport.restored.data.blocks.length} підрозділів і {totalSlots(pendingImport.restored.data.blocks)} місць для людей. Поточні дані будуть замінені. Перед заміною програма збереже їхню зашифровану резервну копію.</p>
         </EditorDialog>}
         {rosterAction?.kind === "move" && <MovePersonDialog data={editorData} row={rosterAction.row}
           onClose={() => setRosterAction(null)} onMove={applyRosterAction} />}
@@ -1508,6 +1528,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                                   onClick={() => setRosterAction({ kind: "clear", row: { key, block, index: personIndex, person } })}><Trash2 size={15} /></button>
                               </div>}
                             </div>
+                            {person.excludeFromCounts && <small className="bcs-count-note">Не враховано в чисельності</small>}
                           </td>
                           <td><input aria-label={`Функціональні обов'язки, рядок ${rowIndex + 1}`} value={person.duties} onChange={(event) => updatePerson(block.id, personIndex, "duties", event.target.value)} /></td>
                           <td className={occupied && !LOCATIONS.includes(person.location) ? "bcs-warning-cell" : ""}>
@@ -1518,7 +1539,9 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                               onChange={(value) => updatePerson(block.id, personIndex, "location", value)}
                             />
                           </td>
-                          <td><input aria-label={`Примітка, рядок ${rowIndex + 1}`} value={person.note} onChange={(event) => updatePerson(block.id, personIndex, "note", event.target.value)} /></td>
+                          <td><input aria-label={`Примітка, рядок ${rowIndex + 1}`} value={person.note} onChange={(event) => updatePerson(block.id, personIndex, "note", event.target.value)} />
+                            {person.attachedFrom && <small className="bcs-attachment-note">{attachmentLabel(person)}</small>}
+                          </td>
                         </tr>
                       );
                     })}
@@ -1869,6 +1892,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                           <section className="person-card" key={key}>
                             <div className="person-card-header">
                               <strong>Людина {rowIndex + 1}</strong>
+                              {person.excludeFromCounts && <small className="bcs-count-note">Не враховано в чисельності</small>}
                             </div>
                             <div className="person-fields">
                               <label className="field person-name-field">
@@ -1917,6 +1941,7 @@ export default function BcsWorkspace({ variant, view, active = true, onSharedSta
                                   value={person.note}
                                   onChange={(event) => updatePerson(block.id, personIndex, "note", event.target.value)}
                                 />
+                                {person.attachedFrom && <small className="bcs-attachment-note">{attachmentLabel(person)}</small>}
                               </label>
                             </div>
                           </section>

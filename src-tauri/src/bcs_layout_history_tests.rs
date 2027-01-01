@@ -17,6 +17,7 @@ fn summary_heading_setting_is_independent_of_company_names_layout_and_statistics
             Some("УМОВНИЙ БАТАЛЬЙОН"),
             Some("УМОВНОГО ПОЛКУ"),
             None,
+            None,
         )
         .unwrap();
         let sheet = xml(&configured, "xl/worksheets/sheet1.xml");
@@ -668,8 +669,16 @@ fn grouped_short_name_is_optional_trimmed_and_does_not_rename_companies() {
         ("  Назва & Ко  ", "ЗВЕДЕНИЙ БЧС Назва & Ко"),
     ] {
         let path = dir.path().join("grouped.xlsx");
-        export_workbook_with_titles(&path, &units, false, Some(name), Some("Група"), Some(25))
-            .unwrap();
+        export_workbook_with_titles(
+            &path,
+            &units,
+            false,
+            Some(name),
+            Some("Група"),
+            Some(25),
+            None,
+        )
+        .unwrap();
         let mut archive = ZipArchive::new(File::open(&path).unwrap()).unwrap();
         let rows = xlsx::read_bcs_sheet(&mut archive).unwrap();
         assert_eq!(

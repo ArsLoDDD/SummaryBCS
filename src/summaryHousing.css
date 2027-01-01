@@ -1,0 +1,62 @@
+.housing-workspace { margin: 14px 0; font-size: 14px; color: #1f2937; }
+.housing-workspace.dragging { outline: 2px dashed #2563eb; outline-offset: -2px; }
+.housing-overview, .housing-group { background: white; border: 1px solid #d9dfe8; border-radius: 10px; }
+.housing-overview .panel-header, .housing-actions, .housing-tools, .housing-counts {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.housing-overview .panel-header, .housing-tools { padding: 14px 18px; }
+.housing-actions .primary-button, .housing-actions .secondary-button, .housing-actions .icon-button {
+  min-height: 36px; height: 36px; font-size: 13px; margin: 0;
+}
+.housing-overview .summary-line { padding: 10px 18px; }
+.housing-overview .housing-warning, .housing-overview .housing-warning b { color: #99500d; }
+.housing-tools > span { margin-left: auto; }
+.housing-tools { font-size: 13px; color: #54637b; }
+.housing-tools label { flex: 1 1 230px; max-width: 410px; display: flex; align-items: center; position: relative; }
+.housing-tools svg { position: absolute; left: 10px; pointer-events: none; }
+.housing-tools input, .housing-dialog input {
+  min-width: 0; width: 100%; padding: 8px 10px; color: #172033; border: 1px solid #cbd5e1; border-radius: 6px;
+}
+.housing-tools input { padding-left: 32px; }
+.housing-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 355px), 1fr));
+  gap: 14px; align-items: start; margin-top: 14px;
+}
+.housing-grid.compact { grid-template-columns: repeat(auto-fill, minmax(min(100%, 255px), 1fr)); }
+.housing-grid.compact .housing-group > header { border: 0; }
+.housing-group { min-width: 0; overflow: hidden; }
+.housing-group > header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px;
+  color: #1e4175; background: #eef4fd; border-bottom: 1px solid #dfe6f1;
+}
+.housing-group h3 { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.housing-group svg { flex-shrink: 0; }
+.housing-counts { width: 100%; font-size: 12px; gap: 6px 16px; font-variant-numeric: tabular-nums; }
+.housing-counts span:nth-child(2) { color: #09654e; }
+.housing-counts b { margin-left: 3px; font-size: 14px; }
+.housing-unassigned > header { background: #fff5e6; color: #874504; border-color: #fae5c6; }
+.housing-group.housing-drop { border-color: #2563eb; box-shadow: 0 0 0 2px #2563eb; }
+.housing-empty { padding: 20px 12px; margin: 0; font-size: 13px; text-align: center; color: #667085; }
+.housing-delete { background: none; border: 0; color: #9e3636; padding: 2px 5px; cursor: pointer; }
+.housing-people, .housing-destinations { max-height: min(460px, 50vh); overflow-y: auto; }
+.housing-person, .housing-destinations button {
+  display: flex; align-items: center; gap: 8px; width: 100%; border: 0; border-bottom: 1px solid #edf0f4;
+  color: #1f2937; padding: 10px; background: white; text-align: left; overflow-wrap: anywhere; cursor: pointer;
+}
+.housing-person:last-child, .housing-destinations button:last-child { border-bottom: 0; }
+.housing-person:hover, .housing-destinations button:hover:not(:disabled) { background: #f5f9ff; }
+.housing-person:focus-visible, .housing-destinations button:focus-visible { outline-offset: -2px; }
+.housing-person svg { color: #657994; }
+.housing-person svg:first-child { color: #95a3b8; cursor: grab; }
+.housing-person > span:first-of-type, .housing-destinations button > span { flex: 1; min-width: 0; }
+.housing-person strong, .housing-person small { display: block; }
+.housing-person strong { font-size: 13px; font-weight: 600; }
+.housing-person small, .housing-selection span, .housing-destinations small { color: #667085; margin-top: 3px; font-size: 12px; }
+.housing-person em { font-style: normal; color: #2156bb; }
+.housing-status { background: #fff2dd; color: #884309; font-size: 11px; padding: 3px 6px; border-radius: 5px; max-width: 36%; }
+.bcs-data-modal.housing-dialog { width: min(460px, 100%); }
+.housing-selection { display: grid; gap: 2px; margin-bottom: 14px; overflow-wrap: anywhere; }
+.housing-selection .text-button { padding: 6px 0 0; width: fit-content; font-size: 13px; text-align: left; overflow-wrap: anywhere; }
+.housing-dialog p { color: #9a3412; margin: 10px 0 0; }
+.housing-destinations { margin-top: 12px; }
+.housing-destinations .housing-create { font-weight: 600; color: #1d4ed8; }

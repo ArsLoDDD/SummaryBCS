@@ -24,6 +24,8 @@ pub(super) struct Layout {
     pub(super) name: String,
     pub(super) units: Vec<ImportedSummaryUnit>,
     pub(super) by_row: BTreeMap<usize, usize>,
+    pub(super) outgoing_rows: HashSet<usize>,
+    pub(super) legacy_senders: BTreeMap<usize, usize>,
 }
 
 pub(super) fn read_layout(
@@ -31,6 +33,7 @@ pub(super) fn read_layout(
     title: &str,
     rows: &[&SheetRow],
     banners: &[&SheetRow],
+    attachment_origins: &BTreeMap<usize, String>,
     merges: &[MergeRange],
     warnings: &mut Vec<String>,
 ) -> Result<Layout, String> {
@@ -59,7 +62,14 @@ pub(super) fn read_layout(
     let mut by_row = BTreeMap::new();
     let mut sources = HashSet::new();
     let mut mapped = HashSet::new();
-    let mut people = BTreeMap::new();
+    let mut people = BTreeMap::<String, (&SheetRow, usize, bool)>::new();
+    let mut outgoing_rows = HashSet::new();
+    let mut legacy_senders = BTreeMap::new();
+    let origin = |row: &SheetRow| {
+        attachment_origins
+            .get(&row.number)
+            .map_or("", String::as_str)
+    };
     let mut waiting_for_rows = false;
     for row in rows {
         let kind = value(row, KIND_COLUMN);
@@ -137,8 +147,38 @@ pub(super) fn read_layout(
             })?;
             let person = crate::bcs_rules::assignment_key(&cell(row, 13).value);
             if !person.is_empty() {
-                if let Some(previous) = people.insert(person, row.number) {
-                    return Err(format!("Зведений БЧС містить однакове ПІБ у рядках {previous} і {}. Перевірте стовпець «П.І.Б.», щоб уникнути подвійного обліку.", row.number));
+                if let Some((first, first_unit, paired)) = people.get_mut(&person) {
+                    let Some(first_is_sender) = crate::bcs_rules::attachment_pair(
+                        crate::bcs_rules::personnel_kind(&value(first, KIND_COLUMN), origin(first)),
+                        &value(first, 15),
+                        crate::bcs_rules::personnel_kind(&kind, origin(row)),
+                        &value(row, 15),
+                    )
+                    .filter(|_| !*paired && *first_unit != index) else {
+                        return Err(format!(
+                            "Зведений БЧС містить однакове ПІБ у рядках {} і {}. Перевірте стовпець «П.І.Б.», щоб уникнути подвійного обліку.",
+                            first.number, row.number
+                        ));
+                    };
+                    *paired = true;
+                    let (sender, sender_unit, receiver) = if first_is_sender {
+                        (*first, *first_unit, *row)
+                    } else {
+                        (*row, index, *first)
+                    };
+                    outgoing_rows.insert(sender.number);
+                    // Older summaries record only the paired sender. Infer its
+                    // unit for this card without rewriting the original note.
+                    if origin(receiver).is_empty() {
+                        if crate::bcs_rules::is_valid_attached_from(&units[sender_unit].name) {
+                            legacy_senders.insert(receiver.number, sender_unit);
+                        } else {
+                            let line = receiver.number;
+                            push_warning(warnings, format!("Рядок {line}. Уточніть підрозділ, з якого прикомандировано людину."));
+                        }
+                    }
+                } else {
+                    people.insert(person, (*row, index, false));
                 }
             }
             waiting_for_rows = false;
@@ -159,10 +199,19 @@ pub(super) fn read_layout(
             ));
         }
     }
+    if !outgoing_rows.is_empty() {
+        let detail = format!(
+            "Прикомандированих з інших підрозділів цього БЧС — {}. Картки збережено в підрозділах, які прийняли людей. У підрозділах, які їх відрядили, відповідні місця залишено порожніми.",
+            outgoing_rows.len()
+        );
+        push_warning(warnings, detail);
+    }
     Ok(Layout {
         name,
         units,
         by_row,
+        outgoing_rows,
+        legacy_senders,
     })
 }
 
@@ -171,7 +220,10 @@ pub(super) fn validate_total(
     summary_start: usize,
     people: &BTreeMap<String, super::ImportedPerson>,
 ) -> Result<(), String> {
-    let actual = people.values().filter(|p| !p.full_name.is_empty()).count();
+    let actual = people
+        .values()
+        .filter(|p| !p.exclude_from_counts && !p.full_name.is_empty())
+        .count();
     for row in rows.iter().filter(|row| row.number > summary_start) {
         if !value(row, KIND_COLUMN).is_empty() || !value(row, SOURCE_UNIT_COLUMN).is_empty() {
             return Err(format!(
@@ -286,6 +338,47 @@ mod tests {
     }
 
     #[test]
+    fn count_exclusion_survives_summary_and_editor_reimport_even_when_everyone_is_excluded() {
+        let dir = tempfile::tempdir().unwrap();
+        for exclude_second in [false, true] {
+            let paths = ["Рота А", "Рота Б"].map(|name| dir.path().join(format!("{name}.xlsx")));
+            for (index, path) in paths.iter().enumerate() {
+                let request = json!({
+                    "unitName":format!("Рота {index}"), "structureType":"company",
+                    "authorizedStrength":4, "reportDate":"01.01.2027", "outputPath":path,
+                    "blocks":[{"id":"m","kind":"companyManagement","name":"Управління роти","slots":1}],
+                    "people":[{"blockId":"m","fullName":format!("МАКЕТ-{index} Іван"),
+                        "rank":"солдат","location":"ПУ","excludeFromCounts":index == 0 || exclude_second}]
+                });
+                generator::export_filled(serde_json::from_value(request).unwrap()).unwrap();
+            }
+            let preview = serde_json::to_value(bcs::preview_files(&paths).unwrap()).unwrap();
+            assert_eq!(preview["totalPersonnel"], usize::from(!exclude_second));
+            for continuous in [true, false] {
+                let output = dir.path().join("Зведений.xlsx");
+                let request = json!({
+                    "paths":paths, "unitOrder":[preview["units"][1]["id"], preview["units"][0]["id"]],
+                    "outputPath":output,"continuous":continuous,"battalionName":"Тест"
+                });
+                bcs::export_request(serde_json::from_value(request).unwrap()).unwrap();
+                let result = import_bcs_editor(output.to_string_lossy().into_owned()).unwrap();
+                let people = result
+                    .people_by_slot
+                    .values()
+                    .filter(|p| !p.full_name.is_empty())
+                    .collect::<Vec<_>>();
+                assert_eq!(people.len(), 2);
+                for person in people {
+                    assert_eq!(
+                        person.exclude_from_counts,
+                        exclude_second || person.full_name.contains("-0")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn payments_read_xlsx_recognizes_renamed_bcs_with_analytics() {
         let dir = tempfile::tempdir().unwrap();
         let file = export_summary(dir.path(), false);
@@ -298,6 +391,116 @@ mod tests {
             serde_json::to_value(result).unwrap(),
             json!({"kind": "bcs", "workspace": workspace})
         );
+    }
+
+    #[test]
+    fn summary_and_payment_import_keep_one_receiving_card_and_all_slots() {
+        let cases = [
+            (true, "ВІДР", "attached"),
+            (false, "Відкомандировані", "attached"),
+            (true, "ВІДР", "crew"),
+            (false, "Відкомандировані", "crew"),
+        ];
+        for (continuous, sender_status, receiver_kind) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let mut paths = Vec::new();
+            for (index, unit) in ["1 рота", "2 рота"].into_iter().enumerate() {
+                let path = dir.path().join(format!("unit-{index}.xlsx"));
+                let slots = if index == 0 { 2 } else { 1 };
+                let mut blocks = vec![json!({
+                    "id":"m","kind":"companyManagement","name":"Управління роти",
+                    "slots":slots
+                })];
+                let mut people = vec![json!({
+                    "blockId":"m", "rank":"солдат", "fullName":format!("ПРИКЛАД-{index} Тест"),
+                    "location":"ПУ"
+                })];
+                if index == 0 {
+                    people.push(json!({
+                        "blockId":"m", "rank":"солдат", "fullName":"ТЕСТ-4 Ім’я",
+                        "location":sender_status
+                    }));
+                } else {
+                    let mut card = json!({
+                        "blockId":"a", "rank":"солдат", "fullName":"ТЕСТ-4 Ім'я",
+                        "location":"ШТАБ", "housingLocation":"Клен", "note":"Примітка"
+                    });
+                    if receiver_kind == "crew" {
+                        blocks.push(json!({
+                            "id":"a", "kind":"crew", "name":"ТЕСТ", "slots":1,
+                            "status":"Працюючий", "uavType":"ФПВ", "crewActual":1,
+                            "readiness":"БГ"
+                        }));
+                        card["attachedFrom"] = json!("1 рота, взвод 2");
+                    } else {
+                        blocks.push(json!({
+                            "id":"a", "kind":"attached", "name":"Прикомандировані", "slots":1
+                        }));
+                    }
+                    people.push(card);
+                }
+                let request = json!({
+                    "unitName":unit, "structureType":"company","authorizedStrength":4,
+                    "outputPath":path, "reportDate":"14.12.2026", "blocks":blocks,
+                    "people":people, "housingLocations":["Клен"]
+                });
+                generator::export_filled(serde_json::from_value(request).unwrap()).unwrap();
+                paths.push(path);
+            }
+            let preview = serde_json::to_value(bcs::preview_files(&paths).unwrap()).unwrap();
+            let mut order = preview["units"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|unit| &unit["id"])
+                .collect::<Vec<_>>();
+            if continuous {
+                order.reverse();
+            }
+            let output = dir.path().join("summary.xlsx");
+            let request = json!({
+                "paths":paths, "unitOrder":order, "outputPath":output,
+                "continuous":continuous, "battalionName":"Зразок"
+            });
+            bcs::export_request(serde_json::from_value(request).unwrap()).unwrap();
+            let data = import_bcs_editor(output.to_string_lossy().into_owned()).unwrap();
+            let cards = &data.people_by_slot;
+            assert_eq!(cards.len(), 4);
+            let filled = cards.values().filter(|p| !p.full_name.is_empty()).count();
+            assert_eq!(filled, 3);
+            let sender = data
+                .blocks
+                .iter()
+                .find(|b| b.battalion_unit.as_deref() == Some("company1"))
+                .unwrap();
+            assert_eq!(sender.slots, 2);
+            assert!(cards[&format!("{}:1", sender.id)].full_name.is_empty());
+            let receiver = data
+                .blocks
+                .iter()
+                .find(|b| b.kind == receiver_kind)
+                .unwrap();
+            assert_eq!(receiver.battalion_unit.as_deref(), Some("company2"));
+            let card = &cards[&format!("{}:0", receiver.id)];
+            assert!(card.full_name.starts_with("ТЕСТ-4"));
+            assert_eq!(card.location, "ШТАБ");
+            assert_eq!(card.housing_location.as_deref(), Some("Клен"));
+            let expected = if receiver_kind == "crew" {
+                assert_eq!(receiver.readiness.as_deref(), Some("БГ"));
+                "1 рота, взвод 2"
+            } else {
+                "1 рота"
+            };
+            assert_eq!(card.attached_from.as_deref(), Some(expected));
+            assert_eq!(card.note, "Примітка");
+            let warnings = data.warnings.join(" ");
+            assert!(warnings.contains("Прикомандированих"));
+            let payments = crate::payments_import::read(&output).unwrap();
+            assert_eq!(
+                serde_json::to_value(payments).unwrap(),
+                json!({"kind": "bcs", "workspace": data})
+            );
+        }
     }
 
     #[test]
